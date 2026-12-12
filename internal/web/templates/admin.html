@@ -34,14 +34,14 @@
     {{if .IsAdmin}} <span class="badge">admin</span>{{end}}{{if .Disabled}} <span class="badge off">disabled</span>{{end}}</span>
     <span class="hide-sm muted">{{if .Email}}{{.Email}}{{else}}–{{end}}</span>
     <span class="hide-sm">{{range $.Groups}}{{if index $u.Groups .ID}}<span class="badge">{{.Name}}</span> {{end}}{{end}}</span>
-    <span class="muted">{{if .QuotaGB}}{{.QuotaGB}} GB{{else}}unlimited{{end}}</span>
+    <span class="muted">{{if .QuotaGB}}{{.QuotaGB}} GiB{{else}}unlimited{{end}}</span>
     <span class="chev" aria-hidden="true">›</span></summary>
   <div class="row-body">
     <form method="post" action="{{$.BasePath}}/admin/users/{{.ID}}">
       <div class="form-grid">
         <div class="field"><label for="dn{{.ID}}">Display name</label><input id="dn{{.ID}}" name="display_name" value="{{.DisplayName}}"></div>
         <div class="field"><label for="em{{.ID}}">Email</label><input id="em{{.ID}}" name="email" value="{{.Email}}"></div>
-        <div class="field"><label for="q{{.ID}}">Quota (GB, empty = unlimited)</label><input id="q{{.ID}}" name="quota_gb" inputmode="decimal" value="{{.QuotaGB}}"></div>
+        <div class="field"><label for="q{{.ID}}">Quota (GiB, empty = unlimited)</label><input id="q{{.ID}}" name="quota_gb" inputmode="decimal" value="{{.QuotaGB}}"></div>
         <div class="field"><label for="pw{{.ID}}">New password (empty = keep)</label><input id="pw{{.ID}}" name="password" type="password" autocomplete="new-password"></div>
       </div>
       <div class="checks">
@@ -83,7 +83,7 @@
 <form method="post" action="{{.BasePath}}/admin/folders">
   <div class="form-grid">
     <div class="field"><label for="gfn">Name in the file tree</label><input id="gfn" name="name" required></div>
-    <div class="field"><label for="gfq">Quota (GB, empty = unlimited)</label><input id="gfq" name="quota_gb" inputmode="decimal"></div>
+    <div class="field"><label for="gfq">Quota (GiB, empty = unlimited)</label><input id="gfq" name="quota_gb" inputmode="decimal"></div>
   </div>
   <p class="muted">Give it groups after creating it.</p>
   <div class="form-actions"><button type="submit">Create folder</button></div>
@@ -96,7 +96,7 @@
     <form method="post" action="{{$.BasePath}}/admin/folders/{{.ID}}">
       <div class="form-grid">
         <div class="field"><label for="fn{{.ID}}">Name in the file tree</label><input id="fn{{.ID}}" name="name" required value="{{.Name}}"></div>
-        <div class="field"><label for="fq{{.ID}}">Quota (GB, empty = unlimited)</label><input id="fq{{.ID}}" name="quota_gb" inputmode="decimal" value="{{.QuotaGB}}"></div>
+        <div class="field"><label for="fq{{.ID}}">Quota (GiB, empty = unlimited)</label><input id="fq{{.ID}}" name="quota_gb" inputmode="decimal" value="{{.QuotaGB}}"></div>
       </div>
       <fieldset class="access"><legend>Who can use it</legend>
       {{range .Access}}<div class="access-row"><label class="check"><input type="checkbox" name="g_{{.ID}}"{{if .Has}} checked{{end}}> {{.Name}}</label>

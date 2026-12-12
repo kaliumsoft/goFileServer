@@ -31,7 +31,7 @@ var tmplFS embed.FS
 var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 	// css inlines the one stylesheet: no extra request and no base-path handling on nested routes.
 	"urlq":     url.QueryEscape,
-	"bytes":    humanBytes,
+	"bytes":    sizeText,
 	"unixDate": func(t int64) string { return time.Unix(t, 0).UTC().Format("2006-01-02 15:04") },
 	"css":      func() template.CSS { b, _ := tmplFS.ReadFile("static/app.css"); return template.CSS(b) },
 }).ParseFS(tmplFS, "templates/*.html"))
@@ -389,17 +389,4 @@ func (h *Handler) flowGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.render(w, http.StatusOK, "message.html", map[string]any{"Title": "Account connected", "Text": "You can close this window and return to your client."})
-}
-
-// humanBytes prints sizes the way the quota fields take them: decimal units, so 1 GB = 1e9 bytes.
-func humanBytes(n int64) string {
-	switch {
-	case n < 1000:
-		return strconv.FormatInt(n, 10) + " B"
-	case n < 1e6:
-		return strconv.FormatFloat(float64(n)/1e3, 'f', 1, 64) + " KB"
-	case n < 1e9:
-		return strconv.FormatFloat(float64(n)/1e6, 'f', 1, 64) + " MB"
-	}
-	return strconv.FormatFloat(float64(n)/1e9, 'f', 2, 64) + " GB"
 }

@@ -212,8 +212,8 @@ func (h *Handler) lockReply(w http.ResponseWriter, r *http.Request, t target, l 
 	w.WriteHeader(status)
 	io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?><D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock>`+
 		`<D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>`+depth+`</D:depth>`+
-		`<D:owner>`+html.EscapeString(l.owner)+`</D:owner><D:timeout>Second-`+strconv.Itoa(int(time.Until(l.expires).Seconds()))+`</D:timeout>`+
-		`<D:locktoken><D:href>`+l.token+`</D:href></D:locktoken><D:lockroot><D:href>`+html.EscapeString(h.href(t.prefix, t.path, false))+`</D:href></D:lockroot>`+
+		`<D:owner>`+escape(l.owner)+`</D:owner><D:timeout>Second-`+strconv.Itoa(int(time.Until(l.expires).Seconds()))+`</D:timeout>`+
+		`<D:locktoken><D:href>`+l.token+`</D:href></D:locktoken><D:lockroot><D:href>`+escape(h.href(t.prefix, t.path, false))+`</D:href></D:lockroot>`+
 		`</D:activelock></D:lockdiscovery></D:prop>`)
 }
 

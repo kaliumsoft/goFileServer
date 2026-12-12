@@ -38,7 +38,7 @@ func TestAdminGroupFolders(t *testing.T) {
 	}
 	p := page()
 	m := regexp.MustCompile(`/admin/folders/(\d+)/delete`).FindStringSubmatch(p)
-	if m == nil || !strings.Contains(p, "nobody sees it") || !strings.Contains(p, "0 B of 1.00 GB") {
+	if m == nil || !strings.Contains(p, "nobody sees it") || !strings.Contains(p, "0 B of 1.0 GiB") {
 		t.Fatalf("folder list: %s", p)
 	}
 	id := m[1]

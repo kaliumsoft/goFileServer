@@ -136,7 +136,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 	for _, u := range us {
 		row := userRow{User: u, Groups: map[int64]bool{}}
 		if u.Quota >= 0 {
-			row.QuotaGB = strconv.FormatFloat(float64(u.Quota)/1e9, 'f', -1, 64)
+			row.QuotaGB = strconv.FormatFloat(float64(u.Quota)/(1<<30), 'f', -1, 64)
 		}
 		for _, a := range aps {
 			if a.UserID == u.ID {
@@ -356,7 +356,7 @@ func quotaForm(r *http.Request) (int64, error) {
 	if err != nil || g < 0 {
 		return 0, errBadForm
 	}
-	return int64(g * 1e9), nil
+	return int64(g * (1 << 30)), nil
 }
 
 // folderRow is a group folder plus one access line per existing group, for the edit form.
@@ -377,7 +377,7 @@ func folderRows(fs []vfs.GroupFolder, groups []users.Group) []folderRow {
 	for _, f := range fs {
 		row := folderRow{GroupFolder: f}
 		if f.Quota >= 0 {
-			row.QuotaGB = strconv.FormatFloat(float64(f.Quota)/1e9, 'f', -1, 64)
+			row.QuotaGB = strconv.FormatFloat(float64(f.Quota)/(1<<30), 'f', -1, 64)
 		}
 		for _, g := range groups {
 			a := folderAccess{ID: g.ID, Name: g.Name}
