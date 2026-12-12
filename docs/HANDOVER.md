@@ -5,7 +5,7 @@ Last updated: 2026-12-12.
 
 ## Current state
 - Last commit `985f1ab`: audit repairs (pending-sec items 9–34) with regression tests, pushed to `origin/master`.
-- Uncommitted since then: quota units changed to GiB (`admin.go`, `admin.html`); `humanBytes` removed (template func `bytes` now uses `sizeText`, 1024-based); LOCK response XML uses `dav.escape`; this file.
+- Uncommitted since then: quota units changed to GiB (`admin.go`, `admin.html`); `humanBytes` removed (template func `bytes` now uses `sizeText`, 1024-based); LOCK response XML uses `dav.escape`; account page redesigned (`templates/account.html`, account styles at end of `static/app.css`: header with storage meter, Profile and Password side by side, full-width app passwords and sessions; handlers unchanged); this file.
 - `go test ./...`: 186 pass, 14 packages, SQLite only.
 
 ## How to verify
@@ -53,7 +53,7 @@ NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" g
 - OIDC not tested against a real IdP (Authentik). No RP-initiated logout.
 - Redis: TLS and cluster untested.
 - Desktop client not tested with: large files and chunked upload, versions and trash restore, shares, S3/mount folders, rename/move storms.
-- Browser not checked: paged folder listing (page navigation, `sessionStorage` selection, select-all, delete-all dialog); light theme on admin SSO tab; keyboard walkthrough of admin; narrow screens for some pages.
+- Browser not checked: paged folder listing (page navigation, `sessionStorage` selection, select-all, delete-all dialog); light theme on admin SSO tab; keyboard walkthrough of admin; narrow screens for some pages. Account page redesign not viewed in a browser (checked by tests and template reading only).
 - Telemetry tested with unit tests only, not a live collector.
 
 ### Known gaps (by design or deferred)

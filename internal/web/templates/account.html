@@ -1,44 +1,60 @@
 {{template "head" "Account · ncclone"}}
 <main class="files-shell">
 {{template "header" .}}
-<section class="toolbar"><div><h1>Account</h1><p class="muted">{{.User.Username}}</p></div></section>
-<section class="file-panel" aria-label="Storage">
-  <h2>Storage</h2>
-  {{if .QuotaMax}}<progress value="{{.QuotaUsed}}" max="{{.QuotaMax}}" aria-label="Storage used"></progress><p>{{.UsedText}} of {{.QuotaText}} used</p>
-  {{else}}<p>{{.UsedText}} used, no limit.</p>{{end}}
-</section>
-<section class="file-panel" aria-label="Profile">
-  <h2>Profile</h2>
-  <form method="post" action="{{.BasePath}}/account/profile">
-    <label for="display_name">Display name</label><input id="display_name" name="display_name" value="{{.DisplayName}}" maxlength="100" autocomplete="name">
-    <label for="email">Email</label><input id="email" name="email" type="email" value="{{.Email}}" maxlength="254" autocomplete="email">
-    <p><button type="submit">Save profile</button></p>
-  </form>
-</section>
-<section class="file-panel" aria-label="Change password">
-  <h2>Change password</h2>
-  {{if .Message}}<p class="notice{{if not .Success}} error{{end}}" role="alert">{{.Message}}</p>{{end}}
-  <form method="post" action="{{.BasePath}}/account/password">
-    <label for="current">Current password</label><input id="current" name="current" type="password" autocomplete="current-password" required>
-    <label for="new">New password</label><input id="new" name="new" type="password" autocomplete="new-password" minlength="10" maxlength="72" required>
-    <label for="confirm">Repeat new password</label><input id="confirm" name="confirm" type="password" autocomplete="new-password" minlength="10" maxlength="72" required>
-    <p><button type="submit">Change password</button></p>
-  </form>
-</section>
-<section class="file-panel" aria-label="App passwords">
+<header class="account-hero">
+  <div>
+    <h1>{{if .User.DisplayName}}{{.User.DisplayName}}{{else}}{{.User.Username}}{{end}}</h1>
+    <p class="muted">{{.User.Username}}{{if .Email}} · {{.Email}}{{end}}</p>
+  </div>
+  <section class="storage" aria-label="Storage">
+    <h2>Storage</h2>
+    {{if .QuotaMax}}<progress value="{{.QuotaUsed}}" max="{{.QuotaMax}}" aria-label="Storage used"></progress><p class="muted">{{.UsedText}} of {{.QuotaText}} used</p>
+    {{else}}<p class="muted">{{.UsedText}} used, no limit.</p>{{end}}
+  </section>
+</header>
+{{if .Message}}<p class="notice{{if not .Success}} error{{end}}" role="{{if .Success}}status{{else}}alert{{end}}">{{.Message}}</p>{{end}}
+
+<div class="account-grid">
+  <section class="account-section" aria-label="Profile">
+    <h2>Profile</h2>
+    <p class="muted">Your name and email as shown in the app.</p>
+    <form method="post" action="{{.BasePath}}/account/profile">
+      <label for="display_name">Display name</label><input id="display_name" name="display_name" value="{{.DisplayName}}" maxlength="100" autocomplete="name">
+      <label for="email">Email</label><input id="email" name="email" type="email" value="{{.Email}}" maxlength="254" autocomplete="email">
+      <p><button type="submit">Save profile</button></p>
+    </form>
+  </section>
+
+  <section class="account-section" aria-label="Change password">
+    <h2>Change password</h2>
+    <p class="muted">Use 10 to 72 characters. Other browsers are signed out; app passwords keep working.</p>
+    <form method="post" action="{{.BasePath}}/account/password">
+      <label for="current">Current password</label><input id="current" name="current" type="password" autocomplete="current-password" required>
+      <label for="new">New password</label><input id="new" name="new" type="password" autocomplete="new-password" minlength="10" maxlength="72" required>
+      <label for="confirm">Repeat new password</label><input id="confirm" name="confirm" type="password" autocomplete="new-password" minlength="10" maxlength="72" required>
+      <p><button type="submit">Change password</button></p>
+    </form>
+  </section>
+</div>
+
+<section class="account-section" aria-label="App passwords">
   <h2>App passwords</h2>
-  {{if .AppPasswords}}<table class="file-table"><thead><tr><th scope="col">Name</th><th scope="col">Created · UTC</th><th scope="col">Last used · UTC</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>
+  <p class="muted">Desktop and mobile clients sign in with these. Revoking one signs that client out.</p>
+  {{if .AppPasswords}}<div class="table-wrap"><table class="file-table"><thead><tr><th scope="col">Name</th><th scope="col">Created · UTC</th><th scope="col">Last used · UTC</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>
   {{range .AppPasswords}}<tr><td>{{.Name}}</td><td class="file-meta">{{.Created}}</td><td class="file-meta">{{.Used}}</td>
-    <td><form method="post" action="{{$.BasePath}}/account/apppasswords/{{.ID}}/revoke"><button class="quiet danger" type="submit" aria-label="Revoke {{.Name}}">Revoke</button></form></td></tr>{{end}}
-  </tbody></table>{{else}}<p class="muted">No app passwords. Clients that sign in with the desktop app appear here.</p>{{end}}
+    <td class="row-actions"><form method="post" action="{{$.BasePath}}/account/apppasswords/{{.ID}}/revoke"><button class="small danger" type="submit" aria-label="Revoke {{.Name}}">Revoke</button></form></td></tr>{{end}}
+  </tbody></table></div>
+  {{else}}<p class="muted">No app passwords yet. Clients that sign in with the desktop app appear here.</p>{{end}}
 </section>
-<section class="file-panel" aria-label="Browser sessions">
+
+<section class="account-section" aria-label="Browser sessions">
   <h2>Browser sessions</h2>
-  {{if .Sessions}}<table class="file-table"><thead><tr><th scope="col">Signed in · UTC</th><th scope="col">From</th><th scope="col">Browser</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>
-  {{range .Sessions}}<tr><td class="file-meta">{{.Created}}</td><td class="file-meta">{{.IP}}</td><td class="file-meta">{{.Agent}}{{if .Current}} <strong>(this browser)</strong>{{end}}</td>
-    <td>{{if not .Current}}<form method="post" action="{{$.BasePath}}/account/sessions/{{.ID}}/revoke"><button class="quiet danger" type="submit">Sign out</button></form>{{end}}</td></tr>{{end}}
-  </tbody></table>
+  <p class="muted">Where your account is signed in in a browser.</p>
+  {{if .Sessions}}<div class="table-wrap"><table class="file-table"><thead><tr><th scope="col">Signed in · UTC</th><th scope="col">From</th><th scope="col">Browser</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>
+  {{range .Sessions}}<tr><td class="file-meta">{{.Created}}</td><td class="file-meta">{{.IP}}</td><td class="file-meta">{{.Agent}}{{if .Current}} <span class="badge">(this browser)</span>{{end}}</td>
+    <td class="row-actions">{{if not .Current}}<form method="post" action="{{$.BasePath}}/account/sessions/{{.ID}}/revoke"><button class="small danger" type="submit">Sign out</button></form>{{end}}</td></tr>{{end}}
+  </tbody></table></div>
   <form method="post" action="{{.BasePath}}/account/sessions/revoke-others"><p><button class="secondary" type="submit">Sign out everywhere else</button></p></form>
-  {{else}}<p class="muted">No other sessions are recorded.</p>{{end}}
+  {{else}}<p class="muted">No other browser sessions are recorded.</p>{{end}}
 </section>
 {{template "foot"}}
