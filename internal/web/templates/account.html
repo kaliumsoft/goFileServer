@@ -52,7 +52,7 @@
   <p class="muted">Desktop and mobile clients sign in with these. Revoking one signs that client out.</p>
   {{if .AppPasswords}}<div class="table-wrap"><table class="file-table"><thead><tr><th scope="col">Name</th><th scope="col">Created · UTC</th><th scope="col">Last used · UTC</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>
   {{range .AppPasswords}}<tr><td>{{.Name}}</td><td class="file-meta">{{.Created}}</td><td class="file-meta">{{.Used}}</td>
-    <td class="row-actions"><form method="post" action="{{$.BasePath}}/account/apppasswords/{{.ID}}/revoke"><button class="small danger" type="submit" aria-label="Revoke {{.Name}}">Revoke</button></form></td></tr>{{end}}
+    <td class="row-actions"><form method="post" action="{{$.BasePath}}/account/apppasswords/{{.ID}}/revoke"><button class="quiet" type="submit" aria-label="Revoke {{.Name}}">Revoke</button></form></td></tr>{{end}}
   </tbody></table></div>
   {{else}}<p class="muted">No app passwords yet. Clients that sign in with the desktop app appear here.</p>{{end}}
 </section>
@@ -63,7 +63,7 @@
   <p class="muted">Where your account is signed in in a browser.</p>
   {{if .Sessions}}<div class="table-wrap"><table class="file-table"><thead><tr><th scope="col">Signed in · UTC</th><th scope="col">From</th><th scope="col">Browser</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>
   {{range .Sessions}}<tr><td class="file-meta">{{.Created}}</td><td class="file-meta">{{.IP}}</td><td class="file-meta">{{.Agent}}{{if .Current}} <span class="badge">(this browser)</span>{{end}}</td>
-    <td class="row-actions">{{if not .Current}}<form method="post" action="{{$.BasePath}}/account/sessions/{{.ID}}/revoke"><button class="small danger" type="submit">Sign out</button></form>{{end}}</td></tr>{{end}}
+    <td class="row-actions">{{if not .Current}}<form method="post" action="{{$.BasePath}}/account/sessions/{{.ID}}/revoke"><button class="quiet" type="submit">Sign out</button></form>{{end}}</td></tr>{{end}}
   </tbody></table></div>
   <form method="post" action="{{.BasePath}}/account/sessions/revoke-others"><p><button class="secondary" type="submit">Sign out everywhere else</button></p></form>
   {{else}}<p class="muted">No other browser sessions are recorded.</p>{{end}}

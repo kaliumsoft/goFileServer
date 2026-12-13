@@ -266,7 +266,7 @@ func (s *Service) Stat(ctx context.Context, u *users.User, p string) (*Node, err
 	return s.stat(ctx, u, p)
 }
 
-func (s *Service) children(ctx context.Context, u *users.User, p string) (*Node, []*Node, error) {
+func (s *Service) children(ctx context.Context, u *users.User, p string, cached bool) (*Node, []*Node, error) {
 	roots, err := s.roots(ctx, u)
 	if err != nil {
 		return nil, nil, err
@@ -278,7 +278,11 @@ func (s *Service) children(ctx context.Context, u *users.User, p string) (*Node,
 	if !n.Entry.IsDir {
 		return nil, nil, files.ErrNotDir
 	}
-	entries, err := s.Files.Children(ctx, n.Entry)
+	list := s.Files.Children
+	if cached {
+		list = s.Files.CachedChildren
+	}
+	entries, err := list(ctx, n.Entry)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -305,21 +309,36 @@ func (s *Service) children(ctx context.Context, u *users.User, p string) (*Node,
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Entry.Name < out[j].Entry.Name })
 	// Reconciliation changed metadata; return the refreshed parent and root ETags.
-	n, err = s.stat(ctx, u, p)
-	return n, out, err
+	fresh, err := s.stat(ctx, u, p)
+	if cached && err == nil && fresh.Entry.ID != n.Entry.ID {
+		return nil, nil, errBusy
+	}
+	return fresh, out, err
 }
 
 func (s *Service) Children(ctx context.Context, u *users.User, p string) (*Node, []*Node, error) {
-	unlock, lerr := s.lockPaths(ctx, u, p)
-	if lerr != nil {
-		return nil, nil, lerr
+	return s.listChildren(ctx, u, p, true)
+}
+
+// Browse uses indexed metadata when a concurrent transfer holds a conflicting lock.
+func (s *Service) Browse(ctx context.Context, u *users.User, p string) (*Node, []*Node, error) {
+	return s.listChildren(ctx, u, p, false)
+}
+
+func (s *Service) listChildren(ctx context.Context, u *users.User, p string, wait bool) (*Node, []*Node, error) {
+	unlock, err := s.acquirePaths(ctx, u, wait, p)
+	cached := err == errLockBusy
+	if !cached {
+		if err != nil {
+			return nil, nil, err
+		}
+		defer unlock()
 	}
-	defer unlock()
-	u, err := s.principal(ctx, u)
+	u, err = s.principal(ctx, u)
 	if err != nil {
 		return nil, nil, err
 	}
-	return s.children(ctx, u, p)
+	return s.children(ctx, u, p, cached)
 }
 
 // Refresh reconciles one folder with its backend (not its children's view state) and returns it with fresh ETags.

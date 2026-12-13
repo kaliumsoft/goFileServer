@@ -18,6 +18,7 @@ import (
 // metaLock serializes changes to shares, favorites, mounts and group folders. Storage ids start at 1.
 const metaLock int64 = 0
 
+var errLockBusy = errors.New("path lock busy")
 var errBusy = errors.New("the folder keeps changing; try again")
 
 // A pathLock covers a path in one storage and everything below it. Two locks conflict when they are on the same
@@ -45,7 +46,7 @@ type lockTable struct {
 var lockWait, _ = otel.Meter("ncclone/vfs").Float64Histogram("ncclone.lock.wait", metric.WithUnit("s"),
 	metric.WithDescription("time a request waited for the path locks it needs"))
 
-func (t *lockTable) acquire(ctx context.Context, ls []pathLock) (func(), error) {
+func (t *lockTable) acquire(ctx context.Context, ls []pathLock, wait bool) (func(), error) {
 	start := time.Now()
 	defer func() { lockWait.Record(ctx, time.Since(start).Seconds()) }()
 	for {
@@ -67,6 +68,10 @@ func (t *lockTable) acquire(ctx context.Context, ls []pathLock) (func(), error) 
 				}
 				t.mu.Unlock()
 			}, nil
+		}
+		if !wait {
+			t.mu.Unlock()
+			return nil, errLockBusy
 		}
 		if t.wake == nil {
 			t.wake = make(chan struct{})
@@ -100,7 +105,7 @@ func (s *Service) lock(ctx context.Context, ids ...int64) (func(), error) {
 	for i, id := range ids {
 		ls[i] = pathLock{sid: id}
 	}
-	return s.locks.acquire(ctx, ls)
+	return s.locks.acquire(ctx, ls, true)
 }
 
 // lockStorage is the hook the files layer uses to hold one storage while it removes old trash and versions.
@@ -137,6 +142,10 @@ func (s *Service) lockKeys(ctx context.Context, u *users.User, paths ...string) 
 // lockPaths locks the files behind the view paths (and everything below them). The keys are found first without a
 // lock, then locked, then found again: if a move or mount change shifted them in between, it starts over.
 func (s *Service) lockPaths(ctx context.Context, u *users.User, paths ...string) (func(), error) {
+	return s.acquirePaths(ctx, u, true, paths...)
+}
+
+func (s *Service) acquirePaths(ctx context.Context, u *users.User, wait bool, paths ...string) (func(), error) {
 	u, err := s.principal(ctx, u)
 	if err != nil {
 		return nil, err
@@ -146,7 +155,7 @@ func (s *Service) lockPaths(ctx context.Context, u *users.User, paths ...string)
 		if err != nil {
 			return nil, err
 		}
-		unlock, err := s.locks.acquire(ctx, ls)
+		unlock, err := s.locks.acquire(ctx, ls, wait)
 		if err != nil {
 			return nil, err
 		}

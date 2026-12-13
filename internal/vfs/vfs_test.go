@@ -978,3 +978,32 @@ func TestReserveCountsConflictPolicy(t *testing.T) {
 }
 
 func TestMain(m *testing.M) { dbtest.Main(m) }
+
+func TestBrowseBusyFolder(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.s.Mkdir(f.ctx, f.a, "Photography")
+	f.must(err)
+	_, err = f.s.Mkdir(f.ctx, f.a, "Photography/images")
+	f.must(err)
+	unlock, err := f.s.lockPaths(f.ctx, f.a, "Photography/images/upload")
+	f.must(err)
+	f.must(os.WriteFile(filepath.Join(f.s.Files.DataDir, "home", "alice", "Photography", "outside.txt"), []byte("x"), 0600))
+	ctx, cancel := context.WithTimeout(f.ctx, 2*time.Second)
+	defer cancel()
+	_, kids, err := f.s.Browse(ctx, f.a, "Photography")
+	f.must(err)
+	if len(kids) != 1 || kids[0].ViewPath != "Photography/images" {
+		t.Fatal("expected only indexed children")
+	}
+	blocked, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer stop()
+	if _, _, err := f.s.Children(blocked, f.a, "Photography"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("strict listing should wait for lock: %v", err)
+	}
+	unlock()
+	_, kids, err = f.s.Browse(ctx, f.a, "Photography")
+	f.must(err)
+	if len(kids) != 2 {
+		t.Fatal("expected reconciliation after unlock")
+	}
+}

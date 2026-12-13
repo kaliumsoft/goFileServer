@@ -22,6 +22,7 @@ import (
 	"ncclone/internal/config"
 	"ncclone/internal/files"
 	"ncclone/internal/kv"
+	"ncclone/internal/telemetry"
 	"ncclone/internal/vfs"
 )
 
@@ -179,13 +180,13 @@ func (h *Handler) home(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid folder path", http.StatusBadRequest)
 		return
 	}
-	_, kids, err := h.FS.Children(r.Context(), id.User, p)
+	_, kids, err := h.FS.Browse(r.Context(), id.User, p)
 	if errors.Is(err, files.ErrNotExist) || errors.Is(err, files.ErrNotDir) || errors.Is(err, files.ErrInvalid) || errors.Is(err, vfs.ErrForbidden) {
 		h.render(w, http.StatusNotFound, "message.html", map[string]any{"Title": "Folder not found", "Text": "This folder may have been moved or deleted."})
 		return
 	}
 	if err != nil {
-		slog.Error("file browser", "err", err)
+		slog.Log(r.Context(), telemetry.RequestErrorLevel(r.Context(), err), "file browser", "err", err)
 		http.Error(w, "could not open folder", http.StatusInternalServerError)
 		return
 	}

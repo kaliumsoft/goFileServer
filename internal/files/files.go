@@ -321,6 +321,11 @@ func (s *Service) Children(ctx context.Context, dir *Entry) ([]*Entry, error) {
 	if err := s.reconcile(ctx, dir); err != nil {
 		return nil, err
 	}
+	return s.CachedChildren(ctx, dir)
+}
+
+// CachedChildren reads the last indexed listing without reconciling storage.
+func (s *Service) CachedChildren(ctx context.Context, dir *Entry) ([]*Entry, error) {
 	rows, err := s.DB.Query(ctx, `SELECT `+cols+` FROM filecache WHERE parent_id = ? ORDER BY name`, dir.ID)
 	if err != nil {
 		return nil, err

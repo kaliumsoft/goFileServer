@@ -52,7 +52,7 @@
       <div class="form-actions"><button type="submit">Save {{.Username}}</button></div>
     </form>
 {{if .AppPasswords}}    <table class="data-table"><caption>App passwords of {{.Username}}</caption><thead><tr><th>Name</th><th>Last used</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>
-{{range .AppPasswords}}      <tr><td>{{.Name}}</td><td>{{if .LastUsed}}{{unixDate .LastUsed}}{{else}}never{{end}}</td><td class="row-actions"><form method="post" action="{{$.BasePath}}/admin/apppasswords/{{.ID}}/revoke"><button class="small danger" type="submit">Revoke</button></form></td></tr>
+{{range .AppPasswords}}      <tr><td>{{.Name}}</td><td>{{if .LastUsed}}{{unixDate .LastUsed}}{{else}}never{{end}}</td><td class="row-actions"><form method="post" action="{{$.BasePath}}/admin/apppasswords/{{.ID}}/revoke"><button class="quiet" type="submit">Revoke</button></form></td></tr>
 {{end}}    </tbody></table>
 {{end}}    <form method="post" action="{{$.BasePath}}/admin/users/{{.ID}}/delete" class="danger-zone"><span class="muted">Deleting removes the account; its files stay on the server.</span> <button class="small danger" type="submit">Delete {{.Username}}</button></form>
   </div>

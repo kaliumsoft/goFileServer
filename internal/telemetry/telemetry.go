@@ -5,6 +5,7 @@ package telemetry
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -81,4 +82,12 @@ func endpoint(p string) string {
 		return "web " + first
 	}
 	return "web home"
+}
+
+// RequestErrorLevel keeps server failures visible even if the client disconnected.
+func RequestErrorLevel(ctx context.Context, err error) slog.Level {
+	if ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
+		return slog.LevelDebug
+	}
+	return slog.LevelError
 }
