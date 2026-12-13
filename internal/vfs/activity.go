@@ -25,6 +25,9 @@ type ActivityEntry struct {
 // note records an event for the actor, and for the owner of the storage when someone else acted there.
 // A failing feed must never fail the file operation, so errors are only logged. Callers hold the locks of the storages they changed.
 func (s *Service) note(ctx context.Context, actor *users.User, kind, viewPath string, n *Node) {
+	if s.NoActivity {
+		return
+	}
 	isDir := n != nil && n.Entry != nil && n.Entry.IsDir
 	rows := []struct {
 		user int64

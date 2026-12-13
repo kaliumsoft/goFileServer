@@ -30,6 +30,8 @@ CI tests Go on Linux (with PostgreSQL and the race detector). It does not build 
 
 To release, run the **Release** workflow from the default branch in GitHub Actions, or use `gh workflow run release.yml --ref master`. Like KyroTerm, it starts at `0.0.0` and then increments the patch of the highest stable tag (existing `v` prefixes are accepted). Concurrent release runs are serialized. It runs the same CI checks. The server binary is provided only inside the Docker image (Linux amd64); the GitHub release has notes and no binary files. The workflow publishes the image with version, major/minor, SHA and `latest` tags, then creates the GitHub release with commit notes and the pull command. Tag creation alone does not publish an image. Published images can replace `ncclone:local` in the command above. GHCR package visibility is managed in GitHub; private images require `docker login ghcr.io`.
 
+Set `activity: false` to stop recording the Activity page. Existing events stay.
+
 Stored files are fsynced before a PUT is answered. Set `fsync: false` in the config to skip that for faster uploads, but a file the client was told was saved can be lost on a crash or power failure.
 
 ## Moving from SQLite to PostgreSQL

@@ -1007,3 +1007,18 @@ func TestBrowseBusyFolder(t *testing.T) {
 		t.Fatal("expected reconciliation after unlock")
 	}
 }
+
+func TestActivityOffRecordsNothing(t *testing.T) {
+	f := newFixture(t)
+	f.setup()
+	f.s.NoActivity = true
+	_, err := f.s.Mkdir(f.ctx, f.a, "quiet")
+	f.must(err)
+	got, _, err := f.s.Activity(f.ctx, f.a, 10, 0, 0, "")
+	f.must(err)
+	for _, e := range got {
+		if e.Path == "quiet" {
+			t.Fatalf("event recorded with activity off: %+v", e)
+		}
+	}
+}

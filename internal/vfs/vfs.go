@@ -56,6 +56,8 @@ type Node struct {
 type Service struct {
 	Files *files.Service
 	Users *users.Service
+	// NoActivity stops recording Activity events (config activity: false).
+	NoActivity bool
 	// TempDir holds the temporary copy of each upload body while it is checked; empty = the files data dir.
 	TempDir string
 	locks   lockTable // path locks of running operations (locks.go)
