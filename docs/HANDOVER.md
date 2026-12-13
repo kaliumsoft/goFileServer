@@ -61,11 +61,10 @@ NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" g
 
 ### Follow-up from the [archived audit](archive/pending-sec.md)
 
-The 2026-12-13 code review identified three maintenance items plus the counter outage decision above. Item 21 is resolved for configured proxies. `ClientIP` walks the forwarded chain from right to left.
+The 2026-12-13 code review identified two remaining maintenance items plus the counter outage decision above. Item 21 is resolved for configured proxies. `ClientIP` walks the forwarded chain from right to left. Item 20 is done: the remaining direct JSON responses in `internal/web/web.go` were the login-flow start and poll handlers, not the file listing, and both now reuse `writeJSON` (so both send `Cache-Control: no-store`).
 
 - **8. Thumbnails.** Give shared builds a bounded context independent of the first request. If that caller disconnects, other callers waiting for the same thumbnail can receive a 404.
 - **16. Large folders.** The browser renders one page, but `Browse` loads all children before `listing` filters, sorts and pages them. Preserve folder-wide filtering and sorting when limiting reads.
-- **20. Cleanup.** The file listing still encodes JSON directly in `internal/web/web.go`. Check whether it can reuse `writeJSON` in `internal/web/jobs.go`.
 
 ### Not verified
 - `-race` not run for the audit batch.
