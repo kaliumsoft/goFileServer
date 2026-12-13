@@ -620,7 +620,9 @@ func (s *Service) Put(ctx context.Context, u *users.User, p string, r io.Reader,
 	if err != nil {
 		return nil, false, err
 	}
+	_, storeSpan := tracer.Start(ctx, "vfs.put.store")
 	node, created, err := s.put(ctx, u, p, r, size, mtime, checksum, cond)
+	storeSpan.End()
 	if err == nil {
 		kind := "changed"
 		if created {
@@ -654,7 +656,10 @@ func (s *Service) Mkdir(ctx context.Context, u *users.User, p string) (*Node, er
 	if par.Permissions&Create == 0 {
 		return nil, ErrForbidden
 	}
-	if _, err := s.Files.Mkdir(ctx, par.Entry.StorageID, physicalChild(par, p)); err != nil {
+	_, mkSpan := tracer.Start(ctx, "vfs.mkdir.store")
+	_, err = s.Files.Mkdir(ctx, par.Entry.StorageID, physicalChild(par, p))
+	mkSpan.End()
+	if err != nil {
 		return nil, err
 	}
 	n, err := s.stat(ctx, u, p)

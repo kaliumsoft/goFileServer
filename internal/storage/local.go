@@ -10,6 +10,8 @@ import (
 	"path"
 	"path/filepath"
 	"time"
+
+	"go.opentelemetry.io/otel"
 )
 
 // Local stores files in a directory. os.Root confines every access to it (no ../ or symlink escape).
@@ -89,19 +91,25 @@ func (l *Local) tmpName() string {
 	return Internal + "/tmp/" + hex.EncodeToString(b)
 }
 
+var tracer = otel.Tracer("ncclone/storage")
+
 func (l *Local) Write(ctx context.Context, p string, r io.Reader, size int64, mtime time.Time) (Info, error) {
 	tmp := l.tmpName()
 	f, err := l.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
 	if err != nil {
 		return Info{}, err
 	}
+	_, copySpan := tracer.Start(ctx, "storage.write.copy")
 	n, err := io.Copy(f, r)
+	copySpan.End()
 	if err == nil && size >= 0 && n != size {
 		err = io.ErrUnexpectedEOF
 	}
 	batch := batchFor(ctx, size)
 	if err == nil && batch == nil {
+		_, span := tracer.Start(ctx, "storage.write.fsync")
 		err = f.Sync()
+		span.End()
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
