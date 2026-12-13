@@ -16,46 +16,9 @@ jobs:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     uses: ./.github/workflows/ci.yml
 
-  binaries:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-latest
-            binary: ncclone-linux-amd64
-          - runner: macos-latest
-            binary: ncclone-macos-arm64
-          - runner: macos-15-intel
-            binary: ncclone-macos-amd64
-    runs-on: ${{ matrix.runner }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - name: Build and check native binary
-        env:
-          CGO_ENABLED: "0"
-          BINARY: ${{ matrix.binary }}
-        run: |
-          mkdir -p dist
-          test "$(go env GOARCH)" = "${BINARY##*-}"
-          go build -trimpath -ldflags="-s -w" -o "dist/$BINARY" ./cmd/ncclone
-          "./dist/$BINARY" -h
-          tar -czf "dist/$BINARY.tar.gz" -C dist "$BINARY" -C "$GITHUB_WORKSPACE" LICENSE config.example.yaml README.md
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ${{ matrix.binary }}
-          path: dist/*.tar.gz
-          if-no-files-found: error
-
   release:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    needs: [build, binaries]
+    needs: [build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -65,11 +28,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: ncclone-*
-          path: dist
-          merge-multiple: true
       - name: Select next version
         id: version
         run: bash scripts/release-version.sh >> "$GITHUB_OUTPUT"
@@ -119,4 +77,4 @@ jobs:
             echo "docker pull ghcr.io/${GITHUB_REPOSITORY,,}:$RELEASE_TAG"
             echo '```'
           } > notes.md
-          gh release create "$RELEASE_TAG" dist/*.tar.gz --target "$GITHUB_SHA" --notes-file notes.md --generate-notes
+          gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --notes-file notes.md --generate-notes

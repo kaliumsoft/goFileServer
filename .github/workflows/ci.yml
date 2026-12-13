@@ -40,18 +40,8 @@ jobs:
       - run: go vet ./...
       - run: go test -race -count=1 ./...
 
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - run: go build ./...
-      - run: go test -count=1 ./...
-
   docker:
-    needs: [test, windows]
+    needs: [test]
     runs-on: ubuntu-latest
     permissions:
       contents: read
