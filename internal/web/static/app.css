@@ -306,17 +306,25 @@ tr.pending { color: var(--color-text-muted); font-style: italic; }
 .job.failed span { color: var(--color-danger-text); }
 .nowrap { white-space: nowrap; }
 
-/* account: overview header, two-column settings, full-width tables */
-.account-hero { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: var(--space-5) var(--space-6); margin: 2rem 0 var(--space-6); }
-.account-hero h1 { margin-bottom: .3rem; overflow-wrap: anywhere; }
-.account-hero p { margin: 0; }
-.storage { flex: 0 1 20rem; min-width: min(100%, 16rem); padding: var(--space-4) var(--space-5); border: 1px solid var(--panel-border); border-radius: var(--panel-radius); background: var(--color-surface); }
+/* Shares and account */
+.rows.shares { --cols: 1.3fr 1fr 1fr 7rem 1.2rem; }
+.shares .row-body { overflow-wrap: anywhere; }
+@media (min-width: 851px) {
+  .share-meta { display: none; }
+}
+@media (max-width: 850px) {
+  .rows.shares summary { grid-template-columns: 1fr 1fr 1.2rem; }
+}
+@media (max-width: 600px) {
+  .account-tabs { display: grid; grid-template-columns: repeat(2, 1fr); }
+  .account-tabs a { padding-inline: .4rem; text-align: center; }
+}
+.toolbar:has(.storage) { overflow-wrap: anywhere; }
+.storage { width: min(100%, 20rem); min-width: min(100%, 16rem); padding: var(--space-4) var(--space-5); border: 1px solid var(--panel-border); border-radius: var(--panel-radius); background: var(--color-surface); }
 .storage h2 { font-size: var(--text-sm); text-transform: uppercase; letter-spacing: .07em; color: var(--color-text-muted); margin-bottom: var(--space-2); }
 .storage progress { margin: 0 0 var(--space-2); height: .5rem; }
 .storage p { margin: 0; font-size: var(--text-sm); }
-.account-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--space-6); align-items: start; margin-bottom: var(--space-6); }
 .account-section { padding: var(--space-6); margin-bottom: var(--space-6); border: 1px solid var(--panel-border); border-radius: var(--panel-radius); background: var(--color-surface); }
-.account-grid > .account-section { margin-bottom: 0; }
 .account-section h2 { margin-bottom: .25rem; }
 .account-section > p.muted { margin-bottom: var(--space-3); }
 .account-section form > p:last-child { margin: var(--space-5) 0 0; }

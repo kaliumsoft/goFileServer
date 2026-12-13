@@ -51,34 +51,42 @@ func (h *Handler) sharesPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) renderShares(w http.ResponseWriter, r *http.Request, id *auth.Identity, msg string, code int) {
-	list, err := h.FS.MyShares(r.Context(), id.User)
-	if err != nil {
-		http.Error(w, "could not list shares", http.StatusInternalServerError)
-		return
-	}
-	rows := make([]shareRow, 0, len(list))
-	for _, s := range list {
-		row := shareRow{Share: s, Perms: permText(s.Permissions)}
-		if s.Type == "link" {
-			row.URL = h.BaseURL + "/s/" + s.Token
-		}
-		if s.ExpiresAt != 0 {
-			row.Expires = time.Unix(s.ExpiresAt, 0).UTC().Format("2006-01-02")
-		}
-		rows = append(rows, row)
-	}
-	type incomingRow struct{ Name, Owner, Perms, Expires string }
-	var incoming []incomingRow
-	if in, err := h.FS.IncomingShares(r.Context(), id.User); err == nil {
-		for _, i := range in {
-			exp := "never"
-			if i.Expires != 0 {
-				exp = when(i.Expires)
+	data := map[string]any{"Active": "shares", "User": id.User, "Message": msg, "Path": r.URL.Query().Get("path")}
+	if r.Method == http.MethodGet && r.URL.Query().Get("tab") == "incoming" {
+		data["Tab"] = "incoming"
+		type incomingRow struct{ Name, Owner, Perms, Expires string }
+		var incoming []incomingRow
+		if in, err := h.FS.IncomingShares(r.Context(), id.User); err == nil {
+			for _, i := range in {
+				exp := "never"
+				if i.Expires != 0 {
+					exp = when(i.Expires)
+				}
+				incoming = append(incoming, incomingRow{i.Name, i.Owner, permText(i.Permissions), exp})
 			}
-			incoming = append(incoming, incomingRow{i.Name, i.Owner, permText(i.Permissions), exp})
 		}
+		data["Incoming"] = incoming
+	} else {
+		data["Tab"] = "outgoing"
+		list, err := h.FS.MyShares(r.Context(), id.User)
+		if err != nil {
+			http.Error(w, "could not list shares", http.StatusInternalServerError)
+			return
+		}
+		rows := make([]shareRow, 0, len(list))
+		for _, s := range list {
+			row := shareRow{Share: s, Perms: permText(s.Permissions)}
+			if s.Type == "link" {
+				row.URL = h.BaseURL + "/s/" + s.Token
+			}
+			if s.ExpiresAt != 0 {
+				row.Expires = time.Unix(s.ExpiresAt, 0).UTC().Format("2006-01-02")
+			}
+			rows = append(rows, row)
+		}
+		data["Shares"] = rows
 	}
-	h.render(w, code, "shares.html", map[string]any{"Active": "shares", "User": id.User, "Shares": rows, "Incoming": incoming, "Message": msg, "Path": r.URL.Query().Get("path")})
+	h.render(w, code, "shares.html", data)
 }
 
 // sharePerms reads the permission checkboxes of the create and edit forms (read is always on).

@@ -467,7 +467,7 @@ func TestAccountAppPasswords(t *testing.T) {
 	if _, err := e.users.NewAppPassword(ctx, other.ID, "her laptop"); err != nil {
 		t.Fatal(err)
 	}
-	page := e.request("GET", "/account", nil, true).Body.String()
+	page := e.request("GET", "/account?tab=apps", nil, true).Body.String()
 	if !strings.Contains(page, "my phone") || strings.Contains(page, "her laptop") {
 		t.Fatalf("account lists the wrong app passwords: %s", page)
 	}
@@ -633,7 +633,7 @@ func TestNotificationsPageAndBadge(t *testing.T) {
 	if b := e.request("GET", "/notifications/count", nil, true).Body.String(); !strings.Contains(b, `"n":0`) {
 		t.Fatalf("not marked seen: %s", b)
 	}
-	if p := e.request("GET", "/shares", nil, true).Body.String(); !strings.Contains(p, "Shared with you") || !strings.Contains(p, "sharer") {
+	if p := e.request("GET", "/shares?tab=incoming", nil, true).Body.String(); !strings.Contains(p, "Shared with you") || !strings.Contains(p, "sharer") {
 		t.Fatalf("incoming shares missing: %s", p)
 	}
 	if w := e.request("GET", "/notifications/count", nil, false); w.Code != http.StatusUnauthorized {
@@ -659,7 +659,7 @@ func TestSessionsProfileAndPasswordSignOut(t *testing.T) {
 		return w.Code == http.StatusOK
 	}
 	c1 := other()
-	page := e.request("GET", "/account", nil, true).Body.String()
+	page := e.request("GET", "/account?tab=sessions", nil, true).Body.String()
 	ids := regexp.MustCompile(`/account/sessions/(\d+)/revoke`).FindAllStringSubmatch(page, -1)
 	if !strings.Contains(page, "(this browser)") || len(ids) < 1 {
 		t.Fatalf("sessions section: %s", page)
@@ -677,6 +677,8 @@ func TestSessionsProfileAndPasswordSignOut(t *testing.T) {
 	c2 := other()
 	if w := e.request("POST", "/account/password", form("current", "browser-password", "new", "brand-new-password", "confirm", "brand-new-password"), true); w.Code != http.StatusOK {
 		t.Fatalf("password change: %d %s", w.Code, w.Body)
+	} else if !strings.Contains(w.Body.String(), `?tab=password" aria-current="page"`) {
+		t.Fatal("password change must stay on the password tab")
 	}
 	if works(c2) {
 		t.Fatal("password change left another browser signed in")

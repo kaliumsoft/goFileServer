@@ -3,51 +3,58 @@
 {{template "header" .}}
 <section class="toolbar"><div><h1>Shares</h1><p class="muted">Share a file or folder with a user, a group, or anyone with a link.</p></div></section>
 {{if .Message}}<p class="notice error" role="alert">{{.Message}}</p>{{end}}
-<section class="file-panel" aria-label="New share">
-<form method="post" action="{{.BasePath}}/shares" class="share-form">
-  <label for="path">Path (e.g. Documents/report.pdf)</label>
-  <input id="path" name="path" required value="{{.Path}}">
-  <label for="type">Share with</label>
-  <select id="type" name="type"><option value="user">A user</option><option value="group">A group</option><option value="link">Anyone with the link</option></select>
-  <label for="recipient">User or group name (not used for links)</label>
-  <input id="recipient" name="recipient" autocomplete="off" list="recipient-list" data-recipients="{{.BasePath}}/shares/recipients"><datalist id="recipient-list"></datalist>
-  <label for="password">Link password (optional, links only)</label>
-  <input id="password" name="password" type="password" autocomplete="new-password">
-  <label for="expires">Expires on (optional)</label>
-  <input id="expires" name="expires" type="date">
-  <fieldset><legend>Permissions (read is always on; links are read-only)</legend>
+<nav class="tabs" aria-label="Shares sections">
+  <a href="{{.BasePath}}/shares?tab=outgoing"{{if eq .Tab "outgoing"}} aria-current="page"{{end}}>Your shares</a>
+  <a href="{{.BasePath}}/shares?tab=incoming"{{if eq .Tab "incoming"}} aria-current="page"{{end}}>Shared with you</a>
+</nav>
+{{if eq .Tab "outgoing"}}
+<details class="add"{{if or .Path .Message (not .Shares)}} open{{end}}><summary>New share</summary>
+<form method="post" action="{{.BasePath}}/shares">
+  <div class="form-grid">
+  <div class="field"><label for="path">File or folder path</label><input id="path" placeholder="Documents/report.pdf" name="path" required value="{{.Path}}"></div>
+  <div class="field"><label for="type">Share with</label><select id="type" name="type"><option value="user">A user</option><option value="group">A group</option><option value="link">Anyone with the link</option></select></div>
+  <div class="field"><label for="recipient">User or group name</label><input id="recipient" name="recipient" autocomplete="off" list="recipient-list" data-recipients="{{.BasePath}}/shares/recipients"><datalist id="recipient-list"></datalist></div>
+  <div class="field"><label for="password">Link password (optional)</label><input id="password" name="password" type="password" autocomplete="new-password"></div>
+  <div class="field"><label for="expires">Expires on (optional)</label><input id="expires" name="expires" type="date"></div>
+  </div>
+  <fieldset class="access"><legend>Permissions (links are read-only)</legend>
+    <div class="checks">
     <label class="check"><input type="checkbox" name="edit"> Edit</label>
     <label class="check"><input type="checkbox" name="create"> Create</label>
     <label class="check"><input type="checkbox" name="delete"> Delete</label>
     <label class="check"><input type="checkbox" name="reshare"> Re-share</label>
+    </div>
   </fieldset>
-  <button type="submit">Create share</button>
-</form>
-</section>
-<section class="file-panel" aria-label="Your shares">
-{{if .Shares}}<table><thead><tr><th>Item</th><th>Shared with</th><th>Permissions</th><th>Expires</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>
-{{range .Shares}}<tr>
-  <td>{{.Name}}</td>
-  <td>{{if eq .Type "link"}}Link{{if .HasPassword}} (password){{end}}: <a href="{{.URL}}">{{.URL}}</a>{{else}}{{.Type}}: {{.Recipient}}{{end}}</td>
-  <td>{{.Perms}}</td><td>{{if .Expires}}{{.Expires}}{{else}}never{{end}}</td>
-  <td>{{if ne .Type "link"}}<details><summary>Edit permissions</summary>
-    <form method="post" action="{{$.BasePath}}/shares/{{.ID}}/permissions">
+  <div class="form-actions"><button type="submit">Create share</button></div>
+</form></details>
+<section aria-label="Your shares">
+{{if .Shares}}<div class="rows shares">
+  <div class="rows-head" aria-hidden="true"><span>Item</span><span>Shared with</span><span class="hide-sm">Permissions</span><span class="hide-sm">Expires · UTC</span><span></span></div>
+{{range .Shares}}<details>
+  <summary><strong>{{.Name}}</strong><span>{{if eq .Type "link"}}Link{{if .HasPassword}} (password){{end}}{{else}}{{.Type}}: {{.Recipient}}{{end}}</span>
+    <span class="hide-sm muted">{{.Perms}}</span><span class="hide-sm muted">{{if .Expires}}{{.Expires}}{{else}}never{{end}}</span>
+    <span class="chev" aria-hidden="true">›</span></summary>
+  <div class="row-body">
+    <p class="share-meta muted">{{.Perms}} · {{if .Expires}}Expires {{.Expires}} UTC{{else}}Never expires{{end}}</p>
+    {{if eq .Type "link"}}<a href="{{.URL}}">{{.URL}}</a>{{else}}
+    <form class="checks" method="post" action="{{$.BasePath}}/shares/{{.ID}}/permissions">
       <label class="check"><input type="checkbox" name="edit"{{if .CanEdit}} checked{{end}}> Edit</label>
       <label class="check"><input type="checkbox" name="create"{{if .CanCreate}} checked{{end}}> Create</label>
       <label class="check"><input type="checkbox" name="delete"{{if .CanDelete}} checked{{end}}> Delete</label>
       <label class="check"><input type="checkbox" name="reshare"{{if .CanReshare}} checked{{end}}> Re-share</label>
       <button class="small" type="submit">Save</button>
-    </form></details>{{end}}
-  <form method="post" action="{{$.BasePath}}/shares/{{.ID}}/delete"><button class="small danger" type="submit">Stop sharing</button></form></td>
-</tr>{{end}}</tbody></table>
+    </form>{{end}}
+  <form class="danger-zone" method="post" action="{{$.BasePath}}/shares/{{.ID}}/delete"><button class="small danger" type="submit">Stop sharing</button></form>
+  </div>
+</details>{{end}}</div>
 {{else}}<p class="muted">You are not sharing anything yet.</p>{{end}}
 </section>
-</main>
-<section class="file-panel" aria-label="Shared with you">
-  <h2>Shared with you</h2>
-  {{if .Incoming}}<table class="file-table"><thead><tr><th scope="col">Item</th><th scope="col">From</th><th scope="col">Permissions</th><th scope="col">Expires · UTC</th></tr></thead><tbody>
+{{else}}
+<section aria-label="Shared with you">
+  {{if .Incoming}}<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Item</th><th scope="col">From</th><th scope="col">Permissions</th><th scope="col">Expires · UTC</th></tr></thead><tbody>
   {{range .Incoming}}<tr><td>{{.Name}}</td><td>{{.Owner}}</td><td>{{.Perms}}</td><td class="file-meta">{{.Expires}}</td></tr>{{end}}
-  </tbody></table>{{else}}<p class="muted">Nobody has shared anything with you.</p>{{end}}
+  </tbody></table></div>{{else}}<p class="muted">Nobody has shared anything with you.</p>{{end}}
 </section>
+{{end}}
 <script src="{{.BasePath}}/static/shares.js" defer></script>
 {{template "foot"}}

@@ -34,42 +34,55 @@ func (h *Handler) accountPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) renderAccount(w http.ResponseWriter, r *http.Request, id *auth.Identity, msg string, ok bool, code int) {
-	data := map[string]any{"Active": "account", "User": id.User, "Message": msg, "Success": ok}
+	tab := r.URL.Query().Get("tab")
+	if r.Method == http.MethodPost {
+		tab = "profile"
+		if r.Pattern == "POST /account/password" {
+			tab = "password"
+		}
+	}
+	if tab != "apps" && tab != "sessions" && tab != "password" {
+		tab = "profile"
+	}
+	data := map[string]any{"Tab": tab, "Active": "account", "User": id.User, "Message": msg, "Success": ok}
 	if used, quota, err := h.FS.Usage(r.Context(), id.User); err == nil {
 		data["UsedText"] = sizeText(used)
 		if quota >= 0 {
 			data["QuotaText"], data["QuotaUsed"], data["QuotaMax"] = sizeText(quota), used, quota
 		}
 	}
-	type row struct {
-		ID                  int64
-		Name, Created, Used string
-	}
-	var apps []row
-	if all, err := h.Auth.Users.AppPasswords(r.Context()); err == nil {
-		for _, a := range all {
-			if a.UserID == id.User.ID {
-				used := "never"
-				if a.LastUsed != 0 {
-					used = when(a.LastUsed)
+	if tab == "apps" {
+		type row struct {
+			ID                  int64
+			Name, Created, Used string
+		}
+		var apps []row
+		if all, err := h.Auth.Users.AppPasswords(r.Context()); err == nil {
+			for _, a := range all {
+				if a.UserID == id.User.ID {
+					used := "never"
+					if a.LastUsed != 0 {
+						used = when(a.LastUsed)
+					}
+					apps = append(apps, row{a.ID, a.Name, when(a.CreatedAt), used})
 				}
-				apps = append(apps, row{a.ID, a.Name, when(a.CreatedAt), used})
 			}
 		}
-	}
-	data["AppPasswords"] = apps
-	type sessionRow struct {
-		ID                 int64
-		Created, IP, Agent string
-		Current            bool
-	}
-	var sessions []sessionRow
-	if list, err := h.Auth.Sessions(r, id.User); err == nil {
-		for _, x := range list {
-			sessions = append(sessions, sessionRow{x.ID, when(x.Created), x.IP, x.Agent, x.Current})
+		data["AppPasswords"] = apps
+	} else if tab == "sessions" {
+		type sessionRow struct {
+			ID                 int64
+			Created, IP, Agent string
+			Current            bool
 		}
+		var sessions []sessionRow
+		if list, err := h.Auth.Sessions(r, id.User); err == nil {
+			for _, x := range list {
+				sessions = append(sessions, sessionRow{x.ID, when(x.Created), x.IP, x.Agent, x.Current})
+			}
+		}
+		data["Sessions"] = sessions
 	}
-	data["Sessions"] = sessions
 	data["Email"] = id.User.Email
 	data["DisplayName"] = id.User.DisplayName
 	h.render(w, code, "account.html", data)
@@ -133,7 +146,7 @@ func (h *Handler) accountRevoke(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "could not revoke", http.StatusInternalServerError)
 				return
 			}
-			http.Redirect(w, r, h.basePath()+"/account", http.StatusSeeOther)
+			http.Redirect(w, r, h.basePath()+"/account?tab=apps", http.StatusSeeOther)
 			return
 		}
 	}
@@ -263,7 +276,7 @@ func (h *Handler) sessionRevoke(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	http.Redirect(w, r, h.basePath()+"/account", http.StatusSeeOther)
+	http.Redirect(w, r, h.basePath()+"/account?tab=sessions", http.StatusSeeOther)
 }
 
 func (h *Handler) sessionRevokeOthers(w http.ResponseWriter, r *http.Request) {
@@ -276,5 +289,5 @@ func (h *Handler) sessionRevokeOthers(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not sign the other browsers out", http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, h.basePath()+"/account", http.StatusSeeOther)
+	http.Redirect(w, r, h.basePath()+"/account?tab=sessions", http.StatusSeeOther)
 }
