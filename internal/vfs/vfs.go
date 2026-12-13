@@ -17,9 +17,14 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+
 	"ncclone/internal/files"
 	"ncclone/internal/users"
 )
+
+var tracer = otel.Tracer("ncclone/vfs")
 
 const (
 	Read = 1 << iota
@@ -586,7 +591,10 @@ func (s *Service) Put(ctx context.Context, u *users.User, p string, r io.Reader,
 	if sum != nil {
 		dst = io.MultiWriter(tmp, sum)
 	}
+	_, bodySpan := tracer.Start(ctx, "vfs.put.body") // client upload time: the read waits on the client
 	n, err := io.Copy(dst, src)
+	bodySpan.SetAttributes(attribute.Int64("bytes", n))
+	bodySpan.End()
 	if err != nil {
 		return nil, false, err
 	}

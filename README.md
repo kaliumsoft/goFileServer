@@ -51,7 +51,7 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318   # OTLP over HTTP
 OTEL_SERVICE_NAME=ncclone                           # optional, this is the default
 ```
 
-You get a span and the standard `http.server.*` metrics (duration, sizes) for every request, a `files.transfer` span for every copy or move (with file count and bytes), and a `ncclone.lock.wait` histogram showing how long requests wait for file locks. Span names hold the method and the kind of endpoint (`GET dav files`, `POST web jobs`), never file paths or user names.
+You get a span and the standard `http.server.*` metrics (duration, sizes) for every request, a `files.transfer` span for every copy or move (with file count and bytes), and a `ncclone.lock.wait` histogram showing how long requests wait for file locks. Requests that wait for a lock get a `vfs.lock.wait` span; uploads get `vfs.put.body` (or `dav.upload.chunk.body`) spans with the bytes read from the client. Span names hold the method and the kind of endpoint (`GET dav files`, `POST web jobs`), never file paths or user names.
 
 ## License
 

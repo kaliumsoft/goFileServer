@@ -4,6 +4,7 @@ Read this first. Then read `docs/DESIGN.md` (architecture) and `README.md` (how 
 Last updated: 2026-12-13.
 
 ## Current state
+- Tracing for slow requests: `vfs.lock.wait` span (only when a request queues for path locks), `vfs.put.body` and `dav.upload.chunk.body` spans (bytes read from the client), and `http.request.depth` / `http.request.body.declared_size` attributes on every request span. Tempo data from the last 7 days showed PUT/MKCOL/PROPFIND tails (up to 48 s) outside the `dav files` handler; these spans show whether the time is lock wait or the client upload. Not yet checked against live traces.
 - The web file browser uses filecache without reconciliation when a path lock is busy. External changes may appear on a later refresh. WebDAV still waits for the lock.
 - WebDAV and file browser errors log at debug level when both the request and the operation report cancellation.
 - App password revocation in Account and Admin and session sign-out in Account use quiet buttons so the red labels remain readable.

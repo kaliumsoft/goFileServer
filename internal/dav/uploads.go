@@ -13,8 +13,13 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+
 	"ncclone/internal/users"
 )
+
+var chunkTracer = otel.Tracer("ncclone/dav")
 
 // Chunked upload v2: MKCOL uploads/{user}/{id}; PUT …/{id}/{n}; MOVE …/{id}/.file → final path; DELETE aborts.
 // Chunks are staged on local disk under UploadDir/{userID}/{id}.
@@ -93,7 +98,10 @@ func (h *Handler) uploads(w http.ResponseWriter, r *http.Request, u *users.User)
 			fail(w, r, err)
 			return
 		}
+		_, bodySpan := chunkTracer.Start(r.Context(), "dav.upload.chunk.body")
 		n, err := io.Copy(tmp, io.LimitReader(r.Body, reserve+1))
+		bodySpan.SetAttributes(attribute.Int64("bytes", n))
+		bodySpan.End()
 		if err == nil && n > reserve {
 			err = errStagingLimit
 		}
