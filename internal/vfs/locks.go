@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 
 	"ncclone/internal/users"
 )
@@ -49,6 +51,7 @@ var lockWait, _ = otel.Meter("ncclone/vfs").Float64Histogram("ncclone.lock.wait"
 func (t *lockTable) acquire(ctx context.Context, ls []pathLock, wait bool) (func(), error) {
 	start := time.Now()
 	defer func() { lockWait.Record(ctx, time.Since(start).Seconds()) }()
+	waited := false
 	for {
 		t.mu.Lock()
 		if !t.conflict(ls) {
@@ -72,6 +75,12 @@ func (t *lockTable) acquire(ctx context.Context, ls []pathLock, wait bool) (func
 		if !wait {
 			t.mu.Unlock()
 			return nil, errLockBusy
+		}
+		if !waited { // span only requests that queue, so the trace shows where the wait is
+			waited = true
+			var span trace.Span
+			ctx, span = tracer.Start(ctx, "vfs.lock.wait", trace.WithAttributes(attribute.Int("paths", len(ls))))
+			defer span.End()
 		}
 		if t.wake == nil {
 			t.wake = make(chan struct{})

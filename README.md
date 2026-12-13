@@ -26,7 +26,7 @@ For deployment, set `NCCLONE_BASE_URL` to the public HTTPS URL and put a TLS rev
 
 Run admin commands with `docker exec ncclone /usr/local/bin/ncclone user list`. Verify a local image with `bash scripts/test-docker.sh ncclone:local` (requires Docker, Bash and curl).
 
-CI tests Go on Linux (with PostgreSQL and the race detector), then builds a Linux amd64 image and tests startup, an authenticated upload, CLI access and persistence across container replacement. CI never publishes images, on pull requests or on pushes to `master`.
+CI tests Go on Linux (with PostgreSQL and the race detector). It does not build or test the Docker image; run `scripts/test-docker.sh` locally before a release. CI never publishes images, on pull requests or on pushes to `master`.
 
 To release, run the **Release** workflow from the default branch in GitHub Actions, or use `gh workflow run release.yml --ref master`. Like KyroTerm, it starts at `0.0.0` and then increments the patch of the highest stable tag (existing `v` prefixes are accepted). Concurrent release runs are serialized. It runs the same CI checks. The server binary is provided only inside the Docker image (Linux amd64); the GitHub release has notes and no binary files. The workflow publishes the image with version, major/minor, SHA and `latest` tags, then creates the GitHub release with commit notes and the pull command. Tag creation alone does not publish an image. Published images can replace `ncclone:local` in the command above. GHCR package visibility is managed in GitHub; private images require `docker login ghcr.io`.
 
@@ -51,7 +51,7 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318   # OTLP over HTTP
 OTEL_SERVICE_NAME=ncclone                           # optional, this is the default
 ```
 
-You get a span and the standard `http.server.*` metrics (duration, sizes) for every request, a `files.transfer` span for every copy or move (with file count and bytes), and a `ncclone.lock.wait` histogram showing how long requests wait for file locks. Span names hold the method and the kind of endpoint (`GET dav files`, `POST web jobs`), never file paths or user names.
+You get a span and the standard `http.server.*` metrics (duration, sizes) for every request, a `files.transfer` span for every copy or move (with file count and bytes), and a `ncclone.lock.wait` histogram showing how long requests wait for file locks. Requests that wait for a lock get a `vfs.lock.wait` span; uploads get `vfs.put.body` (or `dav.upload.chunk.body`) spans with the bytes read from the client. Span names hold the method and the kind of endpoint (`GET dav files`, `POST web jobs`), never file paths or user names.
 
 ## License
 

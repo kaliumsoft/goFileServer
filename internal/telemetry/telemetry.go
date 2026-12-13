@@ -19,6 +19,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Enabled reports whether the environment asks for OTLP export.
@@ -60,7 +61,13 @@ func Setup(ctx context.Context) (shutdown func(context.Context) error, err error
 // Middleware traces and measures every request. Span names hold the method and the kind of endpoint, never the
 // path, which carries user and file names (and would make a metric label with unlimited values).
 func Middleware(h http.Handler) http.Handler {
-	return otelhttp.NewHandler(h, "ncclone", otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
+	// Depth (PROPFIND folder walk) and declared body size tell big-folder and big-upload requests apart.
+	annotated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("http.request.depth", r.Header.Get("Depth")),
+			attribute.Int64("http.request.body.declared_size", r.ContentLength))
+		h.ServeHTTP(w, r)
+	})
+	return otelhttp.NewHandler(annotated, "ncclone", otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
 		return r.Method + " " + endpoint(r.URL.Path)
 	}))
 }
