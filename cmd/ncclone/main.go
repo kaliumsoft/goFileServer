@@ -22,6 +22,7 @@ import (
 	"ncclone/internal/files"
 	"ncclone/internal/kv"
 	"ncclone/internal/ocs"
+	"ncclone/internal/storage"
 	"ncclone/internal/telemetry"
 	"ncclone/internal/users"
 	"ncclone/internal/vfs"
@@ -53,6 +54,7 @@ func run(cfgPath string) error {
 	if err != nil {
 		return fmt.Errorf("read configuration: %w", err)
 	}
+	storage.SetFsync(cfg.FsyncOn())
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return fmt.Errorf("create data folder %q; check data_dir and folder permissions: %w", cfg.DataDir, err)
 	}
@@ -64,6 +66,9 @@ func run(cfgPath string) error {
 		return err
 	}
 	defer d.Close()
+	if err := guardPostgresStart(ctx, cfg, d); err != nil {
+		return err
+	}
 	shutdownTelemetry, err := telemetry.Setup(ctx)
 	if err != nil {
 		return fmt.Errorf("telemetry: %w", err)

@@ -42,6 +42,9 @@ func offline(cfgPath string, fn func(ctx context.Context, us *users.Service, vs 
 	}
 	defer d.Close()
 	ctx := context.Background()
+	if err := guardPostgresStart(ctx, cfg, d); err != nil {
+		return err
+	}
 	if err := d.Migrate(ctx); err != nil {
 		return err
 	}

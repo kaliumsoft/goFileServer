@@ -4,7 +4,16 @@ import (
 	"context"
 	"os"
 	"sync"
+	"sync/atomic"
 )
+
+// fsyncOn is the durability switch: when off, writes and batches skip fsync. Set once at startup from config.
+var fsyncOn atomic.Bool
+
+func init() { fsyncOn.Store(true) }
+
+// SetFsync turns fsync of stored files on or off. Off trades durability for speed: a file acknowledged before a crash can be lost.
+func SetFsync(on bool) { fsyncOn.Store(on) }
 
 type progressKey struct{}
 
@@ -54,6 +63,10 @@ func (b *SyncBatch) Flush() error {
 
 func (b *SyncBatch) flush() error {
 	var first error
+	if !fsyncOn.Load() {
+		b.items = b.items[:0]
+		return nil
+	}
 	for _, it := range b.items {
 		f, err := it.l.root.OpenFile(it.p, os.O_WRONLY, 0) // Windows cannot fsync a read-only handle
 		if err == nil {
