@@ -598,6 +598,17 @@ func (s *Service) unchangedSince(ctx context.Context, srcBE storage.Backend, src
 
 func (s *Service) commitTransfer(ctx context.Context, o *operation, staged tree) error {
 	return s.DB.InTx(ctx, func(tx *db.Tx) error {
+		// Two moves between the same storages in opposite directions would otherwise update the rows in opposite
+		// orders and deadlock. Take the storage locks in id order, as every writer does.
+		sids := []int64{o.DstSID}
+		if o.Kind == "move" && o.SrcSID != o.DstSID {
+			sids = []int64{min(o.DstSID, o.SrcSID), max(o.DstSID, o.SrcSID)}
+		}
+		for _, sid := range sids {
+			if err := tx.Lock(ctx, sid); err != nil {
+				return err
+			}
+		}
 		parent, err := row(ctx, tx, o.DstSID, parentOf(o.DstPath))
 		if err != nil {
 			return err
