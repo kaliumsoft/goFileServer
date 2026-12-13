@@ -5,6 +5,8 @@ Last updated: 2026-12-13.
 
 ## Current state
 - Tracing for slow requests: `vfs.lock.wait` span (only when a request queues for path locks), `vfs.put.body` and `dav.upload.chunk.body` spans (bytes read from the client), and `http.request.depth` / `http.request.body.declared_size` attributes on every request span. Tempo data from the last 7 days showed PUT/MKCOL/PROPFIND tails (up to 48 s) outside the `dav files` handler; these spans show whether the time is lock wait or the client upload. Not yet checked against live traces.
+- SQLite to PostgreSQL migration: `ncclone -config FILE db migrate-sqlite -from PATH [-dry-run]` (`cmd/ncclone/dbcmd.go`, `internal/db/migrate.go`). One PostgreSQL transaction: copy every table, then check row count and an order-independent content digest per table against the source. Commit only when all match; `-dry-run` rolls back. The SQLite file (and -wal/-shm) is renamed to `.migrated-<timestamp>` only after commit. Refuses a target that already has rows. Stop the server first. Tested on PostgreSQL with a real SQLite source (dry run, commit, re-run refused). Not yet run against the live server data.
+- Startup log (`listening`) carries `version` and `commit`. Docker and Release set them with `-X main.version` / `-X main.commit` build args; a plain `go build` falls back to the VCS revision (`cmd/ncclone/version.go`). Uncommitted.
 - CI no longer builds or tests the Docker image (`docker` job removed from `ci.yml`, by request). `scripts/test-docker.sh` is still run by hand. Release builds the image without a test step, so run `scripts/test-docker.sh` before tagging.
 - The web file browser uses filecache without reconciliation when a path lock is busy. External changes may appear on a later refresh. WebDAV still waits for the lock.
 - WebDAV and file browser errors log at debug level when both the request and the operation report cancellation.
@@ -13,7 +15,7 @@ Last updated: 2026-12-13.
 - Security audit run-1 (`/home/mbartsch/security-audit-skill/goFileServer/run-1/FINAL-REPORT.md`): all high, medium and low findings are fixed on branch `audit-run-1-fixes` (PR #3), not yet merged. Regression tests are in `audit_fixes_test.go` files (auth, users, vfs, storage, cmd/ncclone) and the existing web/dav tests were updated where behaviour changed.
 - Migration `010_identity_admin_expiry` (both dialects) adds `identities.admin_until`.
 - Cross-storage moves lock both storages in id order before the commit (`files/lifecycle.go` `commitTransfer`); this fixed a Postgres deadlock seen in CI.
-- `go test ./...`: 202 pass on SQLite, 204 pass on PostgreSQL 17 (`NCCLONE_TEST_PG`), 14 packages. `-race` not run (no gcc).
+- `go test ./...`: 202 pass on SQLite, 206 pass on PostgreSQL 17 (`NCCLONE_TEST_PG`), 14 packages. The 4 extra are the SQLite-to-PostgreSQL migration tests. `-race` not run (no gcc).
 - Review fixes applied (last review of the working tree): `CheckWritable` and writes skip the path lookup when no WebDAV lock exists (`LockTable.Empty`, `keyIfLocked`); `Delete` and `Move` return lookup errors instead of ignoring them; chunk staging totals are cached and walked at most once a second, PUTs add their own chunks (`stagedUsage`, `noteStaged`, test `staged_usage_test.go`); login attempt locks widened to 1024 buckets, with a shortcut note that bcrypt runs under the lock.
 
 ## How to verify

@@ -30,6 +30,17 @@ CI tests Go on Linux (with PostgreSQL and the race detector). It does not build 
 
 To release, run the **Release** workflow from the default branch in GitHub Actions, or use `gh workflow run release.yml --ref master`. Like KyroTerm, it starts at `0.0.0` and then increments the patch of the highest stable tag (existing `v` prefixes are accepted). Concurrent release runs are serialized. It runs the same CI checks. The server binary is provided only inside the Docker image (Linux amd64); the GitHub release has notes and no binary files. The workflow publishes the image with version, major/minor, SHA and `latest` tags, then creates the GitHub release with commit notes and the pull command. Tag creation alone does not publish an image. Published images can replace `ncclone:local` in the command above. GHCR package visibility is managed in GitHub; private images require `docker login ghcr.io`.
 
+## Moving from SQLite to PostgreSQL
+
+Stop the server, set `database.driver: postgres` and `dsn` in the config, then run:
+
+```sh
+ncclone -config config.yaml db migrate-sqlite -from /path/to/ncclone.db -dry-run   # copy and verify, roll back
+ncclone -config config.yaml db migrate-sqlite -from /path/to/ncclone.db           # copy, verify, commit, rename the SQLite file
+```
+
+The copy runs in one PostgreSQL transaction. Row counts and content digests of every table must match the SQLite source before it commits. The target must be empty. Files on disk are not moved. Keep the renamed `.migrated-*` file as a backup.
+
 ## Managing users from the command line
 
 `ncclone -config config.yaml user list|add|passwd|delete|enable|disable|admin`. It reads the database directly, so it works with the server stopped or running. Lost the admin password: `ncclone -config config.yaml user passwd admin`.
