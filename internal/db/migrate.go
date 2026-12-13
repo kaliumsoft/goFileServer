@@ -407,3 +407,13 @@ func rowHash(vals []any) [32]byte {
 func quote(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
+
+// Initialized reports whether the database already has the schema. SQLite is always treated as initialized.
+func (d *DB) Initialized(ctx context.Context) (bool, error) {
+	if !d.PG {
+		return true, nil
+	}
+	var ok bool
+	err := d.QueryRow(ctx, `SELECT to_regclass('meta') IS NOT NULL`).Scan(&ok)
+	return ok, err
+}

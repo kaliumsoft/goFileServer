@@ -106,7 +106,7 @@ func (l *Local) Write(ctx context.Context, p string, r io.Reader, size int64, mt
 		err = io.ErrUnexpectedEOF
 	}
 	batch := batchFor(ctx, size)
-	if err == nil && batch == nil {
+	if err == nil && batch == nil && fsyncOn.Load() {
 		_, span := tracer.Start(ctx, "storage.write.fsync")
 		err = f.Sync()
 		span.End()

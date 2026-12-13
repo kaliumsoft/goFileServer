@@ -42,6 +42,8 @@ type Config struct {
 		RetryAfterHours  int `yaml:"retry_after_hours"`
 		GiveUpAfterHours int `yaml:"give_up_after_hours"`
 	}
+	// Fsync, when false, skips fsync of stored files: faster uploads, but a file acknowledged before a crash can be lost.
+	Fsync   *bool `yaml:"fsync"`
 	Uploads struct {
 		MaxChunkMB  int64  `yaml:"max_chunk_mb"`
 		MaxStagedMB int64  `yaml:"max_staged_mb"`
@@ -176,3 +178,6 @@ func (o OIDCProvider) Validate() error {
 
 // Secure reports whether the public URL is https (for cookie flags).
 func (c *Config) Secure() bool { return strings.HasPrefix(c.BaseURL, "https://") }
+
+// FsyncOn reports whether stored files are fsynced. Default true.
+func (c *Config) FsyncOn() bool { return c.Fsync == nil || *c.Fsync }
