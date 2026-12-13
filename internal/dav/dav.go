@@ -12,6 +12,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"ncclone/internal/auth"
@@ -21,13 +22,15 @@ import (
 )
 
 type Handler struct {
-	Files     *files.Service
-	FS        *vfs.Service // authorization + mounts/shares view; all user-facing operations go through it
-	BasePath  string       // path part of base_url, "" when served at the root
-	UploadDir string       // staging area for chunked uploads
-	MaxChunk  int64        // bytes allowed in one chunk, 0 = default
-	MaxStaged int64        // bytes of unfinished uploads per user, 0 = default
-	locks     lockTable
+	Files      *files.Service
+	FS         *vfs.Service // authorization + mounts/shares view; all user-facing operations go through it
+	BasePath   string       // path part of base_url, "" when served at the root
+	UploadDir  string       // staging area for chunked uploads
+	MaxChunk   int64        // bytes allowed in one chunk, 0 = default
+	MaxStaged  int64        // bytes of unfinished uploads per user, 0 = default
+	stagedMu   sync.Mutex
+	stagedHeld map[string]int64       // staging bytes reserved by PUTs in flight, per user's staging root
+	stagedUse  map[string]stagedUsage // cached staging totals per user's root (uploads.go)
 }
 
 var conditionsNone = vfs.Conditions{}
@@ -84,6 +87,8 @@ func parse(u *users.User, urlPath string) (target, bool) {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// The lock tokens this request presents travel with its context, so the vfs writes below honour them.
+	r = r.WithContext(vfs.WithHeldLocks(r.Context(), heldTokens(r)))
 	u := auth.From(r.Context()).User
 	if strings.HasPrefix(r.URL.Path, uploadsPrefix) {
 		h.uploads(w, r, u)
@@ -120,7 +125,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.put(w, r, u, t)
 		}
 	case "MKCOL":
-		h.mkcol(w, r, u, t)
+		if h.writable(w, r, u, t.path) {
+			h.mkcol(w, r, u, t)
+		}
 	case http.MethodDelete:
 		if h.writable(w, r, u, t.path) {
 			h.delete(w, r, u, t)
@@ -147,6 +154,8 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		code = http.StatusForbidden
 	case errors.Is(err, vfs.ErrQuota):
 		code = http.StatusInsufficientStorage
+	case errors.Is(err, vfs.ErrLocked):
+		code = http.StatusLocked
 	case errors.Is(err, vfs.ErrConflict):
 		code = http.StatusConflict
 	case errors.Is(err, files.ErrIsDir):
@@ -299,7 +308,6 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request, u *users.User, 
 		fail(w, r, err)
 		return
 	}
-	h.locks.drop(lockKey(u, t.path))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -335,10 +343,6 @@ func (h *Handler) moveCopy(w http.ResponseWriter, r *http.Request, u *users.User
 	if err != nil {
 		fail(w, r, err)
 		return
-	}
-	if r.Method == "MOVE" && dst != t.path {
-		h.locks.drop(lockKey(u, dst)) // the overwritten file's locks
-		h.locks.move(lockKey(u, t.path), lockKey(u, dst))
 	}
 	h.fileHeaders(w, res.Entry)
 	if created {

@@ -8,18 +8,51 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"ncclone/internal/db"
 )
 
+// oidcAdminTTL is how long an IdP admin grant lasts without a new OIDC login. A removed or disabled identity cannot
+// log in again, so its admin rights lapse here instead of living as long as its sessions and app passwords.
+const oidcAdminTTL = 24 * time.Hour
+
+// adminUntil is the admin_until value for an identity whose latest login had admin = admin.
+func adminUntil(admin bool) int64 {
+	if !admin {
+		return 0
+	}
+	return time.Now().Add(oidcAdminTTL).Unix()
+}
+
 type OIDCProfile struct {
 	Username, DisplayName, Email string
+}
+
+// claimText makes an IdP claim safe to store: no control characters, at most max runes (the same limits as
+// SetProfile). An email without an @ is dropped, as SetProfile refuses it.
+func claimText(v string, max int) string {
+	v = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(v))
+	if rs := []rune(v); len(rs) > max {
+		v = string(rs[:max])
+	}
+	return v
 }
 
 // ProvisionOIDC binds only provider and subject; email and preferred username never link accounts.
 func (s *Service) ProvisionOIDC(ctx context.Context, provider, subject string, profile OIDCProfile, groups []string, admin bool) (*User, error) {
 	if provider == "" || subject == "" || len(provider) > 128 || len(subject) > 512 {
 		return nil, ErrInvalid
+	}
+	profile.DisplayName = claimText(profile.DisplayName, 100)
+	profile.Email = claimText(profile.Email, 254)
+	if profile.Email != "" && !strings.Contains(profile.Email, "@") {
+		profile.Email = ""
 	}
 	for _, name := range groups {
 		if !validGroup(name) {
@@ -49,13 +82,13 @@ func (s *Service) ProvisionOIDC(ctx context.Context, provider, subject string, p
 			if err := tx.QueryRow(ctx, `INSERT INTO users (username, display_name, email, home_storage_id, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id`, username, display, profile.Email, sid, time.Now().Unix()).Scan(&uid); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO identities (provider, subject, user_id, provider_admin) VALUES (?, ?, ?, ?)`, provider, subject, uid, admin); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO identities (provider, subject, user_id, provider_admin, admin_until) VALUES (?, ?, ?, ?, ?)`, provider, subject, uid, admin, adminUntil(admin)); err != nil {
 				return err
 			}
 		case err != nil:
 			return err
 		default:
-			if _, err := tx.Exec(ctx, `UPDATE identities SET provider_admin = ? WHERE provider = ? AND subject = ?`, admin, provider, subject); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE identities SET provider_admin = ?, admin_until = ? WHERE provider = ? AND subject = ?`, admin, adminUntil(admin), provider, subject); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `UPDATE users SET display_name = CASE WHEN ? = '' THEN username ELSE ? END, email = ? WHERE id = ?`, profile.DisplayName, profile.DisplayName, profile.Email, uid); err != nil {

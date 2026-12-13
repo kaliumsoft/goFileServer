@@ -32,16 +32,19 @@ type Share struct {
 	FileID      int64
 	StorageID   int64
 	PhysPath    string
+	OwnerID     int64
 }
 
-const shareCols = `sh.id, sh.target_name, sh.type, COALESCE(u.username, g.name, ''), COALESCE(sh.token, ''), sh.permissions,
-	sh.password_hash <> '', sh.expires_at, f.is_dir, f.id, f.storage_id, f.path`
+// shareCols leaves Token empty: the database keeps only a hash of a link token, so the clear token is known only
+// in the reply to CreateShare.
+const shareCols = `sh.id, sh.target_name, sh.type, COALESCE(u.username, g.name, ''), '', sh.permissions,
+	sh.password_hash <> '', sh.expires_at, f.is_dir, f.id, f.storage_id, f.path, sh.owner_id`
 const shareFrom = ` FROM shares sh JOIN filecache f ON f.id = sh.file_id
 	LEFT JOIN users u ON u.id = sh.recipient_user_id LEFT JOIN groups g ON g.id = sh.recipient_group_id`
 
 func scanShare(r interface{ Scan(...any) error }) (*Share, error) {
 	sh := &Share{}
-	err := r.Scan(&sh.ID, &sh.Name, &sh.Type, &sh.Recipient, &sh.Token, &sh.Permissions, &sh.HasPassword, &sh.ExpiresAt, &sh.IsDir, &sh.FileID, &sh.StorageID, &sh.PhysPath)
+	err := r.Scan(&sh.ID, &sh.Name, &sh.Type, &sh.Recipient, &sh.Token, &sh.Permissions, &sh.HasPassword, &sh.ExpiresAt, &sh.IsDir, &sh.FileID, &sh.StorageID, &sh.PhysPath, &sh.OwnerID)
 	if err == sql.ErrNoRows {
 		return nil, files.ErrNotExist
 	}
@@ -64,6 +67,10 @@ func (s *Service) CreateShare(ctx context.Context, actor *users.User, p, kind, r
 		return nil, lerr
 	}
 	defer unlock()
+	// Read the parent's permissions again under the lock: an owner's cut that ran after the first stat must apply.
+	if n, err = s.stat(ctx, actor, p); err != nil {
+		return nil, err
+	}
 	if p == "" || hidden(p) || n.MountRoot && n.OwnerID == 0 {
 		return nil, ErrInvalidShare
 	}
@@ -78,6 +85,7 @@ func (s *Service) CreateShare(ctx context.Context, actor *users.User, p, kind, r
 		return nil, ErrInvalidShare
 	}
 	var ruser, rgroup, token, parent any
+	var clearToken string // link tokens: returned once, stored only as a hash
 	if n.ShareID != 0 {
 		parent = n.ShareID // a re-share dies with the share that gave the actor access
 		var pe int64
@@ -104,7 +112,8 @@ func (s *Service) CreateShare(ctx context.Context, actor *users.User, p, kind, r
 	case "link":
 		b := make([]byte, 24)
 		rand.Read(b)
-		token = hex.EncodeToString(b)
+		clearToken = hex.EncodeToString(b)
+		token = HashToken(clearToken)
 	default:
 		return nil, ErrInvalidShare
 	}
@@ -128,8 +137,16 @@ func (s *Service) CreateShare(ctx context.Context, actor *users.User, p, kind, r
 	}
 	s.note(ctx, actor, "shared", p, n)
 	s.notifyRecipients(ctx, actor, kind, ruser, rgroup, path.Base(p))
-	return s.share(ctx, `sh.id = ?`, id)
+	sh, err := s.share(ctx, `sh.id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	sh.Token = clearToken
+	return sh, nil
 }
+
+// HashToken is how link tokens are stored: a database reader must not get working links.
+func HashToken(token string) string { return users.HashToken(token) }
 
 // UpdateSharePermissions changes the permissions of a user or group share the actor owns. Links stay read-only,
 // and the actor can never grant more than they hold on the item. Others get ErrNotExist so ids can't be probed.
@@ -296,11 +313,14 @@ type IncomingShare struct {
 
 // IncomingShares lists the active shares u has received (not from disabled owners, not expired).
 func (s *Service) IncomingShares(ctx context.Context, u *users.User) ([]IncomingShare, error) {
-	rows, err := s.Files.DB.Query(ctx, `SELECT sh.id, sh.target_name, o.username, sh.permissions, sh.expires_at
+	// Only shares that still stand on their access are listed (same test as roots): a re-share whose source is gone
+	// must not show its target name and owner.
+	rows, err := s.Files.DB.Query(ctx, validSharesCTE+` SELECT sh.id, sh.target_name, o.username, sh.permissions, sh.expires_at
 		  FROM shares sh JOIN users o ON o.id = sh.owner_id
 		 WHERE sh.owner_id <> ? AND NOT o.disabled AND (sh.expires_at = 0 OR sh.expires_at > ?)
 		   AND (sh.recipient_user_id = ? OR sh.recipient_group_id IN (SELECT group_id FROM group_members WHERE user_id = ?))
-		 ORDER BY sh.id`, u.ID, time.Now().Unix(), u.ID, u.ID)
+		   AND (sh.parent_share_id IS NULL OR sh.id IN (SELECT id FROM valid))
+		 ORDER BY sh.id`, time.Now().Unix(), u.ID, time.Now().Unix(), u.ID, u.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -323,14 +343,68 @@ func (s *Service) LinkPublic(ctx context.Context, token string) (*Share, error) 
 		return nil, files.ErrNotExist
 	}
 	// A disabled owner's links stop working immediately.
-	sh, err := s.share(ctx, `sh.type = 'link' AND sh.token = ? AND EXISTS (SELECT 1 FROM users o WHERE o.id = sh.owner_id AND NOT o.disabled)`, token)
+	sh, err := s.share(ctx, `sh.type = 'link' AND sh.token = ? AND EXISTS (SELECT 1 FROM users o WHERE o.id = sh.owner_id AND NOT o.disabled)`, HashToken(token))
 	if err != nil {
 		return nil, err
 	}
-	if sh.ExpiresAt != 0 && sh.ExpiresAt <= time.Now().Unix() || !s.shareStands(ctx, sh.ID) {
+	if sh.ExpiresAt != 0 && sh.ExpiresAt <= time.Now().Unix() || !s.shareStands(ctx, sh.ID) || !s.ownerReaches(ctx, sh) {
 		return nil, files.ErrNotExist
 	}
 	return sh, nil
+}
+
+// ownerReaches reports whether the link's owner can still read the shared item. A direct link does not depend on
+// the group or mount the owner got it through, so it must be re-checked on every use.
+func (s *Service) ownerReaches(ctx context.Context, sh *Share) bool {
+	owner, err := s.Users.ByID(ctx, sh.OwnerID)
+	if err != nil || owner.Disabled {
+		return false
+	}
+	if sh.StorageID == owner.HomeStorageID {
+		return true
+	}
+	roots, err := s.roots(ctx, owner)
+	if err != nil {
+		return false
+	}
+	for _, r := range roots {
+		if r.sid == sh.StorageID && r.permissions&Read != 0 && beneath(sh.PhysPath, r.physical) {
+			return true
+		}
+	}
+	return false
+}
+
+// HashLegacyLinkTokens hashes link tokens stored in clear before tokens were hashed. A clear token is 48 hex
+// characters and a hash is 64, so only the old rows match. Their URLs keep working; the owner cannot list them again.
+func (s *Service) HashLegacyLinkTokens(ctx context.Context) error {
+	rows, err := s.Files.DB.Query(ctx, `SELECT id, token FROM shares WHERE type = 'link' AND length(token) = 48`)
+	if err != nil {
+		return err
+	}
+	type legacy struct {
+		id    int64
+		token string
+	}
+	var list []legacy
+	for rows.Next() {
+		var l legacy
+		if err := rows.Scan(&l.id, &l.token); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, l)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, l := range list {
+		if _, err := s.Files.DB.Exec(ctx, `UPDATE shares SET token = ? WHERE id = ?`, HashToken(l.token), l.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) CheckLinkPassword(ctx context.Context, sh *Share, password string) bool {

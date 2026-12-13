@@ -2,6 +2,7 @@ package web
 
 import (
 	"archive/zip"
+	"errors"
 	"io"
 	"net/http"
 	"path"
@@ -14,8 +15,14 @@ import (
 
 func (h *Handler) registerSearch(mux *http.ServeMux) { mux.HandleFunc("GET /search", h.searchPage) }
 
+// Caps per archive request: a request cannot make the server read and compress an unbounded tree.
+const (
+	maxZipEntries = 10000
+	maxZipBytes   = 8 << 30
+)
+
 // zipPage streams a zip of the named items of one folder (GET /zip?path=dir&n=a&n=b). Everything goes through vfs,
-// so the user only gets what they may read. shortcut: unreadable files are skipped silently, add an error list if that confuses users.
+// so the user only gets what they may read. shortcut: unreadable items are skipped silently, add an error list if that confuses users.
 func (h *Handler) zipPage(w http.ResponseWriter, r *http.Request) {
 	id := h.session(r)
 	if id == nil {
@@ -46,10 +53,12 @@ func (h *Handler) zipPage(w http.ResponseWriter, r *http.Request) {
 	}
 	dav.SafeDownload(w, label+".zip")
 	w.Header().Set("Content-Type", "application/zip")
-	zw := zip.NewWriter(w)
-	defer zw.Close()
+	z := &zipper{zw: zip.NewWriter(w), h: h, r: r, u: id.User, dir: dir}
+	defer z.zw.Close()
 	for _, n := range names {
-		h.zipTree(r, zw, id.User, dir, n)
+		if err := z.tree(n); err != nil {
+			return // the archive is cut short: the client sees a broken download, not a complete-looking one
+		}
 	}
 }
 
@@ -59,37 +68,70 @@ func zipSafeName(n string) bool {
 	return n != "" && n != "." && n != ".." && !strings.ContainsAny(n, `\`)
 }
 
-func (h *Handler) zipTree(r *http.Request, zw *zip.Writer, u *users.User, dir, rel string) {
-	n, err := h.FS.Stat(r.Context(), u, path.Join(dir, rel))
+// zipper walks one request's items. Unreadable items are skipped; a failed write, a cap or a gone client stops the walk.
+type zipper struct {
+	zw      *zip.Writer
+	h       *Handler
+	r       *http.Request
+	u       *users.User
+	dir     string
+	entries int
+	bytes   int64
+}
+
+func (z *zipper) tree(rel string) error {
+	if err := z.r.Context().Err(); err != nil {
+		return err
+	}
+	n, err := z.h.FS.Stat(z.r.Context(), z.u, path.Join(z.dir, rel))
 	if err != nil {
-		return
+		return nil
+	}
+	if z.entries++; z.entries > maxZipEntries {
+		return errZipLimit
 	}
 	if n.Entry.IsDir {
-		_, kids, err := h.FS.Children(r.Context(), u, path.Join(dir, rel))
+		_, kids, err := z.h.FS.Children(z.r.Context(), z.u, path.Join(z.dir, rel))
 		if err != nil {
-			return
+			return nil
 		}
 		if len(kids) == 0 {
-			zw.Create(rel + "/")
+			if _, err := z.zw.Create(rel + "/"); err != nil {
+				return err
+			}
 		}
 		for _, k := range kids {
 			if !zipSafeName(path.Base(k.ViewPath)) {
 				continue
 			}
-			h.zipTree(r, zw, u, dir, path.Join(rel, path.Base(k.ViewPath)))
+			if err := z.tree(path.Join(rel, path.Base(k.ViewPath))); err != nil {
+				return err
+			}
 		}
-		return
+		return nil
 	}
-	be, err := h.Files.Backend(r.Context(), n.Entry.StorageID)
+	be, err := z.h.Files.Backend(z.r.Context(), n.Entry.StorageID)
 	if err != nil {
-		return
+		return nil
 	}
-	f, err := be.Open(r.Context(), n.Entry.Path)
+	f, err := be.Open(z.r.Context(), n.Entry.Path)
 	if err != nil {
-		return
+		return nil
 	}
 	defer f.Close()
-	if fw, err := zw.CreateHeader(&zip.FileHeader{Name: rel, Method: zip.Deflate, Modified: time.Unix(n.Entry.MTime, 0).UTC()}); err == nil {
-		io.Copy(fw, f)
+	fw, err := z.zw.CreateHeader(&zip.FileHeader{Name: rel, Method: zip.Deflate, Modified: time.Unix(n.Entry.MTime, 0).UTC()})
+	if err != nil {
+		return err
 	}
+	c, err := io.Copy(fw, io.LimitReader(f, maxZipBytes-z.bytes+1))
+	z.bytes += c
+	if err != nil {
+		return err
+	}
+	if z.bytes > maxZipBytes {
+		return errZipLimit
+	}
+	return nil
 }
+
+var errZipLimit = errors.New("archive limit reached")

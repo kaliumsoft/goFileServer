@@ -11,25 +11,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"ncclone/internal/files"
 	"ncclone/internal/users"
+	"ncclone/internal/vfs"
 )
-
-// shortcut: locks live in memory (exclusive write locks only), so a restart drops them and they are not shared between
-// processes; fine for the single-node design, move to a DB table if that ever changes.
-type lock struct {
-	token, key, owner string // key is "user/path"
-	infinity          bool
-	expires           time.Time
-}
-
-type lockTable struct {
-	mu sync.Mutex
-	m  map[string]*lock // by token
-}
 
 const (
 	defaultLockTimeout = 30 * time.Minute
@@ -49,71 +36,17 @@ func heldTokens(r *http.Request) map[string]bool {
 	return out
 }
 
-func lockKey(u *users.User, p string) string { return u.Username + "/" + p }
-
-// blocked reports whether a lock on key (or above it with depth infinity, or below it) is not covered by the request's tokens.
-func (t *lockTable) blocked(key string, held map[string]bool) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.blockedLocked(key, held)
-}
-
-// add inserts l unless a lock blocks it. Check and insert are one step, so two LOCKs cannot both win.
-func (t *lockTable) add(l *lock, held map[string]bool) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.blockedLocked(l.key, held) {
+// writable answers 423 Locked when a path the request writes to is locked by someone else's token. The locks
+// themselves live in vfs, which checks them on every write, so this only sends the status early.
+func (h *Handler) writable(w http.ResponseWriter, r *http.Request, u *users.User, paths ...string) bool {
+	err := h.FS.CheckWritable(r.Context(), u, paths...)
+	if errors.Is(err, vfs.ErrLocked) {
+		http.Error(w, "locked", http.StatusLocked)
 		return false
 	}
-	t.m[l.token] = l
-	return true
-}
-
-// drop removes the locks at key and below it (the file was deleted or overwritten).
-func (t *lockTable) drop(key string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for tok, l := range t.m {
-		if l.key == key || strings.HasPrefix(l.key, key+"/") {
-			delete(t.m, tok)
-		}
-	}
-}
-
-// move re-keys the locks at oldKey and below it to newKey, so their tokens keep working at the new name.
-func (t *lockTable) move(oldKey, newKey string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for _, l := range t.m {
-		if l.key == oldKey || strings.HasPrefix(l.key, oldKey+"/") {
-			l.key = newKey + l.key[len(oldKey):]
-		}
-	}
-}
-
-func (t *lockTable) blockedLocked(key string, held map[string]bool) bool {
-	now := time.Now()
-	for tok, l := range t.m {
-		if now.After(l.expires) {
-			delete(t.m, tok)
-			continue
-		}
-		hit := l.key == key || strings.HasPrefix(l.key, key+"/") || (l.infinity && strings.HasPrefix(key, l.key+"/"))
-		if hit && !held[tok] {
-			return true
-		}
-	}
-	return false
-}
-
-// writable answers 423 Locked when a path the request writes to is locked by someone else's token.
-func (h *Handler) writable(w http.ResponseWriter, r *http.Request, u *users.User, paths ...string) bool {
-	held := heldTokens(r)
-	for _, p := range paths {
-		if p != "" && h.locks.blocked(lockKey(u, p), held) {
-			http.Error(w, "locked", http.StatusLocked)
-			return false
-		}
+	if err != nil {
+		fail(w, r, err)
+		return false
 	}
 	return true
 }
@@ -143,26 +76,17 @@ func (h *Handler) lock(w http.ResponseWriter, r *http.Request, u *users.User, t 
 		return
 	}
 	timeout := lockTimeout(r)
-	key := lockKey(u, t.path)
-	h.locks.mu.Lock()
-	if h.locks.m == nil {
-		h.locks.m = map[string]*lock{}
-	}
-	h.locks.mu.Unlock()
-
 	// A request without a body that presents one of our tokens refreshes that lock.
 	if r.ContentLength == 0 {
-		held := heldTokens(r)
-		h.locks.mu.Lock()
-		for tok, l := range h.locks.m {
-			if held[tok] && l.key == key && time.Now().Before(l.expires) {
-				l.expires = time.Now().Add(timeout)
-				h.locks.mu.Unlock()
-				h.lockReply(w, r, t, l, http.StatusOK)
-				return
-			}
+		key, err := h.FS.LockKey(r.Context(), u, t.path)
+		if err != nil {
+			fail(w, r, err)
+			return
 		}
-		h.locks.mu.Unlock()
+		if l := h.FS.DAVLocks.Refresh(key, heldTokens(r), time.Now().Add(timeout)); key != "" && l != nil {
+			h.lockReply(w, r, t, l, http.StatusOK)
+			return
+		}
 		http.Error(w, "no such lock to refresh", http.StatusPreconditionFailed)
 		return
 	}
@@ -173,6 +97,10 @@ func (h *Handler) lock(w http.ResponseWriter, r *http.Request, u *users.User, t 
 	}
 	if !h.writable(w, r, u, t.path) {
 		return // someone else holds it, and a second exclusive lock is not allowed
+	}
+	if h.FS.DAVLocks.Count(u.Username) >= vfs.MaxLocksPerUser {
+		http.Error(w, "too many locks", http.StatusForbidden)
+		return
 	}
 	status := http.StatusOK
 	if _, err := h.FS.Stat(r.Context(), u, t.path); errors.Is(err, files.ErrNotExist) {
@@ -186,43 +114,51 @@ func (h *Handler) lock(w http.ResponseWriter, r *http.Request, u *users.User, t 
 		fail(w, r, err)
 		return
 	}
+	key, err := h.FS.LockKey(r.Context(), u, t.path)
+	if err != nil || key == "" {
+		http.Error(w, "parent folder missing", http.StatusConflict)
+		return
+	}
 	b := make([]byte, 16)
 	rand.Read(b)
-	l := &lock{
-		token:    "opaquelocktoken:" + hex.EncodeToString(b),
-		key:      key,
-		owner:    strings.TrimSpace(html.UnescapeString(tags.ReplaceAllString(info.Owner.Inner, " "))),
-		infinity: !strings.EqualFold(strings.TrimSpace(r.Header.Get("Depth")), "0"),
-		expires:  time.Now().Add(timeout),
+	l := &vfs.Lock{
+		Token:    "opaquelocktoken:" + hex.EncodeToString(b),
+		Key:      key,
+		User:     u.Username,
+		Owner:    strings.TrimSpace(html.UnescapeString(tags.ReplaceAllString(info.Owner.Inner, " "))),
+		Infinity: !strings.EqualFold(strings.TrimSpace(r.Header.Get("Depth")), "0"),
+		Expires:  time.Now().Add(timeout),
 	}
-	if !h.locks.add(l, heldTokens(r)) {
+	switch err := h.FS.DAVLocks.Add(l, heldTokens(r)); {
+	case errors.Is(err, vfs.ErrLocked):
 		http.Error(w, "locked", http.StatusLocked) // another LOCK won while this one was saving the file
+		return
+	case errors.Is(err, vfs.ErrTooManyLocks):
+		http.Error(w, "too many locks", http.StatusForbidden)
 		return
 	}
 	h.lockReply(w, r, t, l, status)
 }
 
-func (h *Handler) lockReply(w http.ResponseWriter, r *http.Request, t target, l *lock, status int) {
+func (h *Handler) lockReply(w http.ResponseWriter, r *http.Request, t target, l *vfs.Lock, status int) {
 	depth := "0"
-	if l.infinity {
+	if l.Infinity {
 		depth = "infinity"
 	}
-	w.Header().Set("Lock-Token", "<"+l.token+">")
+	w.Header().Set("Lock-Token", "<"+l.Token+">")
 	w.Header().Set("Content-Type", `application/xml; charset="utf-8"`)
 	w.WriteHeader(status)
 	io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?><D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock>`+
 		`<D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>`+depth+`</D:depth>`+
-		`<D:owner>`+escape(l.owner)+`</D:owner><D:timeout>Second-`+strconv.Itoa(int(time.Until(l.expires).Seconds()))+`</D:timeout>`+
-		`<D:locktoken><D:href>`+l.token+`</D:href></D:locktoken><D:lockroot><D:href>`+escape(h.href(t.prefix, t.path, false))+`</D:href></D:lockroot>`+
+		`<D:owner>`+escape(l.Owner)+`</D:owner><D:timeout>Second-`+strconv.Itoa(int(time.Until(l.Expires).Seconds()))+`</D:timeout>`+
+		`<D:locktoken><D:href>`+l.Token+`</D:href></D:locktoken><D:lockroot><D:href>`+escape(h.href(t.prefix, t.path, false))+`</D:href></D:lockroot>`+
 		`</D:activelock></D:lockdiscovery></D:prop>`)
 }
 
 func (h *Handler) unlock(w http.ResponseWriter, r *http.Request, u *users.User, t target) {
 	tok := strings.Trim(strings.TrimSpace(r.Header.Get("Lock-Token")), "<>")
-	h.locks.mu.Lock()
-	defer h.locks.mu.Unlock()
-	if l, ok := h.locks.m[tok]; ok && l.key == lockKey(u, t.path) {
-		delete(h.locks.m, tok)
+	key, err := h.FS.LockKey(r.Context(), u, t.path)
+	if err == nil && key != "" && h.FS.DAVLocks.Remove(key, tok) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

@@ -174,21 +174,25 @@ func TestParallelChunksCannotOverflowStagingCap(t *testing.T) {
 	const up = "/remote.php/dav/uploads/alice/race"
 	uploadRequest(t, h, u, "MKCOL", up, "", http.StatusCreated)
 	dir := filepath.Join(h.UploadDir, "1", "race")
+	// While chunk 1 is in flight it holds 4 of the 6 bytes. A second PUT that needs 3 must be refused; one that
+	// needs 2 fits.
 	body := &afterFirstRead{Reader: strings.NewReader("1234"), fn: func() {
-		if err := os.WriteFile(filepath.Join(dir, "other"), []byte("12345"), 0o640); err != nil {
-			t.Error(err)
-		}
+		uploadRequest(t, h, u, "PUT", up+"/2", "123", http.StatusInsufficientStorage)
+		uploadRequest(t, h, u, "PUT", up+"/3", "12", http.StatusCreated)
 	}}
 	r := httptest.NewRequest("PUT", up+"/1", body)
 	r.ContentLength = 4
 	r = r.WithContext(auth.With(r.Context(), &auth.Identity{User: u}))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	if w.Code != http.StatusInsufficientStorage {
-		t.Fatalf("overflowing chunk: %d, want 507", w.Code)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("reserved chunk: %d, want 201", w.Code)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "1")); !os.IsNotExist(err) {
-		t.Fatalf("the overflowing chunk was kept: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, "2")); !os.IsNotExist(err) {
+		t.Fatalf("the refused chunk was kept: %v", err)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "3")); err != nil || fi.Size() != 2 {
+		t.Fatalf("the fitting chunk is missing: %v", err)
 	}
 }
 

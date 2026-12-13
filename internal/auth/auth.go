@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"hash/fnv"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"ncclone/internal/kv"
@@ -74,8 +76,9 @@ func (a *Auth) ClientIP(r *http.Request) string {
 		return ipKey(ip)
 	}
 	// Each proxy appends the address it received from, so the list runs client first. Walk it from the right, past
-	// trusted proxies: the first other address is the client. Stop at anything unparsable.
-	hops := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	// trusted proxies: the first other address is the client. Stop at anything unparsable. Proxies may send one
+	// header line per hop instead of one comma-joined line, so read every line.
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 	client := ip
 	for i := len(hops) - 1; i >= 0; i-- {
 		addr, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
@@ -144,8 +147,24 @@ func (a *Auth) FlowStartAllowed(r *http.Request) bool {
 
 // Failures are counted per (IP, username) so users behind one NAT or proxy do not lock each other out,
 // plus a much higher per-IP ceiling against one address guessing many usernames.
-// shortcut: no account-wide counter (it would let anyone lock a victim out); add 2FA/captcha for distributed guessing.
 const maxFailuresPerIP = 10 * maxFailures
+
+// maxFailuresPerAccount counts failures for one username from every address. It stops distributed guessing from
+// many addresses. Trade-off: anyone can lock an account out for failWindow by sending this many bad passwords.
+// shortcut: the ceiling lets anyone lock a victim out; add 2FA/captcha to lift it.
+const maxFailuresPerAccount = 10 * maxFailures
+
+// attemptLocks serialise password checks per client address. Without them, parallel requests all read the counters
+// before any of them records a failure, so one address could exceed the limits. Single node only (see HANDOVER).
+// shortcut: the lock is held through the bcrypt check, so addresses sharing a bucket wait on each other; 1024 buckets
+// make that rare. Split the check from the record if login latency shows it.
+var attemptLocks [1024]sync.Mutex
+
+func attemptLock(ip string) *sync.Mutex {
+	h := fnv.New32a()
+	h.Write([]byte(ip))
+	return &attemptLocks[h.Sum32()%uint32(len(attemptLocks))]
+}
 
 // counted reads a failure counter. A missing key is zero; any other error means the count is unknown.
 func (a *Auth) counted(ctx context.Context, key string) (int, error) {
@@ -172,6 +191,12 @@ func UserKey(ip, name string) string {
 	return "fail:" + ip + ":" + hex.EncodeToString(sum[:])
 }
 
+// AccountKey is the account-wide failure counter for name, whatever the address.
+func AccountKey(name string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(name)))
+	return "failu:" + hex.EncodeToString(sum[:])
+}
+
 // Throttled reports whether password checks for name from the client IP are blocked.
 func (a *Auth) Throttled(r *http.Request, name string) bool {
 	blocked, err := a.throttleState(r, name)
@@ -191,13 +216,17 @@ func (a *Auth) throttleState(r *http.Request, name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return user >= maxFailures || all >= maxFailuresPerIP, nil
+	account, err := a.counted(r.Context(), AccountKey(name))
+	if err != nil {
+		return false, err
+	}
+	return user >= maxFailures || all >= maxFailuresPerIP || account >= maxFailuresPerAccount, nil
 }
 
 // Fail records a failed login attempt for name from the client IP.
 func (a *Auth) Fail(r *http.Request, name string) {
 	ip := a.ClientIP(r)
-	for _, key := range []string{UserKey(ip, name), "fail:" + ip} {
+	for _, key := range []string{UserKey(ip, name), "fail:" + ip, AccountKey(name)} {
 		if _, err := a.KV.Incr(r.Context(), key, failWindow); err != nil {
 			kvFailed(err)
 		}
@@ -213,6 +242,10 @@ func (a *Auth) Authenticate(r *http.Request) (*Identity, error) {
 		if u, ok := a.Users.CheckAppPassword(ctx, name, pass); ok {
 			return &Identity{User: u, AppPassword: pass}, nil
 		}
+		// Held from the throttle check to the failure record, so this address's attempts run one at a time.
+		mu := attemptLock(a.ClientIP(r))
+		mu.Lock()
+		defer mu.Unlock()
 		// Fail closed here: with the counters unreadable, password guesses are not limited, so refuse the check.
 		// App passwords above and session cookies below are not affected.
 		blocked, err := a.throttleState(r, name)
@@ -311,6 +344,13 @@ func (a *Auth) StartSession(w http.ResponseWriter, r *http.Request, u *users.Use
 	if err := a.recordSession(r, tok, u); err != nil {
 		a.KV.Delete(r.Context(), "sess:"+hash(tok))
 		return err
+	}
+	// The password may have been reset or the account disabled after the caller checked it. The reset's revoke
+	// runs after its password write, so either this check sees the change or the revoke deletes this row.
+	if cur, err := a.Users.ByID(r.Context(), u.ID); err != nil || !cur.CredentialsEqual(u) {
+		a.KV.Delete(r.Context(), "sess:"+hash(tok))
+		a.Users.DB.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = ?`, hash(tok))
+		return ErrNoAuth
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: tok, Path: "/", MaxAge: int(sessionTTL.Seconds()),
 		HttpOnly: true, Secure: a.Secure, SameSite: http.SameSiteLaxMode})

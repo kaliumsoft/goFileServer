@@ -1,22 +1,42 @@
 # Agent instructions — ncclone
 
-## Style modes (apply at session start, stay on)
-- `/ponytail ultra` — smallest complete change; question any part of a request the need does not justify.
-- `/ultracave` — terse caveman replies (payload only). Persisted text (code, comments, docs, commits) stays plain prose.
+## Style
+- `/ponytail ultra` (smallest complete change) and `/ultracave` (terse replies) stay on all session. Persisted text (code, comments, docs, commits) is plain prose.
 
 ## Shell
-- Always prefix every shell command with `rtk` (e.g. `rtk go test ./...`, `rtk git status`, `rtk gofmt -l .`), including commands run by subagents (put this rule in their brief). Never run a bare command. Re-run as `rtk bypass <cmd>` only when output is empty, garbled or contradicts the exit code.
-- Write files with LF line endings. In Python on Windows use `open(p, 'w', newline='\n')`; the default writes CRLF and rewrites the whole file.
+- Prefix every shell command with `rtk`, including subagent commands. Never run a bare command. Use `rtk bypass <cmd>` only when output is empty, garbled or contradicts the exit code.
+- Write files with LF line endings. Python on Windows: `open(p, 'w', newline='\n')`.
+- Quote zsh globs: `rtk grep -rln --include='*_test.go' internal/`. Unquoted, zsh fails before the command runs.
+- Do not pipe into `head` when you need the exit code (SIGPIPE, exit 141). Redirect to a scratchpad file and read that.
+- Git: no `add`, `rm`, `reset`, `commit` or `push` unless asked. After any git command, check `rtk git status`.
 
 ## Project
-- Read every file in `docs/` at session start. Start with `docs/HANDOVER.md`: current state, remaining steps in order, known gaps. Design: `docs/DESIGN.md`.
-- Use graphify for any question about the codebase: if `graphify-out/` exists, query it first (`/graphify query ...`) before grepping; rebuild it (`/graphify . --update`) after large changes.
-- Run tests: `go test ./...` (Postgres: set `NCCLONE_TEST_PG`).
-- One shared `vfs.Service` instance (its path locks, `vfs/locks.go`, only work as a singleton). All user-facing file operations go through `vfs`, never `files` directly.
-- Keep `docs/HANDOVER.md` always up to date: update it after every finished item, every decision and every discovered gap, before moving on, so another agent can take over at any moment (the 5-hour usage window can end without warning).
+- Container images are published only by the Release workflow, never by CI on a master push.
+- Session start: read every file in `docs/`, `docs/HANDOVER.md` first. Design: `docs/DESIGN.md`.
+- Codebase questions: if `graphify-out/` exists, `/graphify query ...` first; `/graphify . --update` after large changes.
+- Tests: `go test ./...`; Postgres needs `NCCLONE_TEST_PG`.
+- One shared `vfs.Service` (path locks in `vfs/locks.go` only work as a singleton). User-facing file operations go through `vfs`, never `files`.
+- Update `docs/HANDOVER.md` after every finished item, decision and gap, before moving on. When a count or status changes, update every place that repeats it.
 
-## Token policy
-- Self-contained coding tasks with a precise brief (a new storage backend, a cache implementation, a handler plus tests) go to a cheap agent: `executor` with `model: sonnet`, low effort. Give it exact file names, interfaces, and acceptance tests, and tell it not to touch other files.
-- Keep in the main session only what needs cross-package context: wiring, design decisions, review of agent output.
-- A fresh agent starts cold: a vague brief costs more than doing the task inline. If the brief would be longer than the change, do it inline.
-- Always review an agent's diff and run `go test ./...` before accepting it.
+## Agents and tokens
+- Precise, self-contained coding tasks go to `executor` (`model: sonnet`, low effort). Name exact files and tests, and say the agent may touch no other file, and repeat the `rtk` rule.
+- Vague brief or a change shorter than the brief: do it inline. Agents start cold.
+- Keep wiring, design and review of agent output in the main session. Review every agent diff and run `go test ./...` before accepting it.
+
+## Verification
+- After Go edits: `rtk gofmt -l internal cmd` and `rtk go vet ./...`.
+- After scripted multi-part edits: grep each new string. A typo once skipped a replacement silently.
+- Renamed or removed helper: grep every caller, including `_test.go` files.
+- Before claiming done: `go test -count=1 ./...` on SQLite and with `NCCLONE_TEST_PG`. Stop any disposable Postgres container you started. Report both counts.
+- A test that asserts old behavior: if the change was intended, update the test and say so. Never weaken a test silently.
+- UI: write "not checked in a browser" unless you opened the page.
+
+## Changes and reviews
+- Security policy or user-visible behavior (lockouts, admin expiry, link URLs, refused configs): state the trade-off first and wait for a yes. Never add the heads-up after the work.
+- Review requests (`/ponytail-review`, `/code-review`, "review"): report only, change no code unless asked. Each finding needs a concrete input or situation that fails.
+
+## Session limits
+- The assistant cannot run `/compact`. When the context guard blocks, tell the user to type `/compact` or start a new session. Say whether work is pending.
+
+## Keeping this file
+- When a mistake, correction or agreed way of working comes up, add or update one rule here in the same turn, without being asked. Merge with an existing rule rather than repeating it, and keep each rule to one line where possible.

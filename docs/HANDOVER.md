@@ -4,11 +4,12 @@ Read this first. Then read `docs/DESIGN.md` (architecture) and `README.md` (how 
 Last updated: 2026-12-12.
 
 ## Current state
-
-Shares and Account use admin-style section tabs. Outgoing shares expand for link access and permission changes. The new share form opens for prefilled paths, errors and empty lists.
-- Last commit `985f1ab`: audit repairs (pending-sec items 9–34) with regression tests, pushed to `origin/master`.
-- Uncommitted since then: quota units changed to GiB (`admin.go`, `admin.html`); `humanBytes` removed (template func `bytes` now uses `sizeText`, 1024-based); LOCK response XML uses `dav.escape`; account page redesigned (`templates/account.html`, account styles at end of `static/app.css`: header with storage meter, Profile and Password side by side, full-width app passwords and sessions; handlers unchanged); this file.
-- `go test ./...`: 186 pass, 14 packages, SQLite only.
+- Shares and Account use admin-style section tabs. Outgoing shares expand for link access and permission changes. The new share form opens for prefilled paths, errors and empty lists.
+- Security audit run-1 (`/home/mbartsch/security-audit-skill/goFileServer/run-1/FINAL-REPORT.md`): all high, medium and low findings are fixed on branch `audit-run-1-fixes` (PR #3), not yet merged. Regression tests are in `audit_fixes_test.go` files (auth, users, vfs, storage, cmd/ncclone) and the existing web/dav tests were updated where behaviour changed.
+- Migration `010_identity_admin_expiry` (both dialects) adds `identities.admin_until`.
+- Cross-storage moves lock both storages in id order before the commit (`files/lifecycle.go` `commitTransfer`); this fixed a Postgres deadlock seen in CI.
+- `go test ./...`: 200 pass on SQLite, 202 pass on PostgreSQL 17 (`NCCLONE_TEST_PG`), 14 packages. `-race` not run (no gcc).
+- Review fixes applied (last review of the working tree): `CheckWritable` and writes skip the path lookup when no WebDAV lock exists (`LockTable.Empty`, `keyIfLocked`); `Delete` and `Move` return lookup errors instead of ignoring them; chunk staging totals are cached and walked at most once a second, PUTs add their own chunks (`stagedUsage`, `noteStaged`, test `staged_usage_test.go`); login attempt locks widened to 1024 buckets, with a shortcut note that bcrypt runs under the lock.
 
 ## How to verify
 ```
@@ -44,9 +45,9 @@ NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" g
 - `pending-sec.md` items were not re-checked after the audit repairs.
 - Secrets stored unencrypted: S3 keys in `storages.config`, OIDC client secrets in `oidc_providers`.
 - Login counters: a store outage fails closed only for the account-password Basic branch (503). Other paths are not handled.
-- `.ncc` hiding is case-sensitive (matters on Windows/macOS hosts).
-- Real proxy must append to `X-Forwarded-For`; this is not enforced.
-- Distributed password guessing needs 2FA or captcha; there is no account-wide lock on purpose.
+- Behind a proxy with a plain `http://` base URL, `trusted_proxies` is still not enforced: every client shares the proxy's address for login and public-link throttling. Only an https base URL is refused at startup.
+- Distributed password guessing is limited by an account-wide ceiling (300 failures per 15 min per username). That ceiling lets anyone lock a victim out for 15 min. Add 2FA or captcha to lift it.
+- Audit residuals (fixed in code, but needing a decision or a live check): see "Audit run-1 residuals" below.
 
 ### Not verified
 - PostgreSQL not run for the latest batch. Untested on Postgres: migrations 003 (OIDC), 004 (group folders), 005 (share parent), 009 (indexes); activity search `LIKE`.
@@ -57,6 +58,7 @@ NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" g
 - Desktop client not tested with: large files and chunked upload, versions and trash restore, shares, S3/mount folders, rename/move storms.
 - Browser not checked: paged folder listing (page navigation, `sessionStorage` selection, select-all, delete-all dialog); light theme on admin SSO tab; keyboard walkthrough of admin; narrow screens for some pages. Account page redesign not viewed in a browser (checked by tests and template reading only).
 - Telemetry tested with unit tests only, not a live collector.
+- Audit batch in the browser: grant page layout, the "Link created" message on the shares page, and the account page after a password change.
 
 ### Known gaps (by design or deferred)
 - **Chunked upload:** chunks stay staged until the closing MOVE. Assembly spools the file a second time, so peak disk is about 2× the file. Single spool needs `vfs.Put` to take a re-readable multi-file reader.
@@ -79,7 +81,39 @@ NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" g
 - **Telemetry:** no per-job metrics, no Prometheus pull endpoint, no log export, no gRPC.
 - **Shortcuts:** `grep -rn "shortcut:"` lists known limits in code.
 
+### Audit run-1 residuals
+- **Startup refusal:** https `base_url` with empty `trusted_proxies` fails `newServer`. Existing https deployments must add their proxy address before upgrading.
+- **Account-wide ceiling:** `maxFailuresPerAccount` (300 per 15 min) reverses the old "no account-wide lock on purpose" decision. It is a trade-off, so review the number.
+- **Attempt lock:** `attemptLocks` (striped by client address) serialise password checks within one process. Multi-node deployments still race.
+- **Admin from IdP:** an OIDC admin grant lasts 24 h after the identity's last OIDC login (`oidcAdminTTL`). Existing OIDC admins lose admin at the upgrade until they log in with OIDC again. Local admins are not affected.
+- **Share links:** tokens are stored as SHA-256 hashes. The URL is shown once, in the reply to create. The share list and OCS list show no URL for links. Clear-token rows from before the change are hashed at startup (`HashLegacyLinkTokens`), so their URLs still work but the owner cannot list them again.
+- **Link owner check:** `LinkPublic` now checks the owner can still reach the item (`ownerReaches`). Before this, the parent-share chain (`validSharesCTE`) covered most cases. The check is defense in depth, and its unit test covers the function only, not a full link lifecycle.
+- **Login grant page:** shows the client name (marked unverified) and the address that started the flow. It has no extra confirmation step.
+- **PROPFIND:** the multistatus streams in 64 KiB chunks. `files.Children` still loads every entry of the folder into memory.
+- **Thumbnails:** source reads are capped by 4 read slots (`readSlots`), separate from the 2 decode slots.
+- **Chunked upload:** staged bytes are reserved per PUT before the body is read (`reserveStaged`), and in-flight reservations count toward the cap. The disk snapshot may double-count a partial chunk, so the cap is slightly conservative.
+- **Password change:** `ChangePassword` deletes all app passwords in one transaction. The current browser session stays signed in, and other sessions are revoked.
+- **S3:** `Remove("")` and `Rename` onto itself or into its own subtree return `fs.ErrInvalid`.
+- **Reserved name:** `.ncc` matches case-insensitively, ignoring trailing dots and spaces (`reserved` in `vfs/vfs.go`).
+
+### Audit run-1 low findings (18–37)
+- **WebDAV locks moved to `vfs`** (`vfs/davlocks.go`, `Service.DAVLocks`). Keys are `<storage id>:<physical path>`, so a lock holds through every view of the file. Every vfs write (Put, Mkdir, Delete, Move, Copy) checks them; web-UI writes hold no lock tokens, so they are refused while a lock is held. Delete and Move drop or re-key locks. MKCOL checks locks too.
+- **Lock cap:** 100 active locks per user (`MaxLocksPerUser`). LOCK on a missing name still creates an empty file, which stays after the lock expires.
+- **Staging caps:** 1000 upload folders and 10000 staged files per user (`maxUploadDirs`, `maxStagedFiles`). A PUT still walks the staging tree, but the walk is bounded.
+- **Rollback:** a transfer that fails before the commit rename no longer removes its destination (`rollbackOp(ctx, o, false)`). Only the commit-error path and crash recovery remove it.
+- **Login Flow v2:** the poll result keeps the flow's original expiry. A grant after the browser's session was revoked deletes its app password.
+- **Admin reset:** `users.ResetPassword` sets the password and signs the account out in one transaction.
+- **Session races:** `StartSession` re-reads the account after its row is written and drops the session if the password or disabled state changed (`CredentialsEqual`).
+- **Recipient search:** exact username only, 30 searches per user per minute (`allowRecipientSearch`).
+- **Link passwords:** a link is refused after 30 wrong passwords in 15 min, from any address (`linkPasswordBlocked`). A link can be locked out for 15 min by guessing.
+- **Zip:** 10000 entries and 8 GiB per request. The walk stops on a write error or a cap, so the download is cut short.
+- **OIDC claims:** control characters stripped; display name capped at 100 and email at 254 runes (`claimText`). An email without `@` is dropped.
+- **Shares:** incoming list uses the same validity test as access. Re-shares re-read the parent's permissions under the lock. Reserve needs Create on the destination.
+- **Quota:** an over-quota remaining value clamps to 0, never -1 (which means unlimited).
+- **Residuals:** plain `http://` behind a proxy still shares one throttle address (see above). LOCK files persist after expiry. Lock state is in memory and single-node.
+
 ### Decisions made
+- Audit run-1 fixes (above) were made in one batch. Two of them reverse earlier choices: the account-wide ceiling and the link URL in the share list.
 - `escape` (XML) and `html.EscapeString` unified on `dav.escape`.
 - Size display: `sizeText` only (1024 units). `humanBytes` removed.
 - Quota input and display: GiB.

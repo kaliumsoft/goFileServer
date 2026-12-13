@@ -56,14 +56,14 @@ func (h *Handler) versions(w http.ResponseWriter, r *http.Request, u *users.User
 			failVersion(w, r, err)
 			return
 		}
-		m := newMultistatus()
+		m := newMultistatus(w)
 		m.add(root, []prop{{xml.Name{Space: nsDAV, Local: "resourcetype"}, "<d:collection/>"}}, want)
 		if d == 1 {
 			for _, v := range vs {
 				m.add(root+strconv.FormatInt(v.ID, 10), versionProps(v, n.Entry.Name), want)
 			}
 		}
-		m.send(w)
+		m.send()
 	case (r.Method == http.MethodGet || r.Method == http.MethodHead) && len(parts) == 3:
 		n, _, err := h.FS.VersionsByID(r.Context(), u, fileID)
 		if err != nil {

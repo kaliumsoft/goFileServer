@@ -89,7 +89,7 @@ func (h *Handler) renderAccount(w http.ResponseWriter, r *http.Request, id *auth
 }
 
 // accountPassword changes the signed-in user's own password; the current one must be given again.
-// Other browser sessions are revoked; the current session and app passwords stay valid.
+// Other browser sessions and all app passwords are revoked; the current browser session stays signed in.
 func (h *Handler) accountPassword(w http.ResponseWriter, r *http.Request) {
 	id := h.session(r)
 	if id == nil || !h.Auth.SameOrigin(r) {
@@ -109,7 +109,7 @@ func (h *Handler) accountPassword(w http.ResponseWriter, r *http.Request) {
 		h.renderAccount(w, r, id, "The new passwords do not match.", false, http.StatusBadRequest)
 		return
 	}
-	switch err := h.Auth.Users.SetPassword(r.Context(), id.User.ID, r.FormValue("new")); {
+	switch err := h.Auth.Users.ChangePassword(r.Context(), id.User.ID, r.FormValue("new")); {
 	case errors.Is(err, users.ErrWeakPassword):
 		h.renderAccount(w, r, id, "The new password must be 10 to 72 characters.", false, http.StatusBadRequest)
 	case err != nil:
@@ -119,7 +119,7 @@ func (h *Handler) accountPassword(w http.ResponseWriter, r *http.Request) {
 			h.renderAccount(w, r, id, "Password changed, but other browsers could not be signed out. Try signing them out from your account page.", false, http.StatusInternalServerError)
 			return
 		}
-		h.renderAccount(w, r, id, "Password changed. Other browsers were signed out.", true, http.StatusOK)
+		h.renderAccount(w, r, id, "Password changed. Other browsers and desktop clients were signed out.", true, http.StatusOK)
 	}
 }
 

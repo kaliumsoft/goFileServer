@@ -31,7 +31,6 @@ func (h *Handler) registerShares(mux *http.ServeMux) {
 
 type shareRow struct {
 	*vfs.Share
-	URL     string
 	Expires string
 	Perms   string
 }
@@ -51,7 +50,7 @@ func (h *Handler) sharesPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) renderShares(w http.ResponseWriter, r *http.Request, id *auth.Identity, msg string, code int) {
-	data := map[string]any{"Active": "shares", "User": id.User, "Message": msg, "Path": r.URL.Query().Get("path")}
+	data := map[string]any{"Active": "shares", "User": id.User, "Message": msg, "Failed": code >= 400, "Path": r.URL.Query().Get("path")}
 	if r.Method == http.MethodGet && r.URL.Query().Get("tab") == "incoming" {
 		data["Tab"] = "incoming"
 		type incomingRow struct{ Name, Owner, Perms, Expires string }
@@ -76,9 +75,6 @@ func (h *Handler) renderShares(w http.ResponseWriter, r *http.Request, id *auth.
 		rows := make([]shareRow, 0, len(list))
 		for _, s := range list {
 			row := shareRow{Share: s, Perms: permText(s.Permissions)}
-			if s.Type == "link" {
-				row.URL = h.BaseURL + "/s/" + s.Token
-			}
 			if s.ExpiresAt != 0 {
 				row.Expires = time.Unix(s.ExpiresAt, 0).UTC().Format("2006-01-02")
 			}
@@ -125,12 +121,11 @@ func (h *Handler) recipients(w http.ResponseWriter, r *http.Request) {
 	id := h.session(r)
 	q := strings.ToLower(strings.TrimSpace(r.FormValue("q")))
 	out := []string{}
-	if id != nil && len(q) >= 3 {
-		if us, err := h.Auth.Users.List(r.Context()); err == nil && r.FormValue("type") != "group" {
-			for _, u := range us {
-				if len(out) < 25 && u.ID != id.User.ID && !u.Disabled && strings.Contains(strings.ToLower(u.Username+" "+u.DisplayName), q) {
-					out = append(out, u.Username)
-				}
+	// Usernames are found only by exact name, and each user may search 30 times a minute: a search must not list accounts.
+	if id != nil && len(q) >= 3 && h.allowRecipientSearch(r, id.User.ID) {
+		if r.FormValue("type") != "group" {
+			if u, err := h.Auth.Users.ByName(r.Context(), q); err == nil && u.ID != id.User.ID && !u.Disabled {
+				out = append(out, u.Username)
 			}
 		}
 		if gs, err := h.Auth.Users.Groups(r.Context()); err == nil && r.FormValue("type") == "group" {
@@ -142,6 +137,19 @@ func (h *Handler) recipients(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, out)
+}
+
+// linkPasswordBlocked reports whether a link has had 30 wrong passwords in the last 15 minutes.
+func (h *Handler) linkPasswordBlocked(r *http.Request, id int64) bool {
+	v, err := h.KV.Get(r.Context(), "lpw:"+strconv.FormatInt(id, 10))
+	n, _ := strconv.Atoi(v)
+	return err == nil && n >= 30
+}
+
+// allowRecipientSearch counts a recipient search for user uid: at most 30 a minute.
+func (h *Handler) allowRecipientSearch(r *http.Request, uid int64) bool {
+	n, err := h.KV.Incr(r.Context(), "rcpt:"+strconv.FormatInt(uid, 10), time.Minute)
+	return err != nil || n <= 30
 }
 
 func permText(p int) string {
@@ -178,8 +186,11 @@ func (h *Handler) shareCreate(w http.ResponseWriter, r *http.Request) {
 		expires = t.Add(24*time.Hour - time.Second).Unix() // valid through the end of that day (UTC)
 	}
 	p := path.Clean("/" + r.FormValue("path"))[1:]
-	_, err := h.FS.CreateShare(r.Context(), id.User, p, r.FormValue("type"), r.FormValue("recipient"), perms, expires, r.FormValue("password"))
+	sh, err := h.FS.CreateShare(r.Context(), id.User, p, r.FormValue("type"), r.FormValue("recipient"), perms, expires, r.FormValue("password"))
 	switch {
+	case err == nil && sh.Type == "link":
+		// The link token is stored only as a hash, so the URL is shown here, once.
+		h.renderShares(w, r, id, "Link created. Copy it now, it is not shown again: "+h.BaseURL+"/s/"+sh.Token, http.StatusOK)
 	case err == nil:
 		http.Redirect(w, r, h.basePath()+"/shares", http.StatusSeeOther)
 	case errors.Is(err, files.ErrNotExist):
@@ -220,8 +231,8 @@ func (h *Handler) linkUnlocked(r *http.Request, sh *vfs.Share) bool {
 	if err != nil {
 		return false
 	}
-	tok, err := h.KV.Get(r.Context(), "la:"+c.Value)
-	return err == nil && tok == sh.Token
+	id, err := h.KV.Get(r.Context(), "la:"+c.Value)
+	return err == nil && id == strconv.FormatInt(sh.ID, 10)
 }
 
 func (h *Handler) linkPage(w http.ResponseWriter, r *http.Request) {
@@ -287,13 +298,20 @@ func (h *Handler) linkUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sh, err := h.FS.LinkPublic(r.Context(), token)
+	if err == nil && h.linkPasswordBlocked(r, sh.ID) {
+		http.Error(w, "too many attempts", http.StatusTooManyRequests)
+		return
+	}
 	if err != nil || !h.FS.CheckLinkPassword(r.Context(), sh, r.FormValue("password")) {
+		if err == nil {
+			h.KV.Incr(r.Context(), "lpw:"+strconv.FormatInt(sh.ID, 10), 15*time.Minute) // guesses per link, from any address
+		}
 		h.Auth.FailLink(r)
 		h.render(w, http.StatusForbidden, "link_password.html", map[string]any{"Token": token, "Error": "Wrong password."})
 		return
 	}
 	sid := auth.RandomToken()
-	if err := h.KV.Set(r.Context(), "la:"+sid, token, time.Hour); err != nil {
+	if err := h.KV.Set(r.Context(), "la:"+sid, strconv.FormatInt(sh.ID, 10), time.Hour); err != nil {
 		http.Error(w, "unavailable", http.StatusInternalServerError)
 		return
 	}

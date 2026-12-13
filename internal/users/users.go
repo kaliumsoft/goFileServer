@@ -51,15 +51,19 @@ type Service struct {
 // Usernames end up in URLs and in the home folder path, so keep them to a safe charset.
 var validName = regexp.MustCompile(`^[a-zA-Z0-9_@-][a-zA-Z0-9._@-]{0,63}$`)
 
+// cols ends with the latest admin_until granted by OIDC (0 when none). scan turns it into IsAdmin, so an IdP admin
+// grant lapses when the identity has not logged in again within oidcAdminTTL.
 const cols = `id, username, display_name, email, is_admin, disabled, home_storage_id, password_hash, quota,
-	(is_admin OR EXISTS (SELECT 1 FROM identities WHERE identities.user_id = users.id AND provider_admin = TRUE))`
+	(SELECT COALESCE(MAX(admin_until), 0) FROM identities WHERE identities.user_id = users.id AND provider_admin = TRUE)`
 
 func scan(r interface{ Scan(...any) error }) (*User, error) {
 	u := &User{}
-	err := r.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.LocalAdmin, &u.Disabled, &u.HomeStorageID, &u.passwordHash, &u.Quota, &u.IsAdmin)
+	var adminUntil int64
+	err := r.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.LocalAdmin, &u.Disabled, &u.HomeStorageID, &u.passwordHash, &u.Quota, &adminUntil)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
+	u.IsAdmin = u.LocalAdmin || adminUntil > time.Now().Unix()
 	return u, err
 }
 
@@ -120,15 +124,20 @@ func (s *Service) Create(ctx context.Context, username, displayName, email, pass
 	return s.ByID(ctx, id)
 }
 
-func (s *Service) SetPassword(ctx context.Context, id int64, password string) error {
+func hashPassword(password string) (string, error) {
 	if len(password) < 10 || len(password) > 72 {
-		return ErrWeakPassword
+		return "", ErrWeakPassword
 	}
 	h, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	return string(h), err
+}
+
+func (s *Service) SetPassword(ctx context.Context, id int64, password string) error {
+	hash, err := hashPassword(password)
 	if err != nil {
 		return err
 	}
-	r, err := s.DB.Exec(ctx, `UPDATE users SET password_hash = ? WHERE id = ?`, string(h), id)
+	r, err := s.DB.Exec(ctx, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
 	if err != nil {
 		return err
 	}
@@ -139,6 +148,26 @@ func (s *Service) SetPassword(ctx context.Context, id int64, password string) er
 	return err
 }
 
+// ChangePassword is the self-service change. It also deletes the account's app passwords in the same transaction:
+// a password that leaked before the change must not keep working through a desktop client's app password.
+func (s *Service) ChangePassword(ctx context.Context, id int64, password string) error {
+	hash, err := hashPassword(password)
+	if err != nil {
+		return err
+	}
+	return s.DB.InTx(ctx, func(tx *db.Tx) error {
+		r, err := tx.Exec(ctx, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
+		if err != nil {
+			return err
+		}
+		if n, err := r.RowsAffected(); err == nil && n == 0 {
+			return ErrNotFound
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM app_passwords WHERE user_id = ?`, id)
+		return err
+	})
+}
+
 // SetProfile lets a user change their own display name and email.
 func (s *Service) SetProfile(ctx context.Context, id int64, displayName, email string) error {
 	displayName, email = strings.TrimSpace(displayName), strings.TrimSpace(email)
@@ -147,6 +176,34 @@ func (s *Service) SetProfile(ctx context.Context, id int64, displayName, email s
 	}
 	_, err := s.DB.Exec(ctx, `UPDATE users SET display_name = ?, email = ? WHERE id = ?`, displayName, email, id)
 	return err
+}
+
+// CredentialsEqual reports whether o still has the password and state u was checked with.
+func (u *User) CredentialsEqual(o *User) bool {
+	return o != nil && u.passwordHash == o.passwordHash && u.Disabled == o.Disabled
+}
+
+// ResetPassword sets a new password and signs the account out everywhere (sessions and app passwords) in one
+// transaction, so no login can finish between the two writes.
+func (s *Service) ResetPassword(ctx context.Context, id int64, password string) error {
+	hash, err := hashPassword(password)
+	if err != nil {
+		return err
+	}
+	return s.DB.InTx(ctx, func(tx *db.Tx) error {
+		r, err := tx.Exec(ctx, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
+		if err != nil {
+			return err
+		}
+		if n, err := r.RowsAffected(); err == nil && n == 0 {
+			return ErrNotFound
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id = ?`, id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM app_passwords WHERE user_id = ?`, id)
+		return err
+	})
 }
 
 // dummyHash keeps timing similar whether or not the user exists.
