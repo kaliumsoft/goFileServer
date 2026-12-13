@@ -4,6 +4,7 @@ Read this first. Then read `docs/DESIGN.md` (architecture) and `README.md` (how 
 Last updated: 2026-12-13.
 
 ## Current state
+- Dependabot alert #1 (GHSA-fpmh-frq8-7rj8) is addressed by upgrading the indirect dependency `github.com/klauspost/compress` from v1.19.2 to v1.20.2, which fixes a zstd decoder panic.
 - Tracing for slow requests: `vfs.lock.wait` span (only when a request queues for path locks), `vfs.put.body` and `dav.upload.chunk.body` spans (bytes read from the client), and `http.request.depth` / `http.request.body.declared_size` attributes on every request span. Tempo data from the last 7 days showed PUT/MKCOL/PROPFIND tails (up to 48 s) outside the `dav files` handler; these spans show whether the time is lock wait or the client upload. Not yet checked against live traces.
 - SQLite to PostgreSQL migration: `ncclone -config FILE db migrate-sqlite -from PATH [-dry-run]` (`cmd/ncclone/dbcmd.go`, `internal/db/migrate.go`). One PostgreSQL transaction: copy every table, then check row count and an order-independent content digest per table against the source. Commit only when all match; `-dry-run` rolls back. The SQLite file (and -wal/-shm) is renamed to `.migrated-<timestamp>` only after commit. Refuses a target that already has rows. Stop the server first. Tested on PostgreSQL with a real SQLite source (dry run, commit, re-run refused). Not yet run against the live server data.
 - `activity: false` (top-level config, default true) stops recording Activity page events; existing rows stay. `vfs.Service.NoActivity` is set at startup.
@@ -60,7 +61,6 @@ NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" g
 - Audit residuals (fixed in code, but needing a decision or a live check): see "Audit run-1 residuals" below.
 
 ### Not verified
-- PostgreSQL not run for the latest batch. Untested on Postgres: migrations 003 (OIDC), 004 (group folders), 005 (share parent), 009 (indexes); activity search `LIKE`.
 - `-race` not run for the audit batch.
 - S3 verified once against iDrive e2 only (`TestS3Live`). Not against MinIO.
 - OIDC not tested against a real IdP (Authentik). No RP-initiated logout.
@@ -154,7 +154,7 @@ NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" g
 ## Next steps
 1. Decide on the security review scope and run it before exposing the server.
 2. Verify S3 against MinIO and OIDC against Authentik.
-3. Run the PostgreSQL suite and `-race` on Linux for the latest batch; fix any failures.
+3. Run `go test -race ./...` on Linux for the latest batch; fix any failures.
 4. R1 migration from a remote server, then R2 tiered storage.
 5. Later: persist jobs, parallel S3 copies, worker and fsync settings, job metrics, Prometheus endpoint.
 
