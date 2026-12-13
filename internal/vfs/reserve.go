@@ -54,6 +54,9 @@ func (s *Service) Reserve(ctx context.Context, u *users.User, dstDir string, src
 	if err != nil {
 		return nil, err
 	}
+	if par.Permissions&Create == 0 { // holding quota in a folder the caller cannot write would block its other members
+		return nil, ErrForbidden
+	}
 	sid := par.Entry.StorageID
 	var need int64
 	for _, p := range srcs {

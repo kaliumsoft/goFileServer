@@ -152,8 +152,10 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 		}
 	}
 	a := &auth.Auth{Users: us, KV: store, BaseURL: cfg.BaseURL, Secure: cfg.Secure(), TrustedProxies: cfg.TrustedProxies}
+	// An https base_url means a TLS reverse proxy in front. Without trusted_proxies every client would share the
+	// proxy's address for throttling, so one attacker could lock out all logins and public links. Refuse to start.
 	if strings.HasPrefix(cfg.BaseURL, "https://") && len(cfg.TrustedProxies) == 0 {
-		slog.Warn("base_url is https but trusted_proxies is empty: behind a reverse proxy, every client shares the proxy's address for login throttling; set trusted_proxies")
+		return nil, errors.New("base_url is https but trusted_proxies is empty: list your reverse proxy's address in trusted_proxies (for example 127.0.0.1/32)")
 	}
 	base, _ := url.Parse(cfg.BaseURL)
 	basePath := strings.TrimSuffix(base.Path, "/")

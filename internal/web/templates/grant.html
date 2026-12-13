@@ -2,8 +2,9 @@
 <main class="auth-card">
 <h1>Connect to your account</h1>
 <p>A client is asking to access the files of <strong>{{.User.Username}}</strong>.</p>
-<p class="muted">Client: {{.Client}}</p>
-<p>Only continue if you started this login yourself.</p>
+<p class="muted">Client name (set by the app, not verified): {{.Client}}</p>
+<p class="muted">Started from address: {{.IP}}</p>
+<p>Granting gives this app full access to your files and account until you revoke it on your account page. Only continue if you started this login yourself, on this device.</p>
 <form method="post" action="{{.BasePath}}/index.php/login/v2/grant">
   <input type="hidden" name="token" value="{{.Token}}">
   <button type="submit">Grant access</button>

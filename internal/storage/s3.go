@@ -248,6 +248,9 @@ func (s *S3) keysUnder(ctx context.Context, p string) ([]string, error) {
 }
 
 func (s *S3) Remove(ctx context.Context, p string) error {
+	if p == "" { // the storage root: deleting it would delete every object of the storage, so refuse
+		return fmt.Errorf("s3 remove: refusing to delete the storage root: %w", fs.ErrInvalid)
+	}
 	keys, err := s.keysUnder(ctx, p)
 	if err != nil {
 		return err
@@ -305,6 +308,10 @@ func (s *S3) Copy(ctx context.Context, from, to string) error {
 }
 
 func (s *S3) Rename(ctx context.Context, from, to string) error {
+	// Copy-then-remove would delete the copies when to is from itself or inside it (a local rename fails there).
+	if from == "" || to == from || strings.HasPrefix(to, from+"/") {
+		return fmt.Errorf("s3 rename: cannot move %q onto itself or into its own folder: %w", from, fs.ErrInvalid)
+	}
 	if err := s.Copy(ctx, from, to); err != nil {
 		return err
 	}

@@ -67,13 +67,17 @@ func TestShareLinkLifecycleOnWeb(t *testing.T) {
 	if _, _, err := e.web.FS.Put(ctx, e.user, "pub/a.txt", strings.NewReader("hi"), 2, 0, "", vfsNoCond); err != nil {
 		t.Fatal(err)
 	}
-	if w := e.request("POST", "/shares", form("path", "pub", "type", "link", "password", "sesame-pass"), true); w.Code != http.StatusSeeOther {
-		t.Fatalf("create: %d %s", w.Code, w.Body)
+	created := e.request("POST", "/shares", form("path", "pub", "type", "link", "password", "sesame-pass"), true)
+	if created.Code != http.StatusOK || !strings.Contains(created.Body.String(), "Link created") {
+		t.Fatalf("create: %d %s", created.Code, created.Body)
 	}
+	m := regexp.MustCompile(`/s/[0-9a-f]+`).FindString(created.Body.String())
 	page := e.request("GET", "/shares", nil, true).Body.String()
-	m := regexp.MustCompile(`/s/[0-9a-f]+`).FindString(page)
 	if m == "" || !strings.Contains(page, "(password)") {
 		t.Fatalf("link missing from page: %s", page)
+	}
+	if strings.Contains(page, "/s/") {
+		t.Fatalf("the share list shows a link token again: %s", page)
 	}
 	if w := e.request("GET", m, nil, false); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Password required") {
 		t.Fatalf("anonymous link must ask for the password: %d", w.Code)
@@ -372,8 +376,7 @@ func TestSharesAndTrashAreOwnerScoped(t *testing.T) {
 	}
 
 	// Public link: subfolder files download, traversal and unknown tokens do not.
-	e.request("POST", "/shares", form("path", "pub", "type", "link"), true)
-	tok := regexp.MustCompile(`/s/[0-9a-f]+`).FindString(e.request("GET", "/shares", nil, true).Body.String())
+	tok := regexp.MustCompile(`/s/[0-9a-f]+`).FindString(e.request("POST", "/shares", form("path", "pub", "type", "link"), true).Body.String())
 	if w := e.request("GET", tok+"/a.txt", nil, false); w.Code != http.StatusOK || w.Body.String() != "hi" {
 		t.Fatalf("link file download: %d %q", w.Code, w.Body)
 	}
@@ -502,8 +505,11 @@ func TestSharePermissionsEditAndRecipients(t *testing.T) {
 	if _, err := e.web.FS.Mkdir(ctx, e.user, "pub"); err != nil {
 		t.Fatal(err)
 	}
-	if w := e.request("GET", "/shares/recipients?type=user&q=tab", nil, true); !strings.Contains(w.Body.String(), "bobby") {
-		t.Fatalf("recipient search: %s", w.Body)
+	if w := e.request("GET", "/shares/recipients?type=user&q=bobby", nil, true); !strings.Contains(w.Body.String(), "bobby") {
+		t.Fatalf("exact recipient search: %s", w.Body)
+	}
+	if w := e.request("GET", "/shares/recipients?type=user&q=tab", nil, true); w.Body.String() != "[]\n" {
+		t.Fatalf("partial name listed accounts: %s", w.Body)
 	}
 	if w := e.request("GET", "/shares/recipients?type=user&q=bo", nil, true); w.Body.String() != "[]\n" {
 		t.Fatalf("short query not empty: %s", w.Body)

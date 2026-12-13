@@ -32,6 +32,10 @@ const (
 // decodeSlots limits parallel decodes: each holds the whole decoded image in memory (up to ~50 MB).
 var decodeSlots = make(chan struct{}, 2)
 
+// readSlots limit the source files held in memory at once (each up to thumbMaxBytes). A read takes a slot before
+// the backend is opened, so a hung backend can hold read slots but never the decode slots.
+var readSlots = make(chan struct{}, 4)
+
 // thumbFile is the cache file of a version of a file. The key is the file id and ETag, not the path, so a move keeps
 // the thumbnail and an edit makes a new one. Callers check read access before using it.
 func (h *Handler) thumbFile(sid, id int64, etag string) string {
@@ -121,13 +125,20 @@ func (h *Handler) makeThumb(r *http.Request, sid int64, p, cache string, prior *
 	if err != nil {
 		return nil, err
 	}
-	f, err := be.Open(r.Context(), p)
-	if err != nil {
-		return nil, err
-	}
-	// Read the file before taking a decode slot: a hung backend must not hold the slots.
-	raw, err := io.ReadAll(io.LimitReader(f, thumbMaxBytes+1))
-	f.Close()
+	raw, err := func() ([]byte, error) {
+		select {
+		case readSlots <- struct{}{}:
+			defer func() { <-readSlots }()
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+		f, err := be.Open(r.Context(), p)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return io.ReadAll(io.LimitReader(f, thumbMaxBytes+1))
+	}()
 	if err != nil {
 		return nil, err
 	}

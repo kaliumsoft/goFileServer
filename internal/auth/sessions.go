@@ -28,6 +28,16 @@ func (a *Auth) recordSession(r *http.Request, tok string, u *users.User) error {
 	return err
 }
 
+// SessionLive reports whether the browser in r still has a session row (a revoke deletes it).
+func (a *Auth) SessionLive(r *http.Request) bool {
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		return false
+	}
+	var n int
+	return a.Users.DB.QueryRow(r.Context(), `SELECT COUNT(*) FROM sessions WHERE token_hash = ?`, hash(c.Value)).Scan(&n) == nil && n == 1
+}
+
 // Sessions lists u's live browser sessions; rows whose kv entry has expired are dropped.
 func (a *Auth) Sessions(r *http.Request, u *users.User) ([]SessionInfo, error) {
 	cur := ""

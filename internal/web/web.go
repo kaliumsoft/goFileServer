@@ -302,8 +302,10 @@ func sizeText(n int64) string {
 // kv "lf:<loginToken>" -> flow JSON (poll token, client name); "lfp:<pollToken>" -> "" while pending, result JSON once granted.
 
 type flow struct {
-	Poll   string `json:"poll"`
-	Client string `json:"client"`
+	Expires int64  `json:"expires"` // unix seconds; the poll result gets the time left, not a fresh flowTTL
+	Poll    string `json:"poll"`
+	Client  string `json:"client"` // the User-Agent of whoever started the flow: not verified
+	IP      string `json:"ip"`     // the address that started it, shown on the grant page so the user can tell
 }
 
 func (h *Handler) flowStart(w http.ResponseWriter, r *http.Request) {
@@ -316,7 +318,7 @@ func (h *Handler) flowStart(w http.ResponseWriter, r *http.Request) {
 	if len(client) > 200 { // the header can be 1 MiB and nobody is logged in yet
 		client = client[:200]
 	}
-	f, _ := json.Marshal(flow{Poll: poll, Client: client})
+	f, _ := json.Marshal(flow{Expires: time.Now().Add(flowTTL).Unix(), Poll: poll, Client: client, IP: h.Auth.ClientIP(r)})
 	if h.KV.Set(r.Context(), "lf:"+login, string(f), flowTTL) != nil || h.KV.Set(r.Context(), "lfp:"+poll, "", flowTTL) != nil {
 		http.Error(w, "storage error", http.StatusInternalServerError)
 		return
@@ -358,7 +360,7 @@ func (h *Handler) flowPage(w http.ResponseWriter, r *http.Request) {
 	}
 	var f flow
 	json.Unmarshal([]byte(raw), &f)
-	h.render(w, http.StatusOK, "grant.html", map[string]any{"User": id.User, "Token": token, "Client": f.Client})
+	h.render(w, http.StatusOK, "grant.html", map[string]any{"User": id.User, "Token": token, "Client": f.Client, "IP": f.IP})
 }
 
 func (h *Handler) flowGrant(w http.ResponseWriter, r *http.Request) {
@@ -383,8 +385,20 @@ func (h *Handler) flowGrant(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not create app password", http.StatusInternalServerError)
 		return
 	}
+	// A revoke that ran meanwhile deleted this session; the new app password must not outlive it.
+	if !h.Auth.SessionLive(r) {
+		h.Auth.Users.DeleteAppPassword(r.Context(), pw)
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	res, _ := json.Marshal(map[string]string{"server": h.BaseURL, "loginName": id.User.Username, "appPassword": pw})
-	if err := h.KV.Set(r.Context(), "lfp:"+f.Poll, string(res), flowTTL); err != nil {
+	left := time.Until(time.Unix(f.Expires, 0))
+	if left <= 0 {
+		h.Auth.Users.DeleteAppPassword(r.Context(), pw)
+		http.Error(w, "login flow expired", http.StatusGone)
+		return
+	}
+	if err := h.KV.Set(r.Context(), "lfp:"+f.Poll, string(res), left); err != nil {
 		http.Error(w, "storage error", http.StatusInternalServerError)
 		return
 	}

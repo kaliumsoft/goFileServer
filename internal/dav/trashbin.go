@@ -41,14 +41,14 @@ func (h *Handler) trashbin(w http.ResponseWriter, r *http.Request, u *users.User
 			http.Error(w, "bad PROPFIND body", http.StatusBadRequest)
 			return
 		}
-		m := newMultistatus()
+		m := newMultistatus(w)
 		m.add(root, []prop{{xml.Name{Space: nsDAV, Local: "resourcetype"}, "<d:collection/>"}}, want)
 		if d == 1 {
 			for _, t := range items {
 				m.add(root+url.PathEscape(trashSegment(t)), trashProps(t), want)
 			}
 		}
-		m.send(w)
+		m.send()
 	case r.Method == "MOVE" && strings.HasPrefix(rest, "trash/"):
 		if !strings.Contains(r.Header.Get("Destination"), "/trashbin/"+u.Username+"/restore") {
 			http.Error(w, "destination must be the restore folder", http.StatusBadRequest)

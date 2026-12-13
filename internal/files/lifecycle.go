@@ -550,25 +550,25 @@ func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst st
 	}
 	if gate.Acquire != nil {
 		if aerr := gate.Acquire(ctx); aerr != nil {
-			return nil, false, errors.Join(err, aerr, s.rollbackTransfer(context.WithoutCancel(ctx), o))
+			return nil, false, errors.Join(err, aerr, s.rollbackOp(context.WithoutCancel(ctx), o, false))
 		}
 		if err == nil {
 			err = s.unchangedSince(ctx, srcBE, src, dstSID, dst, old, o.Details.Fingerprint)
 		}
 	}
 	if err != nil {
-		return nil, false, errors.Join(err, s.rollbackTransfer(context.WithoutCancel(ctx), o))
+		return nil, false, errors.Join(err, s.rollbackOp(context.WithoutCancel(ctx), o, false))
 	}
 	if old != nil {
 		if err := dstBE.Rename(ctx, dst, o.Details.BackupPath); err != nil {
-			return nil, false, errors.Join(err, s.rollbackTransfer(context.WithoutCancel(ctx), o))
+			return nil, false, errors.Join(err, s.rollbackOp(context.WithoutCancel(ctx), o, false))
 		}
 	}
 	if err := dstBE.Rename(ctx, o.stage(), dst); err != nil {
-		return nil, false, errors.Join(err, s.rollbackTransfer(context.WithoutCancel(ctx), o))
+		return nil, false, errors.Join(err, s.rollbackOp(context.WithoutCancel(ctx), o, false))
 	}
 	if err := s.commitTransfer(ctx, &o, staged); err != nil {
-		return nil, false, errors.Join(err, s.rollbackTransfer(context.WithoutCancel(ctx), o))
+		return nil, false, errors.Join(err, s.rollbackOp(context.WithoutCancel(ctx), o, true))
 	}
 	if err := s.cleanupTransfer(ctx, o); err != nil {
 		return nil, false, err
@@ -674,6 +674,13 @@ func (s *Service) commitTransfer(ctx context.Context, o *operation, staged tree)
 }
 
 func (s *Service) rollbackTransfer(ctx context.Context, o operation) error {
+	return s.rollbackOp(ctx, o, true)
+}
+
+// rollbackOp undoes a transfer. ownDst says the transfer may have written DstPath (it renamed the stage there). A
+// failure before that point must not remove DstPath: with no stage, the path may hold a file another request created
+// while the storage lock was released for the copy.
+func (s *Service) rollbackOp(ctx context.Context, o operation, ownDst bool) error {
 	be, err := s.Backend(ctx, o.DstSID)
 	if err != nil {
 		return err
@@ -689,7 +696,7 @@ func (s *Service) rollbackTransfer(ctx context.Context, o operation) error {
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-	} else if _, err := be.Stat(ctx, o.stage()); errors.Is(err, fs.ErrNotExist) {
+	} else if _, err := be.Stat(ctx, o.stage()); ownDst && errors.Is(err, fs.ErrNotExist) {
 		if err := be.Remove(ctx, o.DstPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}

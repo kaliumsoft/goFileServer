@@ -53,7 +53,9 @@ type Service struct {
 	Users *users.Service
 	// TempDir holds the temporary copy of each upload body while it is checked; empty = the files data dir.
 	TempDir string
-	locks   lockTable
+	locks   lockTable // path locks of running operations (locks.go)
+	// DAVLocks are the WebDAV write locks; every write through the service checks them (davlocks.go).
+	DAVLocks LockTable
 	// reserved is quota held by running transfers (reserve.go).
 	reserved reservations
 	// refreshed: when the last Refresh reconcile of a folder began; guarded by refreshMu.
@@ -75,14 +77,24 @@ func validPath(p string) bool {
 		return false
 	}
 	for _, segment := range strings.Split(p, "/") {
-		if segment == ".ncc" || len(segment) > 255 {
+		if reserved(segment) || len(segment) > 255 {
 			return false
 		}
 	}
 	return true
 }
 
-func hidden(p string) bool        { return p == ".ncc" || strings.HasPrefix(p, ".ncc/") }
+// reserved reports whether a path segment names the internal .ncc directory. Case-insensitive file systems and
+// Windows map ".NCC", ".ncc." and ".ncc " to the same directory, so compare the way they do.
+func reserved(segment string) bool {
+	return strings.EqualFold(strings.TrimRight(segment, ". "), ".ncc")
+}
+
+// hidden reports whether a storage-relative path lies inside the internal .ncc directory of its storage.
+func hidden(p string) bool {
+	first, _, _ := strings.Cut(p, "/")
+	return reserved(first)
+}
 func beneath(p, root string) bool { return root == "" || p == root || strings.HasPrefix(p, root+"/") }
 func parent(p string) string {
 	if p == "" {
@@ -401,8 +413,8 @@ func (s *Service) remaining(ctx context.Context, sid, previous int64) (int64, er
 	if err != nil || r == -1 {
 		return r, err
 	}
-	// space held by other transfers is not available; a transfer's own hold is
-	return r - s.held(sid) + own(ctx, sid), nil
+	// space held by other transfers is not available; a transfer's own hold is. Over quota is 0, never -1: -1 means unlimited.
+	return max(0, r-s.held(sid)+own(ctx, sid)), nil
 }
 
 func (s *Service) rawRemaining(ctx context.Context, sid, previous int64) (int64, error) {
@@ -419,7 +431,7 @@ func (s *Service) rawRemaining(ctx context.Context, sid, previous int64) (int64,
 		if err != nil {
 			return 0, err
 		}
-		return q - root.Size + previous, nil
+		return max(0, q-root.Size+previous), nil
 	}
 	u, err := s.Users.ByID(ctx, owner)
 	if err != nil || u.Quota < 0 {
@@ -429,7 +441,7 @@ func (s *Service) rawRemaining(ctx context.Context, sid, previous int64) (int64,
 	if err != nil {
 		return 0, err
 	}
-	return u.Quota - root.Size + previous, nil
+	return max(0, u.Quota-root.Size+previous), nil
 }
 
 type quotaReader struct {
@@ -529,6 +541,9 @@ func (s *Service) spoolLimit(ctx context.Context, u *users.User, p string, size 
 
 // Put spools the body to a temp file BEFORE taking the service lock: a slow client must not block every other write.
 func (s *Service) Put(ctx context.Context, u *users.User, p string, r io.Reader, size, mtime int64, checksum string, cond Conditions) (*Node, bool, error) {
+	if err := s.CheckWritable(ctx, u, p); err != nil {
+		return nil, false, err
+	}
 	// Permission and quota are checked BEFORE spooling so a forbidden or over-quota client cannot fill the disk.
 	limit, err := s.spoolLimit(ctx, u, p, size)
 	if err != nil {
@@ -590,6 +605,9 @@ func (s *Service) Put(ctx context.Context, u *users.User, p string, r io.Reader,
 }
 
 func (s *Service) Mkdir(ctx context.Context, u *users.User, p string) (*Node, error) {
+	if err := s.CheckWritable(ctx, u, p); err != nil {
+		return nil, err
+	}
 	unlock, lerr := s.lockPaths(ctx, u, p)
 	if lerr != nil {
 		return nil, lerr
@@ -632,7 +650,25 @@ func (s *Service) hasRoots(ctx context.Context, u *users.User, p string) (bool, 
 	return false, nil
 }
 
+// Delete removes p and the WebDAV locks on it.
 func (s *Service) Delete(ctx context.Context, u *users.User, p string, cond Conditions) error {
+	if err := s.CheckWritable(ctx, u, p); err != nil {
+		return err
+	}
+	key, err := s.keyIfLocked(ctx, u, p)
+	if err != nil {
+		return err
+	}
+	if err := s.delete(ctx, u, p, cond); err != nil {
+		return err
+	}
+	if key != "" {
+		s.DAVLocks.Drop(key)
+	}
+	return nil
+}
+
+func (s *Service) delete(ctx context.Context, u *users.User, p string, cond Conditions) error {
 	unlock, lerr := s.lockPaths(ctx, u, p)
 	if lerr != nil {
 		return lerr
@@ -759,7 +795,28 @@ func (s *Service) unlockedCopy(ctx context.Context, u *users.User, unlock func()
 	}}), release
 }
 
+// Move renames src to dst. Locks follow the file; the overwritten file's locks are dropped.
 func (s *Service) Move(ctx context.Context, u *users.User, src, dst string, overwrite bool, cond Conditions) (*Node, bool, error) {
+	if err := s.CheckWritable(ctx, u, src, dst); err != nil {
+		return nil, false, err
+	}
+	srcKey, err := s.keyIfLocked(ctx, u, src)
+	if err != nil {
+		return nil, false, err
+	}
+	dstKey, err := s.keyIfLocked(ctx, u, dst)
+	if err != nil {
+		return nil, false, err
+	}
+	n, created, err := s.move(ctx, u, src, dst, overwrite, cond)
+	if err == nil && srcKey != "" && dstKey != "" && srcKey != dstKey {
+		s.DAVLocks.Drop(dstKey)
+		s.DAVLocks.Move(srcKey, dstKey)
+	}
+	return n, created, err
+}
+
+func (s *Service) move(ctx context.Context, u *users.User, src, dst string, overwrite bool, cond Conditions) (*Node, bool, error) {
 	unlock, lerr := s.lockPaths(ctx, u, src, dst)
 	if lerr != nil {
 		return nil, false, lerr
@@ -777,6 +834,9 @@ func (s *Service) Move(ctx context.Context, u *users.User, src, dst string, over
 	return n, created, err
 }
 func (s *Service) Copy(ctx context.Context, u *users.User, src, dst string, overwrite bool, cond Conditions) (*Node, bool, error) {
+	if err := s.CheckWritable(ctx, u, dst); err != nil {
+		return nil, false, err
+	}
 	unlock, lerr := s.lockPaths(ctx, u, src, dst)
 	if lerr != nil {
 		return nil, false, lerr

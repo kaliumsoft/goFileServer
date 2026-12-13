@@ -2,7 +2,7 @@
 <main class="files-shell">
 {{template "header" .}}
 <section class="toolbar"><div><h1>Shares</h1><p class="muted">Share a file or folder with a user, a group, or anyone with a link.</p></div></section>
-{{if .Message}}<p class="notice error" role="alert">{{.Message}}</p>{{end}}
+{{if .Message}}<p class="notice{{if .Failed}} error{{end}}" role="alert">{{.Message}}</p>{{end}}
 <nav class="tabs" aria-label="Shares sections">
   <a href="{{.BasePath}}/shares?tab=outgoing"{{if eq .Tab "outgoing"}} aria-current="page"{{end}}>Your shares</a>
   <a href="{{.BasePath}}/shares?tab=incoming"{{if eq .Tab "incoming"}} aria-current="page"{{end}}>Shared with you</a>
@@ -36,7 +36,7 @@
     <span class="chev" aria-hidden="true">›</span></summary>
   <div class="row-body">
     <p class="share-meta muted">{{.Perms}} · {{if .Expires}}Expires {{.Expires}} UTC{{else}}Never expires{{end}}</p>
-    {{if eq .Type "link"}}<a href="{{.URL}}">{{.URL}}</a>{{else}}
+    {{if eq .Type "link"}}<p class="muted">The URL was shown once, when the link was created.</p>{{else}}
     <form class="checks" method="post" action="{{$.BasePath}}/shares/{{.ID}}/permissions">
       <label class="check"><input type="checkbox" name="edit"{{if .CanEdit}} checked{{end}}> Edit</label>
       <label class="check"><input type="checkbox" name="create"{{if .CanCreate}} checked{{end}}> Create</label>

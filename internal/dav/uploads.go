@@ -42,6 +42,10 @@ func (h *Handler) uploads(w http.ResponseWriter, r *http.Request, u *users.User)
 				http.Error(w, "exists", http.StatusMethodNotAllowed)
 				return
 			}
+			if ents, _ := os.ReadDir(filepath.Dir(dir)); len(ents) >= maxUploadDirs {
+				http.Error(w, "too many uploads in progress", http.StatusInsufficientStorage)
+				return
+			}
 			if err := os.MkdirAll(dir, 0o750); err != nil {
 				fail(w, r, err)
 				return
@@ -66,26 +70,31 @@ func (h *Handler) uploads(w http.ResponseWriter, r *http.Request, u *users.User)
 	switch {
 	case r.Method == http.MethodPut && !strings.HasPrefix(chunk, "."):
 		// Caps stop an authenticated user filling the disk with staged chunks (assembly later spools them again).
-		staged := dirSize(filepath.Dir(dir))
-		room := h.maxStaged() - staged
-		if q, err := h.FS.QuotaRoom(r.Context(), u); err != nil {
-			fail(w, r, err)
-			return
-		} else if q >= 0 && q-staged < room {
-			room = q - staged // staged chunks count against the user's quota too
-		}
-		if room <= 0 || (r.ContentLength > h.maxChunk()) {
+		// The room is reserved before the body is read, so parallel PUTs cannot all pass the same snapshot.
+		key := filepath.Dir(dir)
+		staged, count := h.stagedUsage(key)
+		if count >= maxStagedFiles { // the file count is capped too, so the staging tree stays bounded
 			http.Error(w, "upload staging limit reached", http.StatusInsufficientStorage)
 			return
 		}
-		ceiling := staged + room // total staged bytes this user may hold; parallel chunk PUTs recheck it below
+		quota, err := h.FS.QuotaRoom(r.Context(), u)
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		release, reserve, ok := h.reserveStaged(key, staged, quota, r.ContentLength)
+		if !ok {
+			http.Error(w, "upload staging limit reached", http.StatusInsufficientStorage)
+			return
+		}
+		defer release()
 		tmp, err := os.CreateTemp(dir, ".part-*")
 		if err != nil {
 			fail(w, r, err)
 			return
 		}
-		n, err := io.Copy(tmp, io.LimitReader(r.Body, min(h.maxChunk(), room)+1))
-		if err == nil && n > min(h.maxChunk(), room) {
+		n, err := io.Copy(tmp, io.LimitReader(r.Body, reserve+1))
+		if err == nil && n > reserve {
 			err = errStagingLimit
 		}
 		if err == nil && r.ContentLength >= 0 && n != r.ContentLength {
@@ -95,10 +104,8 @@ func (h *Handler) uploads(w http.ResponseWriter, r *http.Request, u *users.User)
 			err = cerr
 		}
 		if err == nil {
-			final := filepath.Join(dir, chunk)
-			if err = os.Rename(tmp.Name(), final); err == nil && dirSize(filepath.Dir(dir)) > ceiling {
-				os.Remove(final) // another chunk landed meanwhile and together they overflow: drop this one, the client retries
-				err = errStagingLimit
+			if err = os.Rename(tmp.Name(), filepath.Join(dir, chunk)); err == nil {
+				h.noteStaged(key, n)
 			}
 		}
 		if err != nil {
@@ -272,7 +279,7 @@ func (h *Handler) listChunks(w http.ResponseWriter, r *http.Request, dir, prefix
 		return append(ps, prop{xmlName(nsDAV, "resourcetype"), ""},
 			prop{xmlName(nsDAV, "getcontentlength"), strconv.FormatInt(fi.Size(), 10)})
 	}
-	m := newMultistatus()
+	m := newMultistatus(w)
 	m.add(h.BasePath+prefix+"/", stat(fi, true), want)
 	if d == 1 {
 		list, err := chunks(dir)
@@ -286,7 +293,7 @@ func (h *Handler) listChunks(w http.ResponseWriter, r *http.Request, dir, prefix
 			}
 		}
 	}
-	m.send(w)
+	m.send()
 }
 
 // SweepUploads removes staged uploads untouched for longer than maxAge.
@@ -331,14 +338,86 @@ func (h *Handler) maxStaged() int64 {
 
 var errStagingLimit = errors.New("upload staging limit reached")
 
-func dirSize(root string) (n int64) {
+// reserveStaged holds min(maxChunk, room) bytes of the user's staging cap until release is called. staged is what
+// is on disk under key and quota the user's remaining quota (negative when unlimited). Bytes held by other PUTs
+// in flight count too, because a snapshot of the disk alone lets parallel PUTs each pass the same room.
+func (h *Handler) reserveStaged(key string, staged, quota, length int64) (release func(), n int64, ok bool) {
+	h.stagedMu.Lock()
+	defer h.stagedMu.Unlock()
+	used := staged + h.stagedHeld[key]
+	room := h.maxStaged() - used
+	if quota >= 0 && quota-used < room {
+		room = quota - used // staged chunks count against the user's quota too
+	}
+	if room <= 0 || length > h.maxChunk() {
+		return nil, 0, false
+	}
+	n = min(h.maxChunk(), room)
+	if h.stagedHeld == nil {
+		h.stagedHeld = map[string]int64{}
+	}
+	h.stagedHeld[key] += n
+	return func() {
+		h.stagedMu.Lock()
+		defer h.stagedMu.Unlock()
+		if h.stagedHeld[key] -= n; h.stagedHeld[key] <= 0 {
+			delete(h.stagedHeld, key)
+		}
+	}, n, true
+}
+
+// Caps on the staging tree of one user: its folders and its files. A PUT walks the tree, so these bound that walk.
+const (
+	maxUploadDirs  = 1000
+	maxStagedFiles = 10000
+)
+
+type stagedUsage struct {
+	bytes int64
+	files int
+	at    time.Time
+}
+
+// stagedUsage returns the bytes and files staged under key. The tree is walked at most once a second; chunks that
+// land in between are added by noteStaged, so the figures never fall below the disk.
+// shortcut: removals (assembly, sweep) show up at the next walk, so the figures run high for up to a second; that
+// only refuses early. Walk once per upload if the staging tree ever grows past the caps.
+func (h *Handler) stagedUsage(key string) (int64, int) {
+	h.stagedMu.Lock()
+	defer h.stagedMu.Unlock()
+	u, ok := h.stagedUse[key]
+	if !ok || time.Since(u.at) > time.Second {
+		u.bytes, u.files = dirUsage(key)
+		u.at = time.Now()
+		if h.stagedUse == nil {
+			h.stagedUse = map[string]stagedUsage{}
+		}
+		h.stagedUse[key] = u
+	}
+	return u.bytes, u.files
+}
+
+// noteStaged adds a chunk of n bytes that just landed under key to the cached figures.
+func (h *Handler) noteStaged(key string, n int64) {
+	h.stagedMu.Lock()
+	defer h.stagedMu.Unlock()
+	if u, ok := h.stagedUse[key]; ok {
+		u.bytes += n
+		u.files++
+		h.stagedUse[key] = u
+	}
+}
+
+// dirUsage returns the bytes and the number of files under root.
+func dirUsage(root string) (n int64, files int) {
 	filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
+			files++
 			if fi, err := d.Info(); err == nil {
 				n += fi.Size()
 			}
 		}
 		return nil
 	})
-	return n
+	return n, files
 }

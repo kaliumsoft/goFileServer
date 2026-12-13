@@ -124,11 +124,19 @@ func elem(n xml.Name, inner string) string {
 	return `<x:` + n.Local + ` xmlns:x="` + escape(n.Space) + `"/>` // only used for unknown (404) props
 }
 
-// multistatus accumulates <d:response> elements.
-type multistatus struct{ b strings.Builder }
+// multistatusFlush is how much XML is buffered before it is written: a large folder is streamed, not built in memory.
+const multistatusFlush = 64 << 10
 
-func newMultistatus() *multistatus {
-	m := &multistatus{}
+// multistatus writes <d:response> elements to w, a chunk at a time. The status line goes out with the first chunk,
+// so every caller must add its entries before any error reply.
+type multistatus struct {
+	w       http.ResponseWriter
+	b       strings.Builder
+	started bool
+}
+
+func newMultistatus(w http.ResponseWriter) *multistatus {
+	m := &multistatus{w: w}
 	m.b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n" +
 		`<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">`)
 	return m
@@ -164,13 +172,24 @@ func (m *multistatus) add(href string, have []prop, want []xml.Name) {
 		m.b.WriteString("<d:propstat><d:prop>" + missing.String() + "</d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>")
 	}
 	m.b.WriteString("</d:response>")
+	if m.b.Len() >= multistatusFlush {
+		m.flush()
+	}
 }
 
-func (m *multistatus) send(w http.ResponseWriter) {
+func (m *multistatus) flush() {
+	if !m.started {
+		m.started = true
+		m.w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		m.w.WriteHeader(http.StatusMultiStatus)
+	}
+	io.WriteString(m.w, m.b.String())
+	m.b.Reset()
+}
+
+func (m *multistatus) send() {
 	m.b.WriteString("</d:multistatus>")
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.WriteHeader(http.StatusMultiStatus)
-	io.WriteString(w, m.b.String())
+	m.flush()
 }
 
 // href builds an escaped URL path for a user-view path.
@@ -270,10 +289,10 @@ func (h *Handler) propfind(w http.ResponseWriter, r *http.Request, u *users.User
 	if room >= 0 {
 		quota = strconv.FormatInt(room, 10)
 	}
-	m := newMultistatus()
+	m := newMultistatus(w)
 	m.add(h.href(t.prefix, t.path, n.Entry.IsDir), h.props(n.Entry, u, permissions(n, u), quota), want)
 	for _, k := range kids {
 		m.add(h.href(t.prefix, k.ViewPath, k.Entry.IsDir), h.props(k.Entry, u, permissions(k, u), quota), want)
 	}
-	m.send(w)
+	m.send()
 }

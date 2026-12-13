@@ -46,7 +46,9 @@ func (h *Handler) shareJSON(r *http.Request, sh *vfs.Share, viewPath string) map
 		"password": nil, "send_password_by_talk": false, "hide_download": 0, "note": "", "label": "", "stime": 0,
 	}
 	if sh.Type == "link" {
-		m["url"] = strings.TrimSuffix(h.BaseURL, "/") + "/s/" + sh.Token
+		if sh.Token != "" { // only the create reply has the clear token
+			m["url"] = strings.TrimSuffix(h.BaseURL, "/") + "/s/" + sh.Token
+		}
 		m["share_with"] = nil
 		m["share_with_displayname"] = nil
 	}
