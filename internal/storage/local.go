@@ -115,10 +115,14 @@ func (l *Local) Write(ctx context.Context, p string, r io.Reader, size int64, mt
 		err = cerr
 	}
 	if err == nil && !mtime.IsZero() {
+		_, span := tracer.Start(ctx, "storage.write.chtimes")
 		err = l.root.Chtimes(tmp, mtime, mtime)
+		span.End()
 	}
 	if err == nil {
+		_, span := tracer.Start(ctx, "storage.write.rename")
 		err = l.root.Rename(tmp, p)
+		span.End()
 	}
 	if err == nil && batch != nil {
 		err = batch.add(l, p)
