@@ -2,6 +2,8 @@ package telemetry
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -38,5 +40,19 @@ func TestMiddlewarePassesRequests(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/x", nil))
 	if w.Code != http.StatusTeapot {
 		t.Fatalf("status %d", w.Code)
+	}
+}
+
+func TestRequestErrorLevel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	if RequestErrorLevel(ctx, context.Canceled) != slog.LevelError {
+		t.Fatal("internal cancellation hidden")
+	}
+	cancel()
+	if RequestErrorLevel(ctx, fmt.Errorf("list: %w", context.Canceled)) != slog.LevelDebug {
+		t.Fatal("request cancellation logged as error")
+	}
+	if RequestErrorLevel(ctx, context.DeadlineExceeded) != slog.LevelError {
+		t.Fatal("deadline hidden")
 	}
 }
