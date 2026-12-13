@@ -19,6 +19,8 @@ import (
 
 	"ncclone/internal/db"
 	"ncclone/internal/storage"
+
+	"go.opentelemetry.io/otel"
 )
 
 var (
@@ -491,6 +493,8 @@ func (s *Service) parentDir(ctx context.Context, sid int64, p string) (*Entry, e
 }
 
 // Put writes a file. mtime 0 means now. Returns the entry and whether it was newly created.
+var filesTracer = otel.Tracer("ncclone/files")
+
 func (s *Service) Put(ctx context.Context, sid int64, p string, r io.Reader, size, mtime int64, checksum string) (*Entry, bool, error) {
 	parent, err := s.parentDir(ctx, sid, p)
 	if err != nil {
@@ -525,6 +529,7 @@ func (s *Service) Put(ctx context.Context, sid int64, p string, r io.Reader, siz
 		return nil, false, err
 	}
 	created := false
+	_, txSpan := filesTracer.Start(ctx, "files.put.tx")
 	err = s.DB.InTx(ctx, func(tx *db.Tx) error {
 		if err := tx.Lock(ctx, sid); err != nil {
 			return err
@@ -548,6 +553,7 @@ func (s *Service) Put(ctx context.Context, sid int64, p string, r io.Reader, siz
 		}
 		return bump(ctx, tx, sid, parent.Path, delta)
 	})
+	txSpan.End()
 	if err != nil {
 		if version != nil {
 			// The previous bytes remain recoverable even if restoring them also fails.
