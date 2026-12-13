@@ -43,8 +43,10 @@ type Config struct {
 		GiveUpAfterHours int `yaml:"give_up_after_hours"`
 	}
 	// Fsync, when false, skips fsync of stored files: faster uploads, but a file acknowledged before a crash can be lost.
-	Fsync   *bool `yaml:"fsync"`
-	Uploads struct {
+	Fsync *bool `yaml:"fsync"`
+	// Activity, when false, stops recording the Activity page events. Existing rows stay.
+	Activity *bool `yaml:"activity"`
+	Uploads  struct {
 		MaxChunkMB  int64  `yaml:"max_chunk_mb"`
 		MaxStagedMB int64  `yaml:"max_staged_mb"`
 		TempDir     string `yaml:"temp_dir"` // chunk staging and upload spooling; default <data_dir>/uploads (see UploadTempDir)
@@ -181,3 +183,6 @@ func (c *Config) Secure() bool { return strings.HasPrefix(c.BaseURL, "https://")
 
 // FsyncOn reports whether stored files are fsynced. Default true.
 func (c *Config) FsyncOn() bool { return c.Fsync == nil || *c.Fsync }
+
+// ActivityOn reports whether file events are recorded for the Activity page. Default true.
+func (c *Config) ActivityOn() bool { return c.Activity == nil || *c.Activity }
