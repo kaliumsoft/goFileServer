@@ -26,9 +26,9 @@ For deployment, set `NCCLONE_BASE_URL` to the public HTTPS URL and put a TLS rev
 
 Run admin commands with `docker exec ncclone /usr/local/bin/ncclone user list`. Verify a local image with `bash scripts/test-docker.sh ncclone:local` (requires Docker, Bash and curl).
 
-CI tests Go on Linux (with PostgreSQL and the race detector) and Windows, then builds a Linux amd64 image and tests startup, an authenticated upload, CLI access and persistence across container replacement. Pull requests build and test without publishing. Pushes to `master` publish `ghcr.io/mbartsch/gofileserver:master` and a `sha-...` tag using `GITHUB_TOKEN`.
+CI tests Go on Linux (with PostgreSQL and the race detector), then builds a Linux amd64 image and tests startup, an authenticated upload, CLI access and persistence across container replacement. CI never publishes images, on pull requests or on pushes to `master`.
 
-To release, run the **Release** workflow from the default branch in GitHub Actions, or use `gh workflow run release.yml --ref master`. Like KyroTerm, it starts at `0.0.0` and then increments the patch of the highest stable tag (existing `v` prefixes are accepted). Concurrent release runs are serialized. It runs the same CI checks and builds native binaries for Linux amd64 and macOS arm64/amd64 on their own runners. The GitHub release includes `.tar.gz` archives with the binary, license, example config and README. Docker images are Linux amd64 only. The workflow publishes the image with version, major/minor, SHA and `latest` tags, then creates the GitHub release with commit notes and the pull command. Tag creation alone does not publish an image. Published images can replace `ncclone:local` in the command above. GHCR package visibility is managed in GitHub; private images require `docker login ghcr.io`.
+To release, run the **Release** workflow from the default branch in GitHub Actions, or use `gh workflow run release.yml --ref master`. Like KyroTerm, it starts at `0.0.0` and then increments the patch of the highest stable tag (existing `v` prefixes are accepted). Concurrent release runs are serialized. It runs the same CI checks. The server binary is provided only inside the Docker image (Linux amd64); the GitHub release has notes and no binary files. The workflow publishes the image with version, major/minor, SHA and `latest` tags, then creates the GitHub release with commit notes and the pull command. Tag creation alone does not publish an image. Published images can replace `ncclone:local` in the command above. GHCR package visibility is managed in GitHub; private images require `docker login ghcr.io`.
 
 ## Managing users from the command line
 
@@ -38,7 +38,7 @@ To release, run the **Release** workflow from the default branch in GitHub Actio
 
 ## Database tests
 
-`rtk go test -count=1 ./...` uses temporary SQLite databases and file roots. Set `NCCLONE_TEST_PG` to a disposable PostgreSQL DSN to run the shared database fixtures on PostgreSQL instead. Each fixture creates and removes its own schema; the database role needs permission to create schemas. Existing schemas and the checkout's `data/` are not used. CI runs PostgreSQL on Linux and SQLite on Windows.
+`rtk go test -count=1 ./...` uses temporary SQLite databases and file roots. Set `NCCLONE_TEST_PG` to a disposable PostgreSQL DSN to run the shared database fixtures on PostgreSQL instead. Each fixture creates and removes its own schema; the database role needs permission to create schemas. Existing schemas and the checkout's `data/` are not used. CI runs the suite on Linux with PostgreSQL.
 
 For live test traces, copy the `OTEL_*` settings from `start.ps1` into the test process without running that script (it starts the server). Use `OTEL_TRACES_SAMPLER=always_on` and `OTEL_SERVICE_NAME=ncclone-pg-tests`. Database test packages initialize and flush OTLP automatically, and exporter errors fail the run.
 
