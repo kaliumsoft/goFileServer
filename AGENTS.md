@@ -11,6 +11,7 @@
 - Git: no `add`, `rm`, `reset`, `commit` or `push` unless asked. After any git command, check `rtk git status`.
 
 ## Project
+- Container images are published only by the Release workflow, never by CI on a master push.
 - Session start: read every file in `docs/`, `docs/HANDOVER.md` first. Design: `docs/DESIGN.md`.
 - Codebase questions: if `graphify-out/` exists, `/graphify query ...` first; `/graphify . --update` after large changes.
 - Tests: `go test ./...`; Postgres needs `NCCLONE_TEST_PG`.
