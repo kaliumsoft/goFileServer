@@ -9,12 +9,18 @@
 - Quote zsh globs: `rtk grep -rln --include='*_test.go' internal/`. Unquoted, zsh fails before the command runs.
 - Do not pipe into `head` when you need the exit code (SIGPIPE, exit 141). Redirect to a scratchpad file and read that.
 - Git: no `add`, `rm`, `reset`, `commit` or `push` unless asked. After any git command, check `rtk git status`.
+- Never chain `sleep` into a foreground command (the harness blocks it). Wait with `run_in_background` or an `until` loop.
 
 ## Project
 - Container images are published only by the Release workflow, never by CI on a master push.
 - Session start: read every file in `docs/`, `docs/HANDOVER.md` first. Design: `docs/DESIGN.md`.
 - Codebase questions: if `graphify-out/` exists, `/graphify query ...` first; `/graphify . --update` after large changes.
 - Tests: `go test ./...`; Postgres needs `NCCLONE_TEST_PG`.
+- `dbtest.Open` does not migrate: Postgres tests call `Migrate(ctx)` before writing rows.
+- Data copies (migrations between databases): dry run and per-table verification before commit; rename or delete the source only after commit.
+- Traces: Tempo at `tempo.srv.bartsch.red:3200` (no auth; check `/ready` first). Metrics arrive by OTLP push to Prometheus, so there is no `up{job="ncclone"}` series.
+- `start.ps1` runs on the Windows host. The assistant cannot restart the server.
+- CI runs no Docker test: run `scripts/test-docker.sh` before tagging a release.
 - One shared `vfs.Service` (path locks in `vfs/locks.go` only work as a singleton). User-facing file operations go through `vfs`, never `files`.
 - Update `docs/HANDOVER.md` after every finished item, decision and gap, before moving on. When a count or status changes, update every place that repeats it.
 
@@ -34,6 +40,8 @@
 ## Changes and reviews
 - Security policy or user-visible behavior (lockouts, admin expiry, link URLs, refused configs): state the trade-off first and wait for a yes. Never add the heads-up after the work.
 - Review requests (`/ponytail-review`, `/code-review`, "review"): report only, change no code unless asked. Each finding needs a concrete input or situation that fails.
+- PR merge and release only when asked. If branch policy blocks the merge, ask; never use `--admin`. Release: `gh workflow run release.yml --ref master`, then watch the run.
+- Code-scanning alerts: give each a verdict. Dismiss only false positives or accepted risks, with a reason, after the user picks.
 
 ## Session limits
 - The assistant cannot run `/compact`. When the context guard blocks, tell the user to type `/compact` or start a new session. Say whether work is pending.
