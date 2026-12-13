@@ -1,5 +1,7 @@
 # Pending findings: ncclone audit
 
+> Archived 2026-12-13. The findings and verdict below reflect the original audit. See [current follow-up items](../HANDOVER.md#open-items).
+
 Audit date: 2026-12-11. Read-only audit. No code was changed. Tests: `go vet` clean, `go test ./...` passes (137 tests). Race detector not run (no C compiler). Nothing run against PostgreSQL, real S3 or a desktop client.
 
 Resolution update (2026-12-12): all seven **Must fix** findings below are repaired. The original findings remain as an audit record. Regression tests cover redirect validation, DAV lock enforcement, account/login throttling, HTML headers, job panic recovery, shutdown ordering and session-revocation failures. Full suites pass on SQLite (161 tests) and isolated PostgreSQL (162 tests), plus `go vet ./...`, formatting and diff checks. See `docs/HANDOVER.md` for details and validation limits.

@@ -53,12 +53,19 @@ NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" g
 ### Must decide or verify before internet exposure
 - Re-run a security review. Review #2 fixes are in; the review was code reading only.
 - Not yet reviewed: `files.Put/MoveTo/CopyTo`, S3 backend, password and app-password hashing, users/groups admin handlers, group-folder and mount add/update, `web/account.go`, version and trashbin MOVE bodies. Also `govulncheck` and a secrets scan.
-- `pending-sec.md` items were not re-checked after the audit repairs.
 - Secrets stored unencrypted: S3 keys in `storages.config`, OIDC client secrets in `oidc_providers`.
-- Login counters: a store outage fails closed only for the account-password Basic branch (503). Other paths are not handled.
+- **24. Counter outages.** Basic account-password login returns 503 when counter reads fail. Current-password checks, public-link throttling and login flow starts can still proceed without limits. Decide whether to block those paths during outages at the cost of availability.
 - Behind a proxy with a plain `http://` base URL, `trusted_proxies` is still not enforced: every client shares the proxy's address for login and public-link throttling. Only an https base URL is refused at startup.
 - Distributed password guessing is limited by an account-wide ceiling (300 failures per 15 min per username). That ceiling lets anyone lock a victim out for 15 min. Add 2FA or captcha to lift it.
 - Audit residuals (fixed in code, but needing a decision or a live check): see "Audit run-1 residuals" below.
+
+### Follow-up from the [archived audit](archive/pending-sec.md)
+
+The 2026-12-13 code review identified three maintenance items plus the counter outage decision above. Item 21 is resolved for configured proxies. `ClientIP` walks the forwarded chain from right to left.
+
+- **8. Thumbnails.** Give shared builds a bounded context independent of the first request. If that caller disconnects, other callers waiting for the same thumbnail can receive a 404.
+- **16. Large folders.** The browser renders one page, but `Browse` loads all children before `listing` filters, sorts and pages them. Preserve folder-wide filtering and sorting when limiting reads.
+- **20. Cleanup.** The file listing still encodes JSON directly in `internal/web/web.go`. Check whether it can reuse `writeJSON` in `internal/web/jobs.go`.
 
 ### Not verified
 - `-race` not run for the audit batch.
