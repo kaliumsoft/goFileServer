@@ -4,6 +4,8 @@ Read this first. Then read `docs/DESIGN.md` (architecture) and `README.md` (how 
 Last updated: 2026-12-12.
 
 ## Current state
+
+Shares and Account use admin-style section tabs. Outgoing shares expand for link access and permission changes. The new share form opens for prefilled paths, errors and empty lists.
 - Last commit `985f1ab`: audit repairs (pending-sec items 9–34) with regression tests, pushed to `origin/master`.
 - Uncommitted since then: quota units changed to GiB (`admin.go`, `admin.html`); `humanBytes` removed (template func `bytes` now uses `sizeText`, 1024-based); LOCK response XML uses `dav.escape`; account page redesigned (`templates/account.html`, account styles at end of `static/app.css`: header with storage meter, Profile and Password side by side, full-width app passwords and sessions; handlers unchanged); this file.
 - `go test ./...`: 186 pass, 14 packages, SQLite only.
