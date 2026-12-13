@@ -37,6 +37,8 @@ func main() {
 		err = userCmd(*cfgPath, flag.Args()[1:], os.Stdin, os.Stdout)
 	case "mount":
 		err = mountCmd(*cfgPath, flag.Args()[1:], os.Stdout)
+	case "db":
+		err = dbCmd(*cfgPath, flag.Args()[1:], os.Stdout)
 	default:
 		err = run(*cfgPath)
 	}
@@ -84,7 +86,8 @@ func run(cfgPath string) error {
 	}
 	uploadDir := cfg.UploadTempDir()
 	srv := &http.Server{Addr: cfg.Listen, Handler: logRequests(h), ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute}
-	slog.Info("listening", "addr", cfg.Listen, "base_url", cfg.BaseURL, "db", cfg.Database.Driver)
+	v, c := buildInfo()
+	slog.Info("listening", "version", v, "commit", c, "addr", cfg.Listen, "base_url", cfg.BaseURL, "db", cfg.Database.Driver)
 	return serve(ctx, srv, func(ctx context.Context) {
 		janitor(ctx, store, uploadDir, cfg.DataDir, ap.prune)
 	})
