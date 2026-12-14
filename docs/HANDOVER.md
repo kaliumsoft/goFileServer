@@ -1,9 +1,10 @@
 # Handover — ncclone
 
 Read this first. Then read `docs/DESIGN.md` (architecture) and `README.md` (how to run).
-Last updated: 2026-12-13.
+Last updated: 2026-12-14.
 
 ## Current state
+- WebDAV accepts rclone byte ranges alongside numbered chunks. Finalization checks each inclusive range against the staged bytes from offset zero and rejects mixed formats.
 - Dependabot alert #1 (GHSA-fpmh-frq8-7rj8) is addressed by upgrading the indirect dependency `github.com/klauspost/compress` from v1.19.2 to v1.20.2, which fixes a zstd decoder panic.
 - Tracing for slow requests: `vfs.lock.wait` span (only when a request queues for path locks), `vfs.put.body` and `dav.upload.chunk.body` spans (bytes read from the client), and `http.request.depth` / `http.request.body.declared_size` attributes on every request span. Tempo data from the last 7 days showed PUT/MKCOL/PROPFIND tails (up to 48 s) outside the `dav files` handler; these spans show whether the time is lock wait or the client upload. Not yet checked against live traces.
 - SQLite to PostgreSQL migration: `ncclone -config FILE db migrate-sqlite -from PATH [-dry-run]` (`cmd/ncclone/dbcmd.go`, `internal/db/migrate.go`). One PostgreSQL transaction: copy every table, then check row count and an order-independent content digest per table against the source. Commit only when all match; `-dry-run` rolls back. The SQLite file (and -wal/-shm) is renamed to `.migrated-<timestamp>` only after commit. Refuses a target that already has rows. Stop the server first. Tested on PostgreSQL with a real SQLite source (dry run, commit, re-run refused). Not yet run against the live server data.
