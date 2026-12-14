@@ -183,6 +183,9 @@ func TestBrowserPrefixLoginFormsAndFlow(t *testing.T) {
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &start) != nil || !strings.HasPrefix(start.Login, e.web.BaseURL+"/") {
 		t.Fatalf("flow start: %d %s", w.Code, w.Body)
 	}
+	if w.Header().Get("Content-Type") != "application/json" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("flow start headers: %v", w.Header())
+	}
 	flowPath := strings.TrimPrefix(start.Login, "http://example.test")
 	w = e.request("GET", flowPath, nil, false)
 	wantRedirect := "/cloud/login?" + url.Values{"next": {flowPath}}.Encode()
@@ -203,6 +206,9 @@ func TestBrowserPrefixLoginFormsAndFlow(t *testing.T) {
 	var creds struct{ Server, LoginName, AppPassword string }
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &creds) != nil || creds.Server != e.web.BaseURL || creds.LoginName != "alice" || creds.AppPassword == "" {
 		t.Fatalf("flow poll: %d %s", w.Code, w.Body)
+	}
+	if w.Header().Get("Content-Type") != "application/json" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("flow poll headers: %v", w.Header())
 	}
 	w = e.request("POST", "/cloud/logout", nil, true)
 	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/cloud/login" {
