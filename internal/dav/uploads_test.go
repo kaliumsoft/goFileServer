@@ -197,3 +197,30 @@ func TestParallelChunksCannotOverflowStagingCap(t *testing.T) {
 }
 
 func TestMain(m *testing.M) { dbtest.Main(m) }
+
+func TestRcloneChunkRanges(t *testing.T) {
+	for name, last := range map[string]string{
+		"gap":        "000000000000004-000000000000005",
+		"overlap":    "000000000000002-000000000000003",
+		"wrong-size": "000000000000003-000000000000005",
+		"mixed":      "1",
+		"valid":      "000000000000003-000000000000004",
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, u := uploadHandler(t)
+			const dst = "/remote.php/dav/files/alice/movie.mov"
+			const up = "/remote.php/dav/uploads/alice/transfer"
+			uploadRequest(t, h, u, "MKCOL", up, "", http.StatusCreated)
+			uploadRequest(t, h, u, "PUT", up+"/"+last, "de", http.StatusCreated)
+			uploadRequest(t, h, u, "PUT", up+"/000000000000000-000000000000002", "abc", http.StatusCreated)
+			if name != "valid" {
+				uploadRequest(t, h, u, "MOVE", up+"/.file", "", http.StatusBadRequest, "Destination", dst)
+				return
+			}
+			uploadRequest(t, h, u, "MOVE", up+"/.file", "", http.StatusCreated, "Destination", dst)
+			if got := uploadRequest(t, h, u, "GET", dst, "", http.StatusOK); got != "abcde" {
+				t.Fatalf("assembled %q", got)
+			}
+		})
+	}
+}

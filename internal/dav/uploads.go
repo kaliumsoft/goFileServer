@@ -3,6 +3,7 @@ package dav
 import (
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -230,7 +231,8 @@ func (h *Handler) assemble(w http.ResponseWriter, r *http.Request, u *users.User
 		fail(w, r, err)
 		return
 	}
-	if !contiguous(list) {
+	ranged := len(list) > 0 && strings.Contains(list[0].Name(), "-")
+	if !ranged && !contiguous(list) {
 		http.Error(w, "chunks are missing or not numbered consecutively", http.StatusBadRequest)
 		return
 	}
@@ -239,6 +241,11 @@ func (h *Handler) assemble(w http.ResponseWriter, r *http.Request, u *users.User
 		fi, err := c.Info()
 		if err != nil {
 			fail(w, r, err)
+			return
+		}
+		// rclone names chunks by zero-padded inclusive byte ranges.
+		if ranged && (fi.Size() == 0 || c.Name() != fmt.Sprintf("%015d-%015d", total, total+fi.Size()-1)) {
+			http.Error(w, "chunk range does not match staged bytes", http.StatusBadRequest)
 			return
 		}
 		total += fi.Size()
