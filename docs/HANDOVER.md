@@ -15,6 +15,7 @@ Last updated: 2026-12-15.
 - First-start guard (`cmd/ncclone/startguard.go`): with `database.driver: postgres`, if `DataDir/ncclone.db` exists and PostgreSQL has no schema, startup and `user` commands refuse before writing anything. Uncommitted.
 - Startup log (`listening`) carries `version` and `commit`. Docker and Release set them with `-X main.version` / `-X main.commit` build args; a plain `go build` falls back to the VCS revision (`cmd/ncclone/version.go`). Uncommitted.
 - SLM phase 1 implementation: `files.Service.Open` is the common content-reader seam, and DAV, ZIP, shared-link downloads, thumbnails and version reads use it. Migration 011 adds generations, refs, copies and access buckets for SQLite and PostgreSQL. `slm.observe: true` records successful current-file reads; it moves no bytes. Managed placement and policy execution remain pending.
+- SLM phase 2 implementation is merged on `devel/v1.0.0`: migrations 012–015 add durable jobs, source metadata, manifest events and multipart checkpoints. The opt-in worker verifies full destination size and SHA-256 read-back before publishing replicas. `ncclone slm manifest export` writes atomic checksummed snapshots; `ncclone slm recover` validates or restores SLM metadata into an empty SQLite database. Lease recovery, stale fencing and terminal multipart cleanup are tested. Reads still use the primary and source deletion remains disabled. Real S3-provider evidence is still pending.
 - CI no longer builds or tests the Docker image (`docker` job removed from `ci.yml`, by request). `scripts/test-docker.sh` is still run by hand. Release builds the image without a test step, so run `scripts/test-docker.sh` before tagging.
 - The web file browser uses filecache without reconciliation when a path lock is busy. External changes may appear on a later refresh. WebDAV still waits for the lock.
 - WebDAV and file browser errors log at debug level when both the request and the operation report cancellation.
@@ -150,7 +151,7 @@ The 2026-12-13 code review identified two remaining maintenance items plus the c
 
 ### R2. [Storage Lifecycle Management](STORAGE-LIFECYCLE.md)
 
-Design agreed, implementation pending. Start disabled with observation and a common content reader. Target 1 million files and 10 TB initially, designing for 100 million files and 1 PB. Support asynchronous mirroring, tiering, hybrid and archive across disks and S3. Require verified copies, a 14–31 day relocation grace period and tested reverse migration before destructive rollout. The design includes the recovery, provider and failure test gates.
+Phase 1 and durable-transfer Phase 2 are merged. Start disabled with observation and an opt-in worker. Target 1 million files and 10 TB initially, designing for 100 million files and 1 PB. Tiering, policy execution, transparent reads, reverse migration, provider testing and destructive cleanup remain later phases or release gates.
 
 ## Next steps
 1. Decide on the security review scope and run it before exposing the server.
