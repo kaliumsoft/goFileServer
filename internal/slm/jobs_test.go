@@ -46,6 +46,20 @@ func TestQueueDeduplicatesClaimsAndRejectsStaleCompletion(t *testing.T) {
 	if again, err := q.Claim(ctx, "worker-b", time.Minute); err != nil || again != nil {
 		t.Fatalf("claimed twice: %+v %v", again, err)
 	}
+	if err := q.SaveUpload(ctx, claimed.ID, Upload{UploadID: "upload-1", PartSize: 16 << 20}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.SavePart(ctx, claimed.ID, Part{Number: 1, Offset: 0, Size: 4, ETag: "etag", SHA256: "digest"}); err != nil {
+		t.Fatal(err)
+	}
+	upload, err := q.Upload(ctx, claimed.ID)
+	if err != nil || upload.UploadID != "upload-1" {
+		t.Fatalf("upload checkpoint: %+v %v", upload, err)
+	}
+	parts, err := q.Parts(ctx, claimed.ID)
+	if err != nil || parts[1].ETag != "etag" {
+		t.Fatalf("part checkpoint: %+v %v", parts, err)
+	}
 	copyOf := *claimed
 	if err := q.Complete(ctx, &copyOf); err != nil {
 		t.Fatal(err)

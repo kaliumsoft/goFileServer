@@ -20,8 +20,50 @@ import (
 // S3 stores files as objects; dirs are zero-byte "<key>/" markers or implied by key prefixes.
 type S3 struct {
 	c      *minio.Client
+	core   *minio.Core
 	bucket string
 	prefix string // "" or "x/y/"
+}
+
+func (s *S3) BeginMultipart(ctx context.Context, p string) (string, error) {
+	k, err := s.key(p)
+	if err != nil {
+		return "", err
+	}
+	return s.core.NewMultipartUpload(ctx, s.bucket, k, minio.PutObjectOptions{})
+}
+
+func (s *S3) UploadPart(ctx context.Context, p, uploadID string, number int, r io.Reader, size int64, digest string) (string, error) {
+	k, err := s.key(p)
+	if err != nil {
+		return "", err
+	}
+	part, err := s.core.PutObjectPart(ctx, s.bucket, k, uploadID, number, r, size, minio.PutObjectPartOptions{Sha256Hex: digest})
+	if err != nil {
+		return "", err
+	}
+	return part.ETag, nil
+}
+
+func (s *S3) CompleteMultipart(ctx context.Context, p, uploadID string, parts []MultipartPart) error {
+	k, err := s.key(p)
+	if err != nil {
+		return err
+	}
+	complete := make([]minio.CompletePart, len(parts))
+	for i, part := range parts {
+		complete[i] = minio.CompletePart{PartNumber: part.Number, ETag: part.ETag}
+	}
+	_, err = s.core.CompleteMultipartUpload(ctx, s.bucket, k, uploadID, complete, minio.PutObjectOptions{})
+	return err
+}
+
+func (s *S3) AbortMultipart(ctx context.Context, p, uploadID string) error {
+	k, err := s.key(p)
+	if err != nil {
+		return err
+	}
+	return s.core.AbortMultipartUpload(ctx, s.bucket, k, uploadID)
 }
 
 type s3Config struct {
@@ -53,7 +95,7 @@ func NewS3(cfg s3Config) (*S3, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &S3{c: c, bucket: cfg.Bucket, prefix: prefix}, nil
+	return &S3{c: c, core: &minio.Core{Client: c}, bucket: cfg.Bucket, prefix: prefix}, nil
 }
 
 // checkPath rejects absolute paths and ".." segments so keys can't leave the prefix.
