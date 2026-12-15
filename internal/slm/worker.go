@@ -19,6 +19,23 @@ type Worker struct {
 	Lease time.Duration
 }
 
+func (w Worker) Run(ctx context.Context, owner string) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		_, err := w.RunOnce(ctx, owner)
+		if err != nil && ctx.Err() == nil {
+			// RunOnce records retryable job errors. Keep the worker alive for later jobs.
+			time.Sleep(time.Second)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
 func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
 	lease := w.Lease
 	if lease <= 0 {
