@@ -47,8 +47,9 @@ type Config struct {
 	// Activity, when false, stops recording the Activity page events. Existing rows stay.
 	Activity *bool `yaml:"activity"`
 	SLM      struct {
-		Observe bool `yaml:"observe"`
-		Worker  bool `yaml:"worker"`
+		Observe        bool    `yaml:"observe"`
+		Worker         bool    `yaml:"worker"`
+		MirrorStorages []int64 `yaml:"mirror_storages"`
 	} `yaml:"slm"`
 	Uploads struct {
 		MaxChunkMB  int64  `yaml:"max_chunk_mb"`
