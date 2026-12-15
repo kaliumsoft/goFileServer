@@ -106,4 +106,8 @@ func TestWorkerCopiesAndVerifiesReplica(t *testing.T) {
 	if err := d.QueryRow(ctx, `SELECT state FROM slm_copies WHERE generation_id = ?`, generation).Scan(&state); err != nil || state != "verified" {
 		t.Fatalf("copy state = %q, err = %v", state, err)
 	}
+	var events int
+	if err := d.QueryRow(ctx, `SELECT COUNT(*) FROM slm_manifest_events WHERE generation_id = ?`, generation).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("manifest events = %d, err = %v", events, err)
+	}
 }
