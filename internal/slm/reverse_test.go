@@ -2,10 +2,14 @@ package slm
 
 import (
 	"context"
+	"io"
+	"strings"
 	"testing"
+	"time"
 
 	"ncclone/internal/db"
 	"ncclone/internal/dbtest"
+	"ncclone/internal/files"
 )
 
 func TestBuildReversePlanRequiresVerifiedCopies(t *testing.T) {
@@ -34,5 +38,49 @@ func TestBuildReversePlanRequiresVerifiedCopies(t *testing.T) {
 	items, err := BuildReversePlan(ctx, d, 2)
 	if err != nil || len(items) != 1 || items[0].ObjectKey != "object" {
 		t.Fatalf("reverse plan = %+v, err = %v", items, err)
+	}
+}
+
+func TestExecuteReversePlanVerifiesMaterializedBytes(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := files.New(ctx, d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.Close()
+	var replica, target int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		var err error
+		replica, err = fs.CreateLocal(ctx, tx, "replica")
+		if err != nil {
+			return err
+		}
+		target, err = fs.CreateLocal(ctx, tx, "target")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	be, err := fs.Backend(ctx, replica)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := be.Write(ctx, "object", strings.NewReader("round trip"), 10, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExecuteReversePlan(ctx, fs, []ReverseItem{{GenerationID: 1, ReplicaID: replica, ObjectKey: "object", SourcePath: "restored.txt", Size: 10}}, target); err != nil {
+		t.Fatal(err)
+	}
+	f, err := fs.Open(ctx, target, "restored.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := io.ReadAll(f)
+	f.Close()
+	if err != nil || string(content) != "round trip" {
+		t.Fatalf("restored = %q, err = %v", content, err)
 	}
 }

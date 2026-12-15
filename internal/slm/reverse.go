@@ -1,11 +1,17 @@
 package slm
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
+	"io"
+	"time"
 
 	"ncclone/internal/db"
+	"ncclone/internal/files"
 )
 
 type ReverseItem struct {
@@ -14,12 +20,14 @@ type ReverseItem struct {
 	SourcePath   string
 	ReplicaID    int64
 	ObjectKey    string
+	Size         int64
+	SHA256       string
 }
 
 // BuildReversePlan inventories verified replicas for every generation currently sourced elsewhere.
 // It performs no writes and refuses a plan with an uncovered generation.
 func BuildReversePlan(ctx context.Context, d *db.DB, destinationID int64) ([]ReverseItem, error) {
-	rows, err := d.Query(ctx, `SELECT g.id, g.source_storage_id, g.source_path,
+	rows, err := d.Query(ctx, `SELECT g.id, g.source_storage_id, g.source_path, g.size, g.sha256,
 		c.storage_id, c.object_key
 		FROM slm_generations g LEFT JOIN slm_copies c
 		ON c.generation_id = g.id AND c.state = 'verified'
@@ -33,7 +41,7 @@ func BuildReversePlan(ctx context.Context, d *db.DB, destinationID int64) ([]Rev
 		var item ReverseItem
 		var replicaID sql.NullInt64
 		var objectKey sql.NullString
-		if err := rows.Scan(&item.GenerationID, &item.SourceID, &item.SourcePath, &replicaID, &objectKey); err != nil {
+		if err := rows.Scan(&item.GenerationID, &item.SourceID, &item.SourcePath, &item.Size, &item.SHA256, &replicaID, &objectKey); err != nil {
 			return nil, err
 		}
 		if !replicaID.Valid || !objectKey.Valid {
@@ -44,4 +52,36 @@ func BuildReversePlan(ctx context.Context, d *db.DB, destinationID int64) ([]Rev
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+// ExecuteReversePlan materializes verified replicas at target storage and verifies every write.
+// It does not switch metadata; callers fence writes and commit placement separately.
+func ExecuteReversePlan(ctx context.Context, fs *files.Service, items []ReverseItem, targetID int64) error {
+	target, err := fs.Backend(ctx, targetID)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		source, err := fs.Backend(ctx, item.ReplicaID)
+		if err != nil {
+			return err
+		}
+		f, err := source.Open(ctx, item.ObjectKey)
+		if err != nil {
+			return err
+		}
+		content, readErr := io.ReadAll(f)
+		f.Close()
+		if readErr != nil {
+			return readErr
+		}
+		digest := sha256.Sum256(content)
+		if int64(len(content)) != item.Size || (item.SHA256 != "" && hex.EncodeToString(digest[:]) != item.SHA256) {
+			return fmt.Errorf("reverse copy verification failed for generation %d", item.GenerationID)
+		}
+		if _, err := target.Write(ctx, item.SourcePath, bytes.NewReader(content), int64(len(content)), time.Time{}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
