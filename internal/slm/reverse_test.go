@@ -3,6 +3,7 @@ package slm
 import (
 	"context"
 	"io"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -98,5 +99,49 @@ func TestExecuteReversePlanVerifiesMaterializedBytes(t *testing.T) {
 	f.Close()
 	if err != nil || string(content) != "round trip" {
 		t.Fatalf("restored = %q, err = %v", content, err)
+	}
+}
+
+func TestExecuteReversePlanLiveS3(t *testing.T) {
+	config := os.Getenv("NCCLONE_TEST_S3")
+	if config == "" {
+		t.Skip("NCCLONE_TEST_S3 not set")
+	}
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := files.New(ctx, d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.Close()
+	var replica, target int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		var err error
+		target, err = fs.CreateLocal(ctx, tx, "target")
+		if err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `INSERT INTO storages (kind, config) VALUES ('s3', ?) RETURNING id`, config).Scan(&replica)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	remote, err := fs.Backend(ctx, replica)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "slm-round-trip-" + t.Name()
+	defer remote.Remove(ctx, key)
+	if _, err := remote.Write(ctx, key, strings.NewReader("live round trip"), 15, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	item := ReverseItem{GenerationID: 1, ReplicaID: replica, ObjectKey: key, SourcePath: "live.txt", Size: 15}
+	if err := ExecuteReversePlan(ctx, fs, []ReverseItem{item}, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyReverseCutover(ctx, fs, []ReverseItem{item}, target); err != nil {
+		t.Fatal(err)
 	}
 }
