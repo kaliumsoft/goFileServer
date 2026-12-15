@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"time"
 
+	"ncclone/internal/db"
 	"ncclone/internal/files"
 )
 
@@ -85,12 +87,26 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 	if err := verify(ctx, dst, job.ObjectKey, expectedSize, expectedHash); err != nil {
 		return err
 	}
-	_, err = w.Queue.DB.Exec(ctx, `INSERT INTO slm_copies
-		(generation_id, storage_id, object_key, object_version, role, state, verified_at, method)
-		VALUES (?, ?, ?, ?, 'replica', 'verified', ?, 'sha256-readback')
-		ON CONFLICT (storage_id, object_key, object_version) DO UPDATE SET state = excluded.state, verified_at = excluded.verified_at, method = excluded.method`,
-		job.GenerationID, job.DestinationID, job.ObjectKey, "", time.Now().Unix())
-	return err
+	return w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
+		var copyID int64
+		if err := tx.QueryRow(ctx, `INSERT INTO slm_copies
+			(generation_id, storage_id, object_key, object_version, role, state, verified_at, method)
+			VALUES (?, ?, ?, ?, 'replica', 'verified', ?, 'sha256-readback')
+			ON CONFLICT (storage_id, object_key, object_version) DO UPDATE SET state = excluded.state, verified_at = excluded.verified_at, method = excluded.method
+			RETURNING id`, job.GenerationID, job.DestinationID, job.ObjectKey, "", time.Now().Unix()).Scan(&copyID); err != nil {
+			return err
+		}
+		var revision int64
+		if err := tx.QueryRow(ctx, `UPDATE slm_generations SET manifest_revision = manifest_revision + 1 WHERE id = ? RETURNING manifest_revision`, job.GenerationID).Scan(&revision); err != nil {
+			return err
+		}
+		payload, err := json.Marshal(map[string]any{"copy_id": copyID, "generation_id": job.GenerationID, "storage_id": job.DestinationID, "object_key": job.ObjectKey, "state": "verified"})
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO slm_manifest_events (generation_id, revision, payload, published_at) VALUES (?, ?, ?, ?) ON CONFLICT (generation_id, revision) DO NOTHING`, job.GenerationID, revision, string(payload), time.Now().Unix())
+		return err
+	})
 }
 
 func verify(ctx context.Context, b interface {
