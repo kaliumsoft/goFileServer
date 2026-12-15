@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"ncclone/internal/db"
 	"ncclone/internal/dbtest"
@@ -163,6 +164,79 @@ func TestOpenRecordsSLMAccess(t *testing.T) {
 	}
 	if reads != 2 {
 		t.Fatalf("reads = %d, want 2", reads)
+	}
+}
+
+func TestOpenFallsBackToNewestVerifiedReplicaWithoutStaleReads(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(ctx, d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var source, destination int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		var err error
+		source, err = s.CreateLocal(ctx, tx, "source")
+		if err != nil {
+			return err
+		}
+		destination, err = s.CreateLocal(ctx, tx, "destination")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Put(ctx, source, "note.txt", strings.NewReader("fresh"), 5, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	dst, err := s.Backend(ctx, destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dst.Write(ctx, "slm-mirror-fresh", strings.NewReader("fresh"), 5, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	var generation int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		if err := tx.QueryRow(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path)
+			VALUES (5, '', 1, 'ready', ?, 'note.txt') RETURNING id`, source).Scan(&generation); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO slm_copies (generation_id, storage_id, object_key, object_version, role, state, verified_at, method)
+			VALUES (?, ?, 'slm-mirror-fresh', '', 'replica', 'verified', 1, 'test')`, generation, destination)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	primary, err := s.Backend(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := primary.Remove(ctx, "note.txt"); err != nil {
+		t.Fatal(err)
+	}
+	f, err := s.Open(ctx, source, "note.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := io.ReadAll(f)
+	f.Close()
+	if err != nil || string(content) != "fresh" {
+		t.Fatalf("fallback content = %q, err = %v", content, err)
+	}
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path)
+			VALUES (5, '', 2, 'ready', ?, 'note.txt')`, source)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Open(ctx, source, "note.txt"); err == nil {
+		t.Fatal("used stale replica after newer generation had no verified copy")
 	}
 }
 

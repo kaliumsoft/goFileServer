@@ -147,12 +147,54 @@ func (s *Service) Open(ctx context.Context, sid int64, p string) (io.ReadSeekClo
 		return nil, err
 	}
 	f, err := b.Open(ctx, p)
+	if err != nil {
+		fallback, fallbackErr := s.openVerifiedReplica(ctx, sid, p)
+		if fallbackErr == nil {
+			f = fallback
+			err = nil
+		} else {
+			return nil, err
+		}
+	}
 	if err == nil && s.Observe && !internal(p) {
 		if err := s.recordAccess(ctx, sid, p); err != nil {
 			slog.Warn("record SLM access", "storage", sid, "path", p, "err", err)
 		}
 	}
 	return f, err
+}
+
+func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) (io.ReadSeekCloser, error) {
+	var generation int64
+	if err := s.DB.QueryRow(ctx, `SELECT id FROM slm_generations
+		WHERE source_storage_id = ? AND source_path = ? ORDER BY id DESC LIMIT 1`, sid, p).Scan(&generation); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.Query(ctx, `SELECT storage_id, object_key FROM slm_copies
+		WHERE generation_id = ? AND state = 'verified' ORDER BY id`, generation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var replicaStorage int64
+		var objectKey string
+		if err := rows.Scan(&replicaStorage, &objectKey); err != nil {
+			return nil, err
+		}
+		b, err := s.Backend(ctx, replicaStorage)
+		if err != nil {
+			continue
+		}
+		f, err := b.Open(ctx, objectKey)
+		if err == nil {
+			return f, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return nil, fs.ErrNotExist
 }
 
 func (s *Service) recordAccess(ctx context.Context, sid int64, p string) error {
