@@ -30,6 +30,17 @@ func TestRecoverySnapshotIsAtomicAndChecksummed(t *testing.T) {
 	if err != nil || len(s.Generations) != 1 || s.Generations[0].ID != generation {
 		t.Fatalf("snapshot: %+v, %v", s, err)
 	}
+	dst := dbtest.Open(t)
+	if err := dst.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreSnapshot(ctx, dst, s); err != nil {
+		t.Fatal(err)
+	}
+	var restored int
+	if err := dst.QueryRow(ctx, `SELECT COUNT(*) FROM slm_generations`).Scan(&restored); err != nil || restored != 1 {
+		t.Fatalf("restored generations = %d, err = %v", restored, err)
+	}
 	if err := os.WriteFile(filename, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}

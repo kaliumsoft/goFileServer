@@ -44,6 +44,50 @@ type envelope struct {
 	SHA256   string   `json:"sha256"`
 }
 
+// RestoreSnapshot rebuilds SLM metadata in an empty, staged database. Storage credentials and user data stay out
+// of manifests; recovered storage rows are placeholders until an operator supplies their configurations.
+func RestoreSnapshot(ctx context.Context, d *db.DB, s Snapshot) error {
+	return d.InTx(ctx, func(tx *db.Tx) error {
+		storages := map[int64]bool{}
+		for _, g := range s.Generations {
+			if g.SourceStorageID != 0 {
+				storages[g.SourceStorageID] = true
+			}
+		}
+		for _, c := range s.Copies {
+			storages[c.StorageID] = true
+		}
+		for id := range storages {
+			if _, err := tx.Exec(ctx, `INSERT INTO storages (id, kind, config) VALUES (?, 'recovered', '{}') ON CONFLICT (id) DO NOTHING`, id); err != nil {
+				return err
+			}
+		}
+		for _, g := range s.Generations {
+			var source any
+			if g.SourceStorageID != 0 {
+				source = g.SourceStorageID
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO slm_generations (id, size, sha256, created_at, state, manifest_revision, source_storage_id, source_path)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`, g.ID, g.Size, g.SHA256, g.CreatedAt, g.State, g.ManifestRevision, source, g.SourcePath); err != nil {
+				return err
+			}
+		}
+		for _, c := range s.Copies {
+			if _, err := tx.Exec(ctx, `INSERT INTO slm_copies (id, generation_id, storage_id, object_key, object_version, role, state, verified_at, method, retire_after)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`, c.ID, c.GenerationID, c.StorageID, c.ObjectKey, c.ObjectVersion, c.Role, c.State, c.VerifiedAt, c.Method, c.RetireAfter); err != nil {
+				return err
+			}
+		}
+		for _, e := range s.Events {
+			if _, err := tx.Exec(ctx, `INSERT INTO slm_manifest_events (id, generation_id, revision, payload, published_at)
+				VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`, e.ID, e.GenerationID, e.Revision, e.Payload, e.PublishedAt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func BuildSnapshot(ctx context.Context, d *db.DB) (Snapshot, error) {
 	s := Snapshot{Version: 1, GeneratedAt: time.Now().Unix(), Generations: []GenerationRecord{}, Copies: []CopyRecord{}, Events: []EventRecord{}}
 	rows, err := d.Query(ctx, `SELECT id, size, sha256, created_at, state, manifest_revision,
