@@ -34,6 +34,7 @@ type Decision struct {
 }
 
 type Plan struct {
+	ID             int64
 	PolicyID       int64
 	PolicyRevision int64
 	ScopeDigest    string

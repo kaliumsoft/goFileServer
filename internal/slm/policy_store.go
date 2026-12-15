@@ -1,0 +1,82 @@
+package slm
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"ncclone/internal/db"
+	"ncclone/internal/files"
+)
+
+func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
+	excludes, err := json.Marshal(p.Exclude)
+	if err != nil {
+		return Policy{}, err
+	}
+	if p.ID == 0 {
+		p.Revision = 1
+		err = d.QueryRow(ctx, `INSERT INTO slm_policies
+			(revision, enabled, priority, storage_id, path_prefix, glob, exclude_json, size_gte, action)
+			VALUES (?, TRUE, ?, NULLIF(?, 0), ?, ?, ?, ?, ?) RETURNING id`, p.Revision, p.Priority, p.StorageID, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action).Scan(&p.ID)
+		return p, err
+	}
+	p.Revision++
+	_, err = d.Exec(ctx, `UPDATE slm_policies SET revision = ?, priority = ?, storage_id = NULLIF(?, 0),
+		path_prefix = ?, glob = ?, exclude_json = ?, size_gte = ?, action = ? WHERE id = ?`, p.Revision, p.Priority, p.StorageID, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, p.ID)
+	return p, err
+}
+
+func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
+	var p Policy
+	var storage sql.NullInt64
+	var excludes string
+	err := d.QueryRow(ctx, `SELECT id, revision, priority, COALESCE(storage_id, 0), path_prefix, glob, exclude_json, size_gte, action
+		FROM slm_policies WHERE id = ?`, id).Scan(&p.ID, &p.Revision, &p.Priority, &storage, &p.PathPrefix, &p.Glob, &excludes, &p.SizeGTE, &p.Action)
+	if err != nil {
+		return Policy{}, err
+	}
+	p.StorageID = storage.Int64
+	if err := json.Unmarshal([]byte(excludes), &p.Exclude); err != nil {
+		return Policy{}, err
+	}
+	return p, nil
+}
+
+func CreatePlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) (Plan, error) {
+	plan, err := BuildPlan(p, entries)
+	if err != nil {
+		return Plan{}, err
+	}
+	summary, err := json.Marshal(plan.Decisions)
+	if err != nil {
+		return Plan{}, err
+	}
+	if err := d.QueryRow(ctx, `INSERT INTO slm_plans (policy_id, policy_revision, scope_digest, summary)
+		VALUES (?, ?, ?, ?) RETURNING id`, plan.PolicyID, plan.PolicyRevision, plan.ScopeDigest, string(summary)).Scan(&plan.ID); err != nil {
+		return Plan{}, err
+	}
+	return plan, nil
+}
+
+func ApprovePlan(ctx context.Context, d *db.DB, planID int64, p Policy, entries []files.Entry, actor int64) error {
+	var policyID, revision int64
+	var digest string
+	if err := d.QueryRow(ctx, `SELECT policy_id, policy_revision, scope_digest FROM slm_plans WHERE id = ?`, planID).Scan(&policyID, &revision, &digest); err != nil {
+		return err
+	}
+	if policyID != p.ID || revision != p.Revision {
+		return fmt.Errorf("stale policy plan")
+	}
+	current, err := BuildPlan(p, entries)
+	if err != nil {
+		return err
+	}
+	if current.ScopeDigest != digest {
+		return fmt.Errorf("stale policy plan")
+	}
+	_, err = d.Exec(ctx, `UPDATE slm_plans SET approved_by = ?, approved_at = ? WHERE id = ? AND approved_at IS NULL`, actor, time.Now().Unix(), planID)
+	return err
+}
