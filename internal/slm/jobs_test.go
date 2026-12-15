@@ -60,12 +60,18 @@ func TestQueueDeduplicatesClaimsAndRejectsStaleCompletion(t *testing.T) {
 	if err != nil || parts[1].ETag != "etag" {
 		t.Fatalf("part checkpoint: %+v %v", parts, err)
 	}
-	copyOf := *claimed
-	if err := q.Complete(ctx, &copyOf); err != nil {
+	if _, err := d.Exec(ctx, `UPDATE slm_jobs SET lease_until = 0 WHERE id = ?`, claimed.ID); err != nil {
 		t.Fatal(err)
+	}
+	reclaimed, err := q.Claim(ctx, "worker-b", time.Minute)
+	if err != nil || reclaimed == nil || reclaimed.Fence <= claimed.Fence {
+		t.Fatalf("reclaim: %+v %v", reclaimed, err)
 	}
 	if err := q.Complete(ctx, claimed); !errors.Is(err, ErrStaleJob) {
 		t.Fatalf("stale completion: %v", err)
+	}
+	if err := q.Complete(ctx, reclaimed); err != nil {
+		t.Fatal(err)
 	}
 }
 
