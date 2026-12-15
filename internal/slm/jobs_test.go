@@ -1,0 +1,52 @@
+package slm
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"ncclone/internal/db"
+	"ncclone/internal/dbtest"
+)
+
+func TestQueueDeduplicatesClaimsAndRejectsStaleCompletion(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var generation int64
+	var storage int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		if err := tx.QueryRow(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state) VALUES (0, '', 0, 'pending') RETURNING id`).Scan(&generation); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `INSERT INTO storages (kind, config) VALUES ('local', '{}') RETURNING id`).Scan(&storage)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	q := Queue{DB: d}
+	a, err := q.Enqueue(ctx, generation, storage, 1, "copy", "g1:copy:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := q.Enqueue(ctx, generation, storage, 1, "copy", "g1:copy:1")
+	if err != nil || b.ID != a.ID {
+		t.Fatalf("dedupe: a=%+v b=%+v err=%v", a, b, err)
+	}
+	claimed, err := q.Claim(ctx, "worker-a", time.Minute)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim: %+v %v", claimed, err)
+	}
+	if again, err := q.Claim(ctx, "worker-b", time.Minute); err != nil || again != nil {
+		t.Fatalf("claimed twice: %+v %v", again, err)
+	}
+	copyOf := *claimed
+	if err := q.Complete(ctx, &copyOf); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Complete(ctx, claimed); !errors.Is(err, ErrStaleJob) {
+		t.Fatalf("stale completion: %v", err)
+	}
+}
