@@ -1,10 +1,12 @@
 package slm
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -172,4 +174,64 @@ func mustFiles(t *testing.T, d *db.DB) *files.Service {
 	}
 	t.Cleanup(f.Close)
 	return f
+}
+
+func TestWorkerMultipartLive(t *testing.T) {
+	configJSON := os.Getenv("NCCLONE_TEST_S3")
+	if configJSON == "" {
+		t.Skip("NCCLONE_TEST_S3 not set")
+	}
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := files.New(ctx, d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.Close()
+	var source, destination int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		var err error
+		source, err = fs.CreateLocal(ctx, tx, "source")
+		if err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `INSERT INTO storages (kind, config) VALUES ('s3', ?) RETURNING id`, configJSON).Scan(&destination)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	content := bytes.Repeat([]byte("slm-multipart\n"), (16<<20)/len("slm-multipart\n")+1)
+	if _, _, err := fs.Put(ctx, source, "large.bin", bytes.NewReader(content), int64(len(content)), 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(content)
+	var generation int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		return tx.QueryRow(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path)
+			VALUES (?, ?, 0, 'ready', ?, ?) RETURNING id`, len(content), hex.EncodeToString(digest[:]), source, "large.bin").Scan(&generation)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	q := Queue{DB: d}
+	if _, err := q.Enqueue(ctx, generation, destination, 1, "copy", "live-multipart", "slm-test/large.bin"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := (Worker{Queue: q, Files: fs}).RunOnce(ctx, "live-worker"); err != nil || !ok {
+		t.Fatalf("run: %v, %v", ok, err)
+	}
+	var state string
+	if err := d.QueryRow(ctx, `SELECT state FROM slm_copies WHERE generation_id = ?`, generation).Scan(&state); err != nil || state != "verified" {
+		t.Fatalf("copy state = %q, err = %v", state, err)
+	}
+	b, err := fs.Backend(ctx, destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Remove(ctx, "slm-test")
+	info, err := b.Stat(ctx, "slm-test/large.bin")
+	if err != nil || info.Size != int64(len(content)) {
+		t.Fatalf("destination: %+v, %v", info, err)
+	}
 }
