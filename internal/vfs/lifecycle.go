@@ -235,11 +235,7 @@ func (s *Service) OpenVersion(ctx context.Context, u *users.User, id, versionID 
 	}
 	for _, v := range vs {
 		if v.ID == versionID {
-			be, err := s.Files.Backend(ctx, v.StorageID)
-			if err != nil {
-				return nil, nil, err
-			}
-			f, err := be.Open(ctx, v.BlobPath)
+			f, err := s.Files.Open(ctx, v.StorageID, v.BlobPath)
 			return f, &v, err
 		}
 	}
