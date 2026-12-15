@@ -39,6 +39,13 @@ func TestBuildReversePlanRequiresVerifiedCopies(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].ObjectKey != "object" {
 		t.Fatalf("reverse plan = %+v, err = %v", items, err)
 	}
+	if err := CommitReverseCutover(ctx, d, items, 2); err != nil {
+		t.Fatal(err)
+	}
+	var sourceID int64
+	if err := d.QueryRow(ctx, `SELECT source_storage_id FROM slm_generations WHERE id = ?`, generation).Scan(&sourceID); err != nil || sourceID != 2 {
+		t.Fatalf("cutover source = %d, err = %v", sourceID, err)
+	}
 }
 
 func TestExecuteReversePlanVerifiesMaterializedBytes(t *testing.T) {

@@ -85,3 +85,19 @@ func ExecuteReversePlan(ctx context.Context, fs *files.Service, items []ReverseI
 	}
 	return nil
 }
+
+// CommitReverseCutover switches logical placement after ExecuteReversePlan succeeds.
+// It leaves old source bytes intact until an independent reconciliation pass retires them.
+func CommitReverseCutover(ctx context.Context, d *db.DB, items []ReverseItem, targetID int64) error {
+	return d.InTx(ctx, func(tx *db.Tx) error {
+		for _, item := range items {
+			if _, err := tx.Exec(ctx, `UPDATE filecache SET storage_id = ? WHERE storage_id = ? AND path = ?`, targetID, item.SourceID, item.SourcePath); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE slm_generations SET source_storage_id = ? WHERE id = ?`, targetID, item.GenerationID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
