@@ -178,6 +178,10 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 		return nil, err
 	}
 	fs.Observe = cfg.SLM.Observe
+	if len(cfg.SLM.MirrorStorages) > 0 {
+		scheduler := slm.MirrorScheduler{DB: d, Destinations: cfg.SLM.MirrorStorages, PolicyRevision: 1}
+		fs.Mirror = scheduler.Schedule
+	}
 	// Before any request: finish or roll back transfers a crash left behind. A failure is logged, not fatal, so one
 	// offline storage does not stop the other users; the unrecovered rows stay for the next start.
 	if err := fs.Recover(ctx); err != nil {

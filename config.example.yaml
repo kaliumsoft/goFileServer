@@ -7,6 +7,8 @@ slm:
   observe: false
   # Process queued verified-copy jobs; source deletion remains disabled.
   worker: false
+  # Storage IDs receiving asynchronous verified mirrors; empty disables mirroring.
+  mirror_storages: []
 data_dir: "./data"
 
 # Reverse proxies allowed to set X-Forwarded-For (used for login throttling).

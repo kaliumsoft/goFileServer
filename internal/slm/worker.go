@@ -130,12 +130,24 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 		return err
 	}
 	if multipart, ok := dst.(storage.Multipart); ok && expectedSize >= 16<<20 {
-		if err := w.copyMultipart(ctx, job, src, multipart, expectedSize); err != nil {
+		digest, err := w.copyMultipart(ctx, job, src, multipart, expectedSize)
+		if err != nil {
 			return err
+		}
+		if expectedHash == "" {
+			expectedHash = digest
 		}
 	} else {
 		hash := sha256.New()
 		if _, err := dst.Write(ctx, job.ObjectKey, io.TeeReader(src, hash), expectedSize, time.Time{}); err != nil {
+			return err
+		}
+		if expectedHash == "" {
+			expectedHash = hex.EncodeToString(hash.Sum(nil))
+		}
+	}
+	if expectedHash != "" {
+		if _, err := w.Queue.DB.Exec(ctx, `UPDATE slm_generations SET sha256 = ? WHERE id = ? AND sha256 = ''`, expectedHash, job.GenerationID); err != nil {
 			return err
 		}
 	}
@@ -166,53 +178,58 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 
 const multipartPartSize int64 = 16 << 20
 
-func (w Worker) copyMultipart(ctx context.Context, job *Job, src io.ReadSeeker, dst storage.Multipart, size int64) error {
+func (w Worker) copyMultipart(ctx context.Context, job *Job, src io.ReadSeeker, dst storage.Multipart, size int64) (string, error) {
 	upload, err := w.Queue.Upload(ctx, job.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		uploadID, beginErr := dst.BeginMultipart(ctx, job.ObjectKey)
 		if beginErr != nil {
-			return beginErr
+			return "", beginErr
 		}
 		upload = Upload{UploadID: uploadID, PartSize: multipartPartSize}
 		if err := w.Queue.SaveUpload(ctx, job.ID, upload); err != nil {
-			return err
+			return "", err
 		}
 	} else if err != nil {
-		return err
+		return "", err
 	}
 	parts, err := w.Queue.Parts(ctx, job.ID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var complete []storage.MultipartPart
+	fullHash := sha256.New()
 	for number, offset := 1, int64(0); offset < size; number, offset = number+1, offset+upload.PartSize {
 		partSize := upload.PartSize
 		if remaining := size - offset; remaining < partSize {
 			partSize = remaining
 		}
 		if _, err := src.Seek(offset, io.SeekStart); err != nil {
-			return err
+			return "", err
 		}
 		data, err := io.ReadAll(io.LimitReader(src, partSize))
 		if err != nil || int64(len(data)) != partSize {
-			return errors.Join(err, io.ErrUnexpectedEOF)
+			return "", errors.Join(err, io.ErrUnexpectedEOF)
 		}
 		digest := sha256.Sum256(data)
 		hexDigest := hex.EncodeToString(digest[:])
+		fullHash.Write(data)
 		part, exists := parts[number]
 		if !exists || part.Offset != offset || part.Size != partSize || part.SHA256 != hexDigest {
 			etag, err := dst.UploadPart(ctx, job.ObjectKey, upload.UploadID, number, bytes.NewReader(data), partSize, hexDigest)
 			if err != nil {
-				return err
+				return "", err
 			}
 			part = Part{Number: number, Offset: offset, Size: partSize, ETag: etag, SHA256: hexDigest}
 			if err := w.Queue.SavePart(ctx, job.ID, part); err != nil {
-				return err
+				return "", err
 			}
 		}
 		complete = append(complete, storage.MultipartPart{Number: number, ETag: part.ETag})
 	}
-	return dst.CompleteMultipart(ctx, job.ObjectKey, upload.UploadID, complete)
+	if err := dst.CompleteMultipart(ctx, job.ObjectKey, upload.UploadID, complete); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(fullHash.Sum(nil)), nil
 }
 
 func verify(ctx context.Context, b interface {
