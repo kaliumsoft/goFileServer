@@ -127,6 +127,45 @@ func TestOpenUsesStorageBackend(t *testing.T) {
 	}
 }
 
+func TestOpenRecordsSLMAccess(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(ctx, d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.Observe = true
+	var sid int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		var err error
+		sid, err = s.CreateHome(ctx, tx, "test")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Put(ctx, sid, "note.txt", strings.NewReader("content"), 7, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		f, err := s.Open(ctx, sid, "note.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+	var reads int
+	if err := d.QueryRow(ctx, `SELECT reads FROM slm_access_buckets WHERE file_id = (SELECT id FROM filecache WHERE storage_id = ? AND path = ?)`, sid, "note.txt").Scan(&reads); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 2 {
+		t.Fatalf("reads = %d, want 2", reads)
+	}
+}
+
 func TestUserMessageHidesJoinedErrors(t *testing.T) {
 	err := errors.Join(&Reason{ErrInvalid, "the source changed during the copy; try again"}, errors.New(`remove C:\data\.ncc\tmp\x: access denied`))
 	if m := UserMessage(err); m != "invalid operation: the source changed during the copy; try again" {
