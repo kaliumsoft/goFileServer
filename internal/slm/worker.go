@@ -96,7 +96,7 @@ func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
 	if err != nil || job == nil {
 		return false, err
 	}
-	if job.Action != "copy" {
+	if job.Action != "copy" && job.Action != "tier" {
 		err := fmt.Errorf("unsupported SLM action %q", job.Action)
 		return true, w.Queue.Fail(ctx, job, time.Now().Add(time.Minute), err.Error())
 	}

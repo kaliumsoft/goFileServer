@@ -113,7 +113,7 @@ func TestWorkerCopiesAndVerifiesReplica(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := Queue{DB: d}
-	if _, err := q.Enqueue(ctx, generation, destination, 1, "copy", "replica-1", "note-copy.txt"); err != nil {
+	if _, err := q.Enqueue(ctx, generation, destination, 1, "tier", "replica-1", "note-copy.txt"); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := (Worker{Queue: q, Files: fs}).RunOnce(ctx, "worker"); err != nil || !ok {
