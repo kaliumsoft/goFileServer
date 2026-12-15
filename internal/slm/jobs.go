@@ -30,6 +30,55 @@ type Job struct {
 
 type Queue struct{ DB *db.DB }
 
+type Upload struct {
+	UploadID string
+	PartSize int64
+}
+
+type Part struct {
+	Number int
+	Offset int64
+	Size   int64
+	ETag   string
+	SHA256 string
+}
+
+func (q Queue) Upload(ctx context.Context, jobID int64) (Upload, error) {
+	var u Upload
+	err := q.DB.QueryRow(ctx, `SELECT upload_id, part_size FROM slm_job_uploads WHERE job_id = ?`, jobID).Scan(&u.UploadID, &u.PartSize)
+	return u, err
+}
+
+func (q Queue) SaveUpload(ctx context.Context, jobID int64, u Upload) error {
+	_, err := q.DB.Exec(ctx, `INSERT INTO slm_job_uploads (job_id, upload_id, part_size, created_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT (job_id) DO UPDATE SET upload_id = excluded.upload_id, part_size = excluded.part_size`, jobID, u.UploadID, u.PartSize, time.Now().Unix())
+	return err
+}
+
+func (q Queue) Parts(ctx context.Context, jobID int64) (map[int]Part, error) {
+	rows, err := q.DB.Query(ctx, `SELECT part_number, offset_bytes, size, etag, sha256 FROM slm_job_parts WHERE job_id = ? ORDER BY part_number`, jobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int]Part{}
+	for rows.Next() {
+		var p Part
+		if err := rows.Scan(&p.Number, &p.Offset, &p.Size, &p.ETag, &p.SHA256); err != nil {
+			return nil, err
+		}
+		out[p.Number] = p
+	}
+	return out, rows.Err()
+}
+
+func (q Queue) SavePart(ctx context.Context, jobID int64, p Part) error {
+	_, err := q.DB.Exec(ctx, `INSERT INTO slm_job_parts (job_id, part_number, offset_bytes, size, etag, sha256)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (job_id, part_number) DO UPDATE SET offset_bytes = excluded.offset_bytes,
+		size = excluded.size, etag = excluded.etag, sha256 = excluded.sha256`, jobID, p.Number, p.Offset, p.Size, p.ETag, p.SHA256)
+	return err
+}
+
 func (q Queue) Enqueue(ctx context.Context, generationID, destinationID, policyRevision int64, action, dedupeKey, objectKey string) (*Job, error) {
 	now := time.Now().Unix()
 	var job Job

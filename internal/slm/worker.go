@@ -1,8 +1,10 @@
 package slm
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,6 +14,7 @@ import (
 
 	"ncclone/internal/db"
 	"ncclone/internal/files"
+	"ncclone/internal/storage"
 )
 
 // Worker copies one queued generation and publishes only a fully verified replica.
@@ -80,9 +83,15 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 	if err != nil {
 		return err
 	}
-	hash := sha256.New()
-	if _, err := dst.Write(ctx, job.ObjectKey, io.TeeReader(src, hash), expectedSize, time.Time{}); err != nil {
-		return err
+	if multipart, ok := dst.(storage.Multipart); ok && expectedSize >= 16<<20 {
+		if err := w.copyMultipart(ctx, job, src, multipart, expectedSize); err != nil {
+			return err
+		}
+	} else {
+		hash := sha256.New()
+		if _, err := dst.Write(ctx, job.ObjectKey, io.TeeReader(src, hash), expectedSize, time.Time{}); err != nil {
+			return err
+		}
 	}
 	if err := verify(ctx, dst, job.ObjectKey, expectedSize, expectedHash); err != nil {
 		return err
@@ -107,6 +116,57 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 		_, err = tx.Exec(ctx, `INSERT INTO slm_manifest_events (generation_id, revision, payload, published_at) VALUES (?, ?, ?, ?) ON CONFLICT (generation_id, revision) DO NOTHING`, job.GenerationID, revision, string(payload), time.Now().Unix())
 		return err
 	})
+}
+
+const multipartPartSize int64 = 16 << 20
+
+func (w Worker) copyMultipart(ctx context.Context, job *Job, src io.ReadSeeker, dst storage.Multipart, size int64) error {
+	upload, err := w.Queue.Upload(ctx, job.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		uploadID, beginErr := dst.BeginMultipart(ctx, job.ObjectKey)
+		if beginErr != nil {
+			return beginErr
+		}
+		upload = Upload{UploadID: uploadID, PartSize: multipartPartSize}
+		if err := w.Queue.SaveUpload(ctx, job.ID, upload); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	parts, err := w.Queue.Parts(ctx, job.ID)
+	if err != nil {
+		return err
+	}
+	var complete []storage.MultipartPart
+	for number, offset := 1, int64(0); offset < size; number, offset = number+1, offset+upload.PartSize {
+		partSize := upload.PartSize
+		if remaining := size - offset; remaining < partSize {
+			partSize = remaining
+		}
+		if _, err := src.Seek(offset, io.SeekStart); err != nil {
+			return err
+		}
+		data, err := io.ReadAll(io.LimitReader(src, partSize))
+		if err != nil || int64(len(data)) != partSize {
+			return errors.Join(err, io.ErrUnexpectedEOF)
+		}
+		digest := sha256.Sum256(data)
+		hexDigest := hex.EncodeToString(digest[:])
+		part, exists := parts[number]
+		if !exists || part.Offset != offset || part.Size != partSize || part.SHA256 != hexDigest {
+			etag, err := dst.UploadPart(ctx, job.ObjectKey, upload.UploadID, number, bytes.NewReader(data), partSize, hexDigest)
+			if err != nil {
+				return err
+			}
+			part = Part{Number: number, Offset: offset, Size: partSize, ETag: etag, SHA256: hexDigest}
+			if err := w.Queue.SavePart(ctx, job.ID, part); err != nil {
+				return err
+			}
+		}
+		complete = append(complete, storage.MultipartPart{Number: number, ETag: part.ETag})
+	}
+	return dst.CompleteMultipart(ctx, job.ObjectKey, upload.UploadID, complete)
 }
 
 func verify(ctx context.Context, b interface {

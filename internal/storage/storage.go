@@ -34,6 +34,19 @@ type Backend interface {
 	Close() error
 }
 
+// Multipart is an optional resumable object-upload capability.
+type Multipart interface {
+	BeginMultipart(ctx context.Context, p string) (uploadID string, err error)
+	UploadPart(ctx context.Context, p, uploadID string, number int, r io.Reader, size int64, sha256 string) (etag string, err error)
+	CompleteMultipart(ctx context.Context, p, uploadID string, parts []MultipartPart) error
+	AbortMultipart(ctx context.Context, p, uploadID string) error
+}
+
+type MultipartPart struct {
+	Number int
+	ETag   string
+}
+
 // Open builds a backend from a storages row. dataDir anchors relative local roots.
 func Open(kind, config, dataDir string) (Backend, error) {
 	switch kind {
