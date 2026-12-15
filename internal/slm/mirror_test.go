@@ -2,6 +2,7 @@ package slm
 
 import (
 	"context"
+	"io"
 	"strings"
 	"testing"
 
@@ -55,5 +56,69 @@ func TestMirrorSchedulerEnqueuesConfiguredDestinations(t *testing.T) {
 	var state string
 	if err := d.QueryRow(ctx, `SELECT state FROM slm_copies`).Scan(&state); err != nil || state != "verified" {
 		t.Fatalf("copy state = %q, err = %v", state, err)
+	}
+}
+
+func TestMirrorBacklogRecoversWithoutBlockingPrimaryReads(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := files.New(ctx, d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.Close()
+	var source, destination int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		var err error
+		source, err = fs.CreateLocal(ctx, tx, "source")
+		if err != nil {
+			return err
+		}
+		destination, err = fs.CreateLocal(ctx, tx, "destination")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := fs.Put(ctx, source, "primary.txt", strings.NewReader("still available"), 15, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	var generation int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		return tx.QueryRow(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path)
+			VALUES (4, '', 0, 'ready', ?, 'late.txt') RETURNING id`, source).Scan(&generation)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	q := Queue{DB: d}
+	if _, err := q.Enqueue(ctx, generation, destination, 1, "copy", "backlog-1", "late-copy.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := (Worker{Queue: q, Files: fs}).RunOnce(ctx, "worker"); !ok || err == nil {
+		t.Fatalf("failed mirror: ok=%v err=%v", ok, err)
+	}
+	f, err := fs.Open(ctx, source, "primary.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary, err := io.ReadAll(f)
+	f.Close()
+	if err != nil || string(primary) != "still available" {
+		t.Fatalf("primary read after mirror failure: %q, %v", primary, err)
+	}
+	if _, _, err := fs.Put(ctx, source, "late.txt", strings.NewReader("data"), 4, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, `UPDATE slm_jobs SET next_run = 0 WHERE dedupe_key = 'backlog-1'`); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := (Worker{Queue: q, Files: fs}).RunOnce(ctx, "worker"); err != nil || !ok {
+		t.Fatalf("recovered mirror: ok=%v err=%v", ok, err)
+	}
+	var state string
+	if err := d.QueryRow(ctx, `SELECT state FROM slm_copies WHERE generation_id = ?`, generation).Scan(&state); err != nil || state != "verified" {
+		t.Fatalf("recovered copy state = %q, err = %v", state, err)
 	}
 }
