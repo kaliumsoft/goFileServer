@@ -98,3 +98,45 @@ func TestStartupFileErrorsIdentifyOperation(t *testing.T) {
 		})
 	}
 }
+
+func TestServerCommands(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	command := func(args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestCLIErrorOutput$", "--"}, args...)...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "NCCLONE_TEST_CLI_ERROR=1", "NCCLONE_CONFIG=", "NCCLONE_ADMIN_USER=admin", "NCCLONE_ADMIN_PASSWORD=test-server-password")
+		return cmd
+	}
+	for _, args := range [][]string{nil, {"-config", "missing.yaml"}} {
+		if out, err := command(args...).CombinedOutput(); err != nil || !bytes.Contains(out, []byte("server start")) || !bytes.Contains(out, []byte("server stop")) {
+			t.Fatalf("help: %v %s", err, out)
+		}
+	}
+	if err := command("server", "typo").Run(); err == nil {
+		t.Fatal("invalid command succeeded")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("base_url: http://localhost\nlisten: 127.0.0.1:0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server := command("-config", "config.yaml", "server", "start")
+	var logs bytes.Buffer
+	server.Stderr = &logs
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for ctx.Err() == nil {
+		if _, err := os.Stat(filepath.Join(dir, "data", "ncclone.db")); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	out, err := command("-config", "config.yaml", "server", "stop").CombinedOutput()
+	if err != nil {
+		cancel()
+	}
+	if waitErr := server.Wait(); err != nil || waitErr != nil || !strings.Contains(logs.String(), "listening") {
+		t.Fatalf("stop: %v %s, server: %v %s", err, out, waitErr, logs.String())
+	}
+}
