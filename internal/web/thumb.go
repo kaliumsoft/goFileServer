@@ -121,10 +121,6 @@ func (h *Handler) thumb(w http.ResponseWriter, r *http.Request) {
 
 // makeThumb decodes the image, shrinks it and saves the JPEG at cache (best effort) while returning it.
 func (h *Handler) makeThumb(r *http.Request, sid int64, p, cache string, prior *thumbFail) ([]byte, error) {
-	be, err := h.Files.Backend(r.Context(), sid)
-	if err != nil {
-		return nil, err
-	}
 	raw, err := func() ([]byte, error) {
 		select {
 		case readSlots <- struct{}{}:
@@ -132,7 +128,7 @@ func (h *Handler) makeThumb(r *http.Request, sid int64, p, cache string, prior *
 		case <-r.Context().Done():
 			return nil, r.Context().Err()
 		}
-		f, err := be.Open(r.Context(), p)
+		f, err := h.Files.Open(r.Context(), sid, p)
 		if err != nil {
 			return nil, err
 		}

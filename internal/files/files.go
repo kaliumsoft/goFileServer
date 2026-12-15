@@ -138,6 +138,15 @@ func (s *Service) Backend(ctx context.Context, sid int64) (storage.Backend, erro
 	return b, nil
 }
 
+// Open opens content through the file service, keeping placement resolution in one seam.
+func (s *Service) Open(ctx context.Context, sid int64, p string) (io.ReadSeekCloser, error) {
+	b, err := s.Backend(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	return b.Open(ctx, p)
+}
+
 // CreateHome creates a local home storage for a new user, inside the caller's transaction.
 func (s *Service) CreateHome(ctx context.Context, tx *db.Tx, username string) (int64, error) {
 	return s.CreateLocal(ctx, tx, "home/"+username)

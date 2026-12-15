@@ -1,9 +1,11 @@
 # Handover — ncclone
 
 Read this first. Then read `docs/DESIGN.md` (architecture) and `README.md` (how to run).
-Last updated: 2026-12-14.
+Last updated: 2026-12-15.
 
 ## Current state
+- Release 0.0.12 published from squash commit 24ca966 (#16). Docker smoke test passed. Ansible pins ghcr.io/mbartsch/gofileserver:0.0.12. Deployment pending.
+- Unreadable folders no longer fail a listing. `files.walk` skips a subfolder that cannot be listed (permission denied): it is cached empty and queued (`Service.skipped`). The janitor calls `RetrySkipped` every 15 minutes, which reconciles queued folders and drops them once readable. Only reconcile and first-Get walks skip; lifecycle verification still fails strictly (`walk` with nil `skipped`). Test `skip_test.go`.
 - WebDAV accepts rclone byte ranges alongside numbered chunks. Finalization checks each inclusive range against the staged bytes from offset zero and rejects mixed formats.
 - Dependabot alert #1 (GHSA-fpmh-frq8-7rj8) is addressed by upgrading the indirect dependency `github.com/klauspost/compress` from v1.19.2 to v1.20.2, which fixes a zstd decoder panic.
 - Tracing for slow requests: `vfs.lock.wait` span (only when a request queues for path locks), `vfs.put.body` and `dav.upload.chunk.body` spans (bytes read from the client), and `http.request.depth` / `http.request.body.declared_size` attributes on every request span. Tempo data from the last 7 days showed PUT/MKCOL/PROPFIND tails (up to 48 s) outside the `dav files` handler; these spans show whether the time is lock wait or the client upload. Not yet checked against live traces.
@@ -12,6 +14,7 @@ Last updated: 2026-12-14.
 - `fsync: false` (top-level config, default true) skips fsync of stored files: faster PUTs, but a file acknowledged before a crash can be lost. `storage.SetFsync` is set at startup. Batching PUT fsyncs was not done: each file needs its own fsync, and a shared batch does not shorten a single PUT. Uncommitted.
 - First-start guard (`cmd/ncclone/startguard.go`): with `database.driver: postgres`, if `DataDir/ncclone.db` exists and PostgreSQL has no schema, startup and `user` commands refuse before writing anything. Uncommitted.
 - Startup log (`listening`) carries `version` and `commit`. Docker and Release set them with `-X main.version` / `-X main.commit` build args; a plain `go build` falls back to the VCS revision (`cmd/ncclone/version.go`). Uncommitted.
+- SLM phase 1 started: `files.Service.Open` is the common content-reader seam, and DAV, ZIP, shared-link downloads, thumbnails and version reads use it. Placement resolution behavior is unchanged; access tracking and managed placement remain pending.
 - CI no longer builds or tests the Docker image (`docker` job removed from `ci.yml`, by request). `scripts/test-docker.sh` is still run by hand. Release builds the image without a test step, so run `scripts/test-docker.sh` before tagging.
 - The web file browser uses filecache without reconciliation when a path lock is busy. External changes may appear on a later refresh. WebDAV still waits for the lock.
 - WebDAV and file browser errors log at debug level when both the request and the operation report cancellation.
@@ -20,7 +23,7 @@ Last updated: 2026-12-14.
 - Security audit run-1 (`/home/mbartsch/security-audit-skill/goFileServer/run-1/FINAL-REPORT.md`): all high, medium and low findings are fixed on branch `audit-run-1-fixes` (PR #3), not yet merged. Regression tests are in `audit_fixes_test.go` files (auth, users, vfs, storage, cmd/ncclone) and the existing web/dav tests were updated where behaviour changed.
 - Migration `010_identity_admin_expiry` (both dialects) adds `identities.admin_until`.
 - Cross-storage moves lock both storages in id order before the commit (`files/lifecycle.go` `commitTransfer`); this fixed a Postgres deadlock seen in CI.
-- `go test ./...`: 203 pass on SQLite, 208 pass on PostgreSQL 17 (`NCCLONE_TEST_PG`), 14 packages. The extras are the SQLite-to-PostgreSQL migration tests and the first-start guard test. `-race` not run (no gcc).
+- `go test ./...`: 211 pass on SQLite, 216 pass on PostgreSQL 16 (`NCCLONE_TEST_PG`), 14 packages. Earlier: 203 SQLite, 208 PostgreSQL 17 (`NCCLONE_TEST_PG`), 14 packages. The extras are the SQLite-to-PostgreSQL migration tests and the first-start guard test. `-race` not run (no gcc).
 - Review fixes applied (last review of the working tree): `CheckWritable` and writes skip the path lookup when no WebDAV lock exists (`LockTable.Empty`, `keyIfLocked`); `Delete` and `Move` return lookup errors instead of ignoring them; chunk staging totals are cached and walked at most once a second, PUTs add their own chunks (`stagedUsage`, `noteStaged`, test `staged_usage_test.go`); login attempt locks widened to 1024 buckets, with a shortcut note that bcrypt runs under the lock.
 
 ## How to verify
@@ -145,24 +148,15 @@ The 2026-12-13 code review identified two remaining maintenance items plus the c
 - Not in v1: shares, comments, tags, favorites, calendars, contacts, trash and versions of the remote. Users must exist locally first.
 - Tests: e2e against a second ncclone instance, including an interrupted and resumed run.
 
-### R2. Tiered storage (cold files move, reference stays)
-- Rule example: `*.jpg` not accessed for 2 years moves to the S3 mount. `filecache` row keeps id, path, size, ETag, share and version links. Only bytes move.
-- Data model: nullable `filecache.tier_storage_id` and `tier_path`; `filecache.accessed_at` flushed in batches (in-memory map, every minute); `tier_rules` table (owner scope, glob or MIME, min age, target storage, enabled).
-- Seam first: every reader must go through one `files.Open(entry)`. Current direct readers: DAV GET, zip, thumbnails, previews, version restore, chunked assembly. This refactor is the real cost.
-- Mover (janitor job): select candidates, copy to target, verify size (and checksum), set `tier_*` in one transaction, delete local bytes. Copy before row change; orphan target blobs are harmless. Lock only around the row update and local delete.
-- Design before building:
-  - `reconcile` must not drop tiered rows as missing.
-  - Overwrite or delete of a tiered file removes the remote blob. Move and rename only touch the row.
-  - Decide whether old versions tier with their own age.
-  - Reads stream from the target (no recall in v1).
-  - Show egress and request cost and the single-point-of-failure risk in the rule editor.
-- Order: (1) `files.Open` seam, no behavior change; (2) `accessed_at`; (3) migration and mover with one hard-coded rule under test; (4) rules table and admin UI; (5) dry-run report.
+### R2. [Storage Lifecycle Management](STORAGE-LIFECYCLE.md)
+
+Design agreed, implementation pending. Start disabled with observation and a common content reader. Target 1 million files and 10 TB initially, designing for 100 million files and 1 PB. Support asynchronous mirroring, tiering, hybrid and archive across disks and S3. Require verified copies, a 14–31 day relocation grace period and tested reverse migration before destructive rollout. The design includes the recovery, provider and failure test gates.
 
 ## Next steps
 1. Decide on the security review scope and run it before exposing the server.
 2. Verify S3 against MinIO and OIDC against Authentik.
 3. Run `go test -race ./...` on Linux for the latest batch; fix any failures.
-4. R1 migration from a remote server, then R2 tiered storage.
+4. R1 migration from a remote server, then R2 Storage Lifecycle Management.
 5. Later: persist jobs, parallel S3 copies, worker and fsync settings, job metrics, Prometheus endpoint.
 
 ## Conventions
