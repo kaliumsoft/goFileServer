@@ -23,6 +23,14 @@ type Policy struct {
 	Exclude    []string
 	SizeGTE    int64
 	Action     string
+	Selector   Selector
+}
+
+type Selector struct {
+	All     []Selector `json:"all,omitempty"`
+	Any     []Selector `json:"any,omitempty"`
+	Glob    string     `json:"glob,omitempty"`
+	SizeGTE int64      `json:"size_gte,omitempty"`
 }
 
 type Decision struct {
@@ -101,17 +109,52 @@ func matches(p Policy, e files.Entry) bool {
 		return false
 	}
 	if p.Glob != "" {
-		ok, _ := path.Match(p.Glob, e.Path)
-		if !ok {
+		if !matchGlob(p.Glob, e.Path) {
 			return false
 		}
 	}
 	for _, pattern := range p.Exclude {
-		if ok, _ := path.Match(pattern, e.Path); ok {
+		if matchGlob(pattern, e.Path) {
 			return false
 		}
 	}
-	return p.Action != ""
+	return p.Action != "" && matchesSelector(p.Selector, e)
+}
+
+func matchesSelector(s Selector, e files.Entry) bool {
+	if s.Glob != "" {
+		if !matchGlob(s.Glob, e.Path) {
+			return false
+		}
+	}
+	if s.SizeGTE > 0 && e.Size < s.SizeGTE {
+		return false
+	}
+	for _, child := range s.All {
+		if !matchesSelector(child, e) {
+			return false
+		}
+	}
+	if len(s.Any) > 0 {
+		for _, child := range s.Any {
+			if matchesSelector(child, e) {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+
+func matchGlob(pattern, name string) bool {
+	ok, _ := path.Match(pattern, name)
+	if ok {
+		return true
+	}
+	if !strings.Contains(pattern, "/") {
+		ok, _ = path.Match(pattern, path.Base(name))
+	}
+	return ok
 }
 
 func specificity(p Policy) int { return len(p.PathPrefix) + len(p.Glob) }

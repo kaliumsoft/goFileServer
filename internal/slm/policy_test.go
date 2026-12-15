@@ -40,3 +40,19 @@ func TestPolicyPreviewBlocksEqualPriorityConflict(t *testing.T) {
 		t.Fatal("accepted conflicting policies")
 	}
 }
+
+func TestPolicyPreviewEvaluatesNestedAllAnySelectors(t *testing.T) {
+	entries := []files.Entry{
+		{ID: 1, Path: "photos/a.jpg", Size: 20},
+		{ID: 2, Path: "photos/a.txt", Size: 20},
+		{ID: 3, Path: "photos/b.jpg", Size: 5},
+	}
+	policy := Policy{Action: "tier", Selector: Selector{All: []Selector{
+		{SizeGTE: 10},
+		{Any: []Selector{{Glob: "*.jpg"}, {Glob: "*.png"}}},
+	}}}
+	decisions, err := Evaluate(entries, []Policy{policy})
+	if err != nil || len(decisions) != 1 || decisions[0].EntryID != 1 {
+		t.Fatalf("decisions = %+v, err = %v", decisions, err)
+	}
+}
