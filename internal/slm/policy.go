@@ -1,0 +1,116 @@
+package slm
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"path"
+	"sort"
+	"strings"
+
+	"ncclone/internal/files"
+)
+
+// Policy describes one deterministic placement rule.
+type Policy struct {
+	ID         int64
+	Revision   int64
+	Priority   int
+	StorageID  int64
+	PathPrefix string
+	Glob       string
+	Exclude    []string
+	SizeGTE    int64
+	Action     string
+}
+
+type Decision struct {
+	EntryID  int64  `json:"entry_id"`
+	Storage  int64  `json:"storage_id"`
+	Path     string `json:"path"`
+	Action   string `json:"action"`
+	Priority int    `json:"priority"`
+}
+
+type Plan struct {
+	PolicyID       int64
+	PolicyRevision int64
+	ScopeDigest    string
+	Decisions      []Decision
+}
+
+func Evaluate(entries []files.Entry, policies []Policy) ([]Decision, error) {
+	decisions := make([]Decision, 0, len(entries))
+	for _, entry := range entries {
+		var selected *Policy
+		for i := range policies {
+			p := &policies[i]
+			if !matches(*p, entry) {
+				continue
+			}
+			if selected == nil || p.Priority > selected.Priority || (p.Priority == selected.Priority && specificity(*p) > specificity(*selected)) {
+				selected = p
+				continue
+			}
+			if p.Priority == selected.Priority && specificity(*p) == specificity(*selected) && p.Action != selected.Action {
+				return nil, fmt.Errorf("conflicting policies for %s", entry.Path)
+			}
+		}
+		if selected != nil {
+			decisions = append(decisions, Decision{EntryID: entry.ID, Storage: entry.StorageID, Path: entry.Path, Action: selected.Action, Priority: selected.Priority})
+		}
+	}
+	sort.Slice(decisions, func(i, j int) bool { return decisions[i].Path < decisions[j].Path })
+	return decisions, nil
+}
+
+func BuildPlan(policy Policy, entries []files.Entry) (Plan, error) {
+	decisions, err := Evaluate(entries, []Policy{policy})
+	if err != nil {
+		return Plan{}, err
+	}
+	b, err := json.Marshal(decisions)
+	if err != nil {
+		return Plan{}, err
+	}
+	h := sha256.Sum256(b)
+	return Plan{PolicyID: policy.ID, PolicyRevision: policy.Revision, ScopeDigest: hex.EncodeToString(h[:]), Decisions: decisions}, nil
+}
+
+func (p Plan) Approve(policy Policy, entries []files.Entry) error {
+	if policy.ID != p.PolicyID || policy.Revision != p.PolicyRevision {
+		return fmt.Errorf("stale policy plan")
+	}
+	current, err := BuildPlan(policy, entries)
+	if err != nil {
+		return err
+	}
+	if current.ScopeDigest != p.ScopeDigest {
+		return fmt.Errorf("stale policy plan")
+	}
+	return nil
+}
+
+func matches(p Policy, e files.Entry) bool {
+	if e.IsDir || (p.StorageID != 0 && p.StorageID != e.StorageID) || (p.SizeGTE > 0 && e.Size < p.SizeGTE) {
+		return false
+	}
+	if p.PathPrefix != "" && (e.Path != p.PathPrefix && !strings.HasPrefix(e.Path, strings.TrimSuffix(p.PathPrefix, "/")+"/")) {
+		return false
+	}
+	if p.Glob != "" {
+		ok, _ := path.Match(p.Glob, e.Path)
+		if !ok {
+			return false
+		}
+	}
+	for _, pattern := range p.Exclude {
+		if ok, _ := path.Match(pattern, e.Path); ok {
+			return false
+		}
+	}
+	return p.Action != ""
+}
+
+func specificity(p Policy) int { return len(p.PathPrefix) + len(p.Glob) }
