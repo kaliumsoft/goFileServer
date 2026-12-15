@@ -16,16 +16,20 @@ func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
 	if err != nil {
 		return Policy{}, err
 	}
+	selector, err := json.Marshal(p.Selector)
+	if err != nil {
+		return Policy{}, err
+	}
 	if p.ID == 0 {
 		p.Revision = 1
 		err = d.QueryRow(ctx, `INSERT INTO slm_policies
-			(revision, enabled, priority, storage_id, path_prefix, glob, exclude_json, size_gte, action)
-			VALUES (?, TRUE, ?, NULLIF(?, 0), ?, ?, ?, ?, ?) RETURNING id`, p.Revision, p.Priority, p.StorageID, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action).Scan(&p.ID)
+			(revision, enabled, priority, storage_id, path_prefix, glob, exclude_json, size_gte, action, selector_json)
+			VALUES (?, TRUE, ?, NULLIF(?, 0), ?, ?, ?, ?, ?, ?) RETURNING id`, p.Revision, p.Priority, p.StorageID, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector)).Scan(&p.ID)
 		return p, err
 	}
 	p.Revision++
 	_, err = d.Exec(ctx, `UPDATE slm_policies SET revision = ?, priority = ?, storage_id = NULLIF(?, 0),
-		path_prefix = ?, glob = ?, exclude_json = ?, size_gte = ?, action = ? WHERE id = ?`, p.Revision, p.Priority, p.StorageID, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, p.ID)
+		path_prefix = ?, glob = ?, exclude_json = ?, size_gte = ?, action = ?, selector_json = ? WHERE id = ?`, p.Revision, p.Priority, p.StorageID, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.ID)
 	return p, err
 }
 
@@ -33,13 +37,17 @@ func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
 	var p Policy
 	var storage sql.NullInt64
 	var excludes string
+	var selector string
 	err := d.QueryRow(ctx, `SELECT id, revision, priority, COALESCE(storage_id, 0), path_prefix, glob, exclude_json, size_gte, action
-		FROM slm_policies WHERE id = ?`, id).Scan(&p.ID, &p.Revision, &p.Priority, &storage, &p.PathPrefix, &p.Glob, &excludes, &p.SizeGTE, &p.Action)
+		, selector_json FROM slm_policies WHERE id = ?`, id).Scan(&p.ID, &p.Revision, &p.Priority, &storage, &p.PathPrefix, &p.Glob, &excludes, &p.SizeGTE, &p.Action, &selector)
 	if err != nil {
 		return Policy{}, err
 	}
 	p.StorageID = storage.Int64
 	if err := json.Unmarshal([]byte(excludes), &p.Exclude); err != nil {
+		return Policy{}, err
+	}
+	if err := json.Unmarshal([]byte(selector), &p.Selector); err != nil {
 		return Policy{}, err
 	}
 	return p, nil
