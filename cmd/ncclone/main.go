@@ -23,6 +23,7 @@ import (
 	"ncclone/internal/files"
 	"ncclone/internal/kv"
 	"ncclone/internal/ocs"
+	"ncclone/internal/slm"
 	"ncclone/internal/storage"
 	"ncclone/internal/telemetry"
 	"ncclone/internal/users"
@@ -121,6 +122,9 @@ func run(cfgPath string) error {
 	slog.Info("listening", "version", v, "commit", c, "addr", cfg.Listen, "base_url", cfg.BaseURL, "db", cfg.Database.Driver)
 	go watchStop(ctx, cfg.DataDir, stop)
 	return serve(ctx, srv, func(ctx context.Context) {
+		if cfg.SLM.Worker {
+			go (slm.Worker{Queue: slm.Queue{DB: d}, Files: ap.files}).Run(ctx, ap.files.InstanceID)
+		}
 		janitor(ctx, store, uploadDir, cfg.DataDir, ap.prune, ap.files.RetrySkipped)
 	})
 }

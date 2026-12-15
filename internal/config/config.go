@@ -48,6 +48,7 @@ type Config struct {
 	Activity *bool `yaml:"activity"`
 	SLM      struct {
 		Observe bool `yaml:"observe"`
+		Worker  bool `yaml:"worker"`
 	} `yaml:"slm"`
 	Uploads struct {
 		MaxChunkMB  int64  `yaml:"max_chunk_mb"`

@@ -72,3 +72,9 @@ func TestSLMObservation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSLMWorker(t *testing.T) {
+	if err := load(t, "slm:\n  worker: true\n"); err != nil {
+		t.Fatal(err)
+	}
+}

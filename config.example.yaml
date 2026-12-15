@@ -5,6 +5,8 @@ base_url: "https://cloud.example.com"
 slm:
   # Record successful current-file reads for lifecycle observation; does not move bytes.
   observe: false
+  # Process queued verified-copy jobs; source deletion remains disabled.
+  worker: false
 data_dir: "./data"
 
 # Reverse proxies allowed to set X-Forwarded-For (used for login throttling).
