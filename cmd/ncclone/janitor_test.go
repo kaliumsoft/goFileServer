@@ -42,11 +42,11 @@ func TestJanitorPrunesExpiredTrash(t *testing.T) {
 	if _, err := d.Exec(context.Background(), `UPDATE trash SET deleted_at = 1`); err != nil {
 		t.Fatal(err)
 	}
-	janitorTick(context.Background(), ap.kv, cfg.UploadTempDir(), dir, ap.prune, 1) // not hourly: nothing happens
+	janitorTick(context.Background(), ap.kv, cfg.UploadTempDir(), dir, ap.prune, func(context.Context) {}, 1) // not hourly: nothing happens
 	if count() == 0 {
 		t.Fatal("pruned on a non-hourly round")
 	}
-	janitorTick(context.Background(), ap.kv, cfg.UploadTempDir(), dir, ap.prune, 0)
+	janitorTick(context.Background(), ap.kv, cfg.UploadTempDir(), dir, ap.prune, func(context.Context) {}, 0)
 	if count() != 0 {
 		t.Fatal("expired trash survived the hourly janitor round")
 	}

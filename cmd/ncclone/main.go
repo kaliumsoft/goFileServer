@@ -94,7 +94,7 @@ func run(cfgPath string) error {
 	v, c := buildInfo()
 	slog.Info("listening", "version", v, "commit", c, "addr", cfg.Listen, "base_url", cfg.BaseURL, "db", cfg.Database.Driver)
 	return serve(ctx, srv, func(ctx context.Context) {
-		janitor(ctx, store, uploadDir, cfg.DataDir, ap.prune)
+		janitor(ctx, store, uploadDir, cfg.DataDir, ap.prune, ap.files.RetrySkipped)
 	})
 }
 
@@ -221,11 +221,11 @@ func bootstrapAdmin(ctx context.Context, us *users.Service) error {
 	return err
 }
 
-func janitor(ctx context.Context, store *kv.Store, uploadDir, dataDir string, prune func(context.Context) error) {
+func janitor(ctx context.Context, store *kv.Store, uploadDir, dataDir string, prune func(context.Context) error, retry func(context.Context)) {
 	t := time.NewTicker(15 * time.Minute)
 	defer t.Stop()
 	for i := 0; ; i++ {
-		janitorTick(ctx, store, uploadDir, dataDir, prune, i)
+		janitorTick(ctx, store, uploadDir, dataDir, prune, retry, i)
 		select {
 		case <-ctx.Done():
 			return
@@ -236,11 +236,12 @@ func janitor(ctx context.Context, store *kv.Store, uploadDir, dataDir string, pr
 
 // janitorTick is one 15-minute round. Every fourth round (hourly) also sweeps thumbnails, which stats every cached
 // file, and removes expired trash and versions.
-func janitorTick(ctx context.Context, store *kv.Store, uploadDir, dataDir string, prune func(context.Context) error, i int) {
+func janitorTick(ctx context.Context, store *kv.Store, uploadDir, dataDir string, prune func(context.Context) error, retry func(context.Context), i int) {
 	if err := store.Sweep(ctx); err != nil && ctx.Err() == nil {
 		slog.Warn("kv sweep", "err", err)
 	}
 	dav.SweepUploads(uploadDir, 24*time.Hour)
+	retry(ctx) // unreadable folders, see files.Service.RetrySkipped
 	if i%4 != 0 {
 		return
 	}

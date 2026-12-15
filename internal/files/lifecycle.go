@@ -219,7 +219,7 @@ func backendTree(ctx context.Context, be storage.Backend, p string) (tree, error
 	if err != nil {
 		return tree{}, err
 	}
-	return walk(ctx, be, p, i)
+	return walk(ctx, be, p, i, nil)
 }
 
 func verifyTree(ctx context.Context, be storage.Backend, p, expected string) (tree, error) {

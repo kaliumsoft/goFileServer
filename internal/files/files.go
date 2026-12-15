@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"path"
 	"strings"
 	"sync"
@@ -69,6 +70,14 @@ type Service struct {
 
 	mu       sync.Mutex
 	backends map[int64]storage.Backend
+
+	skipMu  sync.Mutex
+	skipped map[skipRef]bool // unreadable folders, cached empty until RetrySkipped reads them
+}
+
+type skipRef struct {
+	sid  int64
+	path string
 }
 
 func New(ctx context.Context, d *db.DB, dataDir string) (*Service, error) {
@@ -223,7 +232,21 @@ type tree struct {
 	size int64
 }
 
-func walk(ctx context.Context, be storage.Backend, p string, info storage.Info) (tree, error) {
+// walkChild is walk for an entry found in a listing: with skipped set, an unreadable folder is not an error.
+func walkChild(ctx context.Context, be storage.Backend, cp string, i storage.Info, skipped *[]string) (tree, error) {
+	k, err := walk(ctx, be, cp, i, skipped)
+	if err == nil || skipped == nil || ctx.Err() != nil {
+		return k, err
+	}
+	slog.Warn("skipping unreadable folder, retrying later", "path", cp, "err", err)
+	*skipped = append(*skipped, cp)
+	return tree{info: i}, nil
+}
+
+// walk reads a subtree. With skipped set, a subfolder that cannot be listed (permission denied, say) is cached
+// empty and its path appended to *skipped, so one unreadable folder does not fail the whole read; RetrySkipped
+// reads it again later. With skipped nil, any error fails the walk.
+func walk(ctx context.Context, be storage.Backend, p string, info storage.Info, skipped *[]string) (tree, error) {
 	t := tree{info: info, size: info.Size}
 	if !info.IsDir {
 		return t, nil
@@ -234,7 +257,7 @@ func walk(ctx context.Context, be storage.Backend, p string, info storage.Info) 
 		return t, err
 	}
 	for _, i := range list {
-		k, err := walk(ctx, be, path.Join(p, i.Name), i)
+		k, err := walkChild(ctx, be, path.Join(p, i.Name), i, skipped)
 		if err != nil {
 			return t, err
 		}
@@ -296,7 +319,8 @@ func (s *Service) Get(ctx context.Context, sid int64, p string) (*Entry, error) 
 	if err != nil {
 		return nil, err
 	}
-	t, err := walk(ctx, be, p, info)
+	var skipped []string
+	t, err := walk(ctx, be, p, info, &skipped)
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +339,58 @@ func (s *Service) Get(ctx context.Context, sid int64, p string) (*Entry, error) 
 	if err != nil {
 		return nil, err
 	}
+	s.noteSkipped(sid, skipped)
 	return row(ctx, s.DB, sid, p)
+}
+
+func (s *Service) noteSkipped(sid int64, paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	s.skipMu.Lock()
+	defer s.skipMu.Unlock()
+	if s.skipped == nil {
+		s.skipped = map[skipRef]bool{}
+	}
+	for _, p := range paths {
+		s.skipped[skipRef{sid, p}] = true
+	}
+}
+
+// RetrySkipped reads again the folders that were skipped as unreadable. A folder that reads now is reconciled
+// (its children are indexed); one still unreadable stays queued. Called from the background janitor.
+func (s *Service) RetrySkipped(ctx context.Context) {
+	s.skipMu.Lock()
+	todo := make([]skipRef, 0, len(s.skipped))
+	for r := range s.skipped {
+		todo = append(todo, r)
+	}
+	s.skipMu.Unlock()
+	for _, r := range todo {
+		if ctx.Err() != nil {
+			return
+		}
+		e, err := row(ctx, s.DB, r.sid, r.path)
+		if errors.Is(err, ErrNotExist) { // removed meanwhile
+			s.forgetSkip(r)
+			continue
+		}
+		if err != nil {
+			slog.Warn("retry unreadable folder", "path", r.path, "err", err)
+			continue
+		}
+		if err := s.reconcile(ctx, e); err != nil {
+			continue // still unreadable
+		}
+		s.forgetSkip(r)
+		slog.Info("unreadable folder readable again, indexed", "path", r.path)
+	}
+}
+
+func (s *Service) forgetSkip(r skipRef) {
+	s.skipMu.Lock()
+	defer s.skipMu.Unlock()
+	delete(s.skipped, r)
 }
 
 // Children lists a folder after reconciling the cache with the backend.
@@ -404,13 +479,14 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 
 	var added []tree
 	var changed []storage.Info
+	var skipped []string
 	seen := map[string]bool{}
 	for _, i := range list {
 		seen[i.Name] = true
 		c := cached[i.Name]
 		switch {
 		case c == nil || c.IsDir != i.IsDir:
-			t, err := walk(ctx, be, path.Join(dir.Path, i.Name), i)
+			t, err := walkChild(ctx, be, path.Join(dir.Path, i.Name), i, &skipped)
 			if err != nil {
 				return err
 			}
@@ -428,6 +504,7 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 	if len(added) == 0 && len(changed) == 0 && len(gone) == 0 {
 		return nil
 	}
+	s.noteSkipped(dir.StorageID, skipped) // a failed commit leaves a stale entry, which RetrySkipped drops
 	return s.DB.InTx(ctx, func(tx *db.Tx) error {
 		if err := tx.Lock(ctx, dir.StorageID); err != nil {
 			return err
