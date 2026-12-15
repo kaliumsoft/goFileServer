@@ -2,7 +2,9 @@ package slm
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -54,7 +56,7 @@ func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
 }
 
 func CreatePlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) (Plan, error) {
-	plan, err := BuildPlan(p, entries)
+	plan, err := BuildPinnedPlan(ctx, d, p, entries)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -78,7 +80,7 @@ func ApprovePlan(ctx context.Context, d *db.DB, planID int64, p Policy, entries 
 	if policyID != p.ID || revision != p.Revision {
 		return fmt.Errorf("stale policy plan")
 	}
-	current, err := BuildPlan(p, entries)
+	current, err := BuildPinnedPlan(ctx, d, p, entries)
 	if err != nil {
 		return err
 	}
@@ -87,4 +89,30 @@ func ApprovePlan(ctx context.Context, d *db.DB, planID int64, p Policy, entries 
 	}
 	_, err = d.Exec(ctx, `UPDATE slm_plans SET approved_by = ?, approved_at = ? WHERE id = ? AND approved_at IS NULL`, actor, time.Now().Unix(), planID)
 	return err
+}
+
+func BuildPinnedPlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) (Plan, error) {
+	plan, err := BuildPlan(p, entries)
+	if err != nil {
+		return Plan{}, err
+	}
+	filtered := plan.Decisions[:0]
+	for _, decision := range plan.Decisions {
+		pinned, err := IsPinned(ctx, d, decision.Storage, decision.Path)
+		if err != nil {
+			return Plan{}, err
+		}
+		if pinned && (decision.Action == "tier" || decision.Action == "retire") {
+			continue
+		}
+		filtered = append(filtered, decision)
+	}
+	plan.Decisions = filtered
+	b, err := json.Marshal(plan.Decisions)
+	if err != nil {
+		return Plan{}, err
+	}
+	h := sha256.Sum256(b)
+	plan.ScopeDigest = hex.EncodeToString(h[:])
+	return plan, nil
 }
