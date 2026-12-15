@@ -59,6 +59,10 @@ The app updates the ETag of every changed node and of its ancestors inside the s
 Changes made to external storages behind the app's back are picked up when someone lists the folder,
 and by a periodic background scan of external mounts.
 
+## Planned storage lifecycle management
+
+[Storage Lifecycle Management](STORAGE-LIFECYCLE.md) extends the default real-path model with optional managed placements for current files, versions and trash. Logical identity stays in the database even when local bytes move.
+
 ## Milestones
 
 1. **Core sync**: config, DB plus migrations for both dialects, local users, admin bootstrap, app passwords, Login Flow v2,
