@@ -64,6 +64,7 @@ type Service struct {
 	DB         *db.DB
 	DataDir    string
 	InstanceID string
+	Observe    bool // Record successful current-file reads for SLM observation.
 
 	// Lock, when set, holds one storage's lock; Prune calls it around each removal. Set by vfs.New.
 	Lock func(ctx context.Context, sid int64) (unlock func(), err error)
@@ -144,7 +145,23 @@ func (s *Service) Open(ctx context.Context, sid int64, p string) (io.ReadSeekClo
 	if err != nil {
 		return nil, err
 	}
-	return b.Open(ctx, p)
+	f, err := b.Open(ctx, p)
+	if err == nil && s.Observe && !internal(p) {
+		if err := s.recordAccess(ctx, sid, p); err != nil {
+			slog.Warn("record SLM access", "storage", sid, "path", p, "err", err)
+		}
+	}
+	return f, err
+}
+
+func (s *Service) recordAccess(ctx context.Context, sid int64, p string) error {
+	var id int64
+	if err := s.DB.QueryRow(ctx, `SELECT id FROM filecache WHERE storage_id = ? AND path = ? AND is_dir = FALSE`, sid, p).Scan(&id); err != nil {
+		return err
+	}
+	_, err := s.DB.Exec(ctx, `INSERT INTO slm_access_buckets (file_id, day, reads) VALUES (?, ?, 1)
+		ON CONFLICT (file_id, day) DO UPDATE SET reads = slm_access_buckets.reads + 1`, id, time.Now().UTC().Format("2006-01-02"))
+	return err
 }
 
 // CreateHome creates a local home storage for a new user, inside the caller's transaction.

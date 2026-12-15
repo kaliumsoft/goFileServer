@@ -2,6 +2,9 @@
 listen: ":8080"
 # Public URL clients use. Must match what users type into the desktop client.
 base_url: "https://cloud.example.com"
+slm:
+  # Record successful current-file reads for lifecycle observation; does not move bytes.
+  observe: false
 data_dir: "./data"
 
 # Reverse proxies allowed to set X-Forwarded-For (used for login throttling).
