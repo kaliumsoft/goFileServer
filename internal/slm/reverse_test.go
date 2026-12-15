@@ -81,6 +81,9 @@ func TestExecuteReversePlanVerifiesMaterializedBytes(t *testing.T) {
 	if err := ExecuteReversePlan(ctx, fs, []ReverseItem{{GenerationID: 1, ReplicaID: replica, ObjectKey: "object", SourcePath: "restored.txt", Size: 10}}, target); err != nil {
 		t.Fatal(err)
 	}
+	if err := VerifyReverseCutover(ctx, fs, []ReverseItem{{GenerationID: 1, SourcePath: "restored.txt", Size: 10}}, target); err != nil {
+		t.Fatal(err)
+	}
 	f, err := fs.Open(ctx, target, "restored.txt")
 	if err != nil {
 		t.Fatal(err)
