@@ -125,3 +125,45 @@ func TestWorkerCopiesAndVerifiesReplica(t *testing.T) {
 		t.Fatalf("manifest events = %d, err = %v", events, err)
 	}
 }
+
+func TestCleanupAbandonedSkipsActiveJobs(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var generation, destination int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		if err := tx.QueryRow(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state) VALUES (0, '', 0, 'ready') RETURNING id`).Scan(&generation); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `INSERT INTO storages (kind, config) VALUES ('local', '{}') RETURNING id`).Scan(&destination)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	q := Queue{DB: d}
+	job, err := q.Enqueue(ctx, generation, destination, 1, "copy", "cleanup-1", "unused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.SaveUpload(ctx, job.ID, Upload{UploadID: "active", PartSize: 16 << 20}); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Worker{Queue: q, Files: mustFiles(t, d)}).CleanupAbandoned(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := d.QueryRow(ctx, `SELECT COUNT(*) FROM slm_job_uploads`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("active checkpoint count = %d, err = %v", count, err)
+	}
+}
+
+func mustFiles(t *testing.T, d *db.DB) *files.Service {
+	t.Helper()
+	f, err := files.New(context.Background(), d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(f.Close)
+	return f
+}

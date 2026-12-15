@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"time"
 
 	"ncclone/internal/db"
@@ -28,6 +29,9 @@ func (w Worker) Run(ctx context.Context, owner string) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for {
+		if err := w.CleanupAbandoned(ctx, 24*time.Hour); err != nil && ctx.Err() == nil {
+			slog.Warn("SLM abandoned upload cleanup", "err", err)
+		}
 		_, err := w.RunOnce(ctx, owner)
 		if err != nil && ctx.Err() == nil {
 			// RunOnce records retryable job errors. Keep the worker alive for later jobs.
@@ -39,6 +43,48 @@ func (w Worker) Run(ctx context.Context, owner string) {
 		case <-t.C:
 		}
 	}
+}
+
+// CleanupAbandoned aborts multipart uploads owned by terminal, old jobs.
+func (w Worker) CleanupAbandoned(ctx context.Context, older time.Duration) error {
+	cutoff := time.Now().Add(-older).Unix()
+	rows, err := w.Queue.DB.Query(ctx, `SELECT u.job_id, j.destination_id, j.object_key, u.upload_id
+		FROM slm_job_uploads u JOIN slm_jobs j ON j.id = u.job_id
+		WHERE j.state IN (?, ?) AND u.created_at < ?`, StateDone, StateFailed, cutoff)
+	if err != nil {
+		return err
+	}
+	type abandoned struct {
+		jobID, destinationID int64
+		objectKey, uploadID  string
+	}
+	var jobs []abandoned
+	for rows.Next() {
+		var a abandoned
+		if err := rows.Scan(&a.jobID, &a.destinationID, &a.objectKey, &a.uploadID); err != nil {
+			rows.Close()
+			return err
+		}
+		jobs = append(jobs, a)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, a := range jobs {
+		b, err := w.Files.Backend(ctx, a.destinationID)
+		if err != nil {
+			return err
+		}
+		if multipart, ok := b.(storage.Multipart); ok {
+			if err := multipart.AbortMultipart(ctx, a.objectKey, a.uploadID); err != nil {
+				return err
+			}
+		}
+		if _, err := w.Queue.DB.Exec(ctx, `DELETE FROM slm_job_uploads WHERE job_id = ?`, a.jobID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
