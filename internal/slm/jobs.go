@@ -25,22 +25,23 @@ type Job struct {
 	PolicyRevision, Attempts          int64
 	NextRun, LeaseUntil, Fence        int64
 	LeaseOwner, Checkpoint, LastError string
+	ObjectKey                         string
 }
 
 type Queue struct{ DB *db.DB }
 
-func (q Queue) Enqueue(ctx context.Context, generationID, destinationID, policyRevision int64, action, dedupeKey string) (*Job, error) {
+func (q Queue) Enqueue(ctx context.Context, generationID, destinationID, policyRevision int64, action, dedupeKey, objectKey string) (*Job, error) {
 	now := time.Now().Unix()
 	var job Job
 	err := q.DB.InTx(ctx, func(tx *db.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO slm_jobs
-			(dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (dedupe_key) DO NOTHING`, dedupeKey, generationID, action, destinationID, policyRevision, StatePending, now); err != nil {
+			(dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run, object_key)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (dedupe_key) DO NOTHING`, dedupeKey, generationID, action, destinationID, policyRevision, StatePending, now, objectKey); err != nil {
 			return err
 		}
 		return scanJob(tx.QueryRow(ctx, `SELECT id, dedupe_key, generation_id, action, destination_id,
-			policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error
+			policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key
 			FROM slm_jobs WHERE dedupe_key = ?`, dedupeKey), &job)
 	})
 	return &job, err
@@ -51,7 +52,7 @@ func (q Queue) Claim(ctx context.Context, owner string, lease time.Duration) (*J
 	var job Job
 	err := q.DB.InTx(ctx, func(tx *db.Tx) error {
 		row := tx.QueryRow(ctx, `SELECT id, dedupe_key, generation_id, action, destination_id,
-			policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error
+			policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key
 			FROM slm_jobs WHERE (state = ? AND next_run <= ?) OR (state = ? AND lease_until <= ?)
 			ORDER BY id LIMIT 1`, StatePending, now, StateRunning, now)
 		if err := scanJob(row, &job); err != nil {
@@ -106,5 +107,5 @@ type scanner interface{ Scan(...any) error }
 func scanJob(row scanner, j *Job) error {
 	return row.Scan(&j.ID, &j.DedupeKey, &j.GenerationID, &j.Action, &j.DestinationID,
 		&j.PolicyRevision, &j.State, &j.Attempts, &j.NextRun, &j.LeaseOwner, &j.LeaseUntil,
-		&j.Fence, &j.Checkpoint, &j.LastError)
+		&j.Fence, &j.Checkpoint, &j.LastError, &j.ObjectKey)
 }

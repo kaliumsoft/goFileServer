@@ -2,12 +2,16 @@ package slm
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"ncclone/internal/db"
 	"ncclone/internal/dbtest"
+	"ncclone/internal/files"
 )
 
 func TestQueueDeduplicatesClaimsAndRejectsStaleCompletion(t *testing.T) {
@@ -27,11 +31,11 @@ func TestQueueDeduplicatesClaimsAndRejectsStaleCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := Queue{DB: d}
-	a, err := q.Enqueue(ctx, generation, storage, 1, "copy", "g1:copy:1")
+	a, err := q.Enqueue(ctx, generation, storage, 1, "copy", "g1:copy:1", "objects/a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := q.Enqueue(ctx, generation, storage, 1, "copy", "g1:copy:1")
+	b, err := q.Enqueue(ctx, generation, storage, 1, "copy", "g1:copy:1", "objects/a")
 	if err != nil || b.ID != a.ID {
 		t.Fatalf("dedupe: a=%+v b=%+v err=%v", a, b, err)
 	}
@@ -48,5 +52,58 @@ func TestQueueDeduplicatesClaimsAndRejectsStaleCompletion(t *testing.T) {
 	}
 	if err := q.Complete(ctx, claimed); !errors.Is(err, ErrStaleJob) {
 		t.Fatalf("stale completion: %v", err)
+	}
+}
+
+func TestWorkerCopiesAndVerifiesReplica(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := files.New(ctx, d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.Close()
+	var source, destination int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		var err error
+		source, err = fs.CreateLocal(ctx, tx, "source")
+		if err != nil {
+			return err
+		}
+		destination, err = fs.CreateLocal(ctx, tx, "destination")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const content = "replica content"
+	if _, _, err := fs.Put(ctx, source, "note.txt", strings.NewReader(content), int64(len(content)), 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte(content))
+	var generation int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		return tx.QueryRow(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path)
+			VALUES (?, ?, 0, 'ready', ?, ?) RETURNING id`, len(content), hex.EncodeToString(digest[:]), source, "note.txt").Scan(&generation)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	q := Queue{DB: d}
+	if _, err := q.Enqueue(ctx, generation, destination, 1, "copy", "replica-1", "note-copy.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := (Worker{Queue: q, Files: fs}).RunOnce(ctx, "worker"); err != nil || !ok {
+		t.Fatalf("run: %v, %v", ok, err)
+	}
+	f, err := fs.Open(ctx, destination, "note-copy.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	var state string
+	if err := d.QueryRow(ctx, `SELECT state FROM slm_copies WHERE generation_id = ?`, generation).Scan(&state); err != nil || state != "verified" {
+		t.Fatalf("copy state = %q, err = %v", state, err)
 	}
 }
