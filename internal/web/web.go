@@ -324,8 +324,7 @@ func (h *Handler) flowStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "storage error", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, map[string]any{
 		"poll":  map[string]string{"token": poll, "endpoint": h.BaseURL + "/index.php/login/v2/poll"},
 		"login": h.BaseURL + "/index.php/login/v2/flow/" + login,
 	})
@@ -342,8 +341,7 @@ func (h *Handler) flowPoll(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Write([]byte(v))
+	writeJSON(w, json.RawMessage(v))
 }
 
 func (h *Handler) flowPage(w http.ResponseWriter, r *http.Request) {
