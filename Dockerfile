@@ -22,3 +22,4 @@ WORKDIR /
 EXPOSE 8080
 VOLUME ["/data"]
 ENTRYPOINT ["/usr/local/bin/ncclone"]
+CMD ["server", "start"]

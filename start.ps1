@@ -8,4 +8,4 @@ $env:OTEL_EXPORTER_OTLP_METRICS_ENDPOINT = "http://192.168.99.99:9090/api/v1/otl
 $env:OTEL_RESOURCE_ATTRIBUTES = "host.name=fondor"
 $env:OTEL_SERVICE_NAME = "ncclone"
 $env:OTEL_TRACES_SAMPLER = "always_on"
-go run ./cmd/ncclone
+go run ./cmd/ncclone server start

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -29,11 +30,32 @@ import (
 	"ncclone/internal/web"
 )
 
+const usage = `usage: ncclone [-config FILE] <command>
+
+  server start    Run the server in the foreground
+  server stop     Request graceful shutdown
+  user            Manage users
+  mount           List or rescan mounts
+  db migrate-sqlite -from PATH [-dry-run]
+                  Copy SQLite data to PostgreSQL`
+
 func main() {
+	flag.Usage = func() { fmt.Fprintln(flag.CommandLine.Output(), usage) }
 	cfgPath := flag.String("config", os.Getenv("NCCLONE_CONFIG"), "path to config.yaml")
 	flag.Parse()
 	var err error
 	switch flag.Arg(0) {
+	case "", "help":
+		fmt.Println(usage)
+	case "server":
+		switch {
+		case flag.NArg() == 2 && flag.Arg(1) == "start":
+			err = run(*cfgPath)
+		case flag.NArg() == 2 && flag.Arg(1) == "stop":
+			err = stopServer(*cfgPath)
+		default:
+			err = fmt.Errorf("expected server start or server stop.\n\n%s", usage)
+		}
 	case "user":
 		err = userCmd(*cfgPath, flag.Args()[1:], os.Stdin, os.Stdout)
 	case "mount":
@@ -41,7 +63,7 @@ func main() {
 	case "db":
 		err = dbCmd(*cfgPath, flag.Args()[1:], os.Stdout)
 	default:
-		err = run(*cfgPath)
+		err = fmt.Errorf("unknown command %q.\n\n%s", flag.Arg(0), usage)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Error:", err)
@@ -57,6 +79,10 @@ func run(cfgPath string) error {
 	storage.SetFsync(cfg.FsyncOn())
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return fmt.Errorf("create data folder %q; check data_dir and folder permissions: %w", cfg.DataDir, err)
+	}
+	// Discard an abandoned shutdown request from a previous run.
+	if err := os.Remove(filepath.Join(cfg.DataDir, stopFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("clear shutdown request: %w", err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -93,6 +119,7 @@ func run(cfgPath string) error {
 	srv := &http.Server{Addr: cfg.Listen, Handler: logRequests(h), ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute}
 	v, c := buildInfo()
 	slog.Info("listening", "version", v, "commit", c, "addr", cfg.Listen, "base_url", cfg.BaseURL, "db", cfg.Database.Driver)
+	go watchStop(ctx, cfg.DataDir, stop)
 	return serve(ctx, srv, func(ctx context.Context) {
 		janitor(ctx, store, uploadDir, cfg.DataDir, ap.prune, ap.files.RetrySkipped)
 	})
