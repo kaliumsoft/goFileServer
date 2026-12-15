@@ -1,0 +1,1 @@
+ALTER TABLE slm_policies ADD COLUMN minimum_copies INTEGER NOT NULL DEFAULT 1;

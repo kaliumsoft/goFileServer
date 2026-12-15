@@ -25,13 +25,13 @@ func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
 	if p.ID == 0 {
 		p.Revision = 1
 		err = d.QueryRow(ctx, `INSERT INTO slm_policies
-			(revision, enabled, priority, storage_id, path_prefix, glob, exclude_json, size_gte, action, selector_json)
-			VALUES (?, TRUE, ?, NULLIF(?, 0), ?, ?, ?, ?, ?, ?) RETURNING id`, p.Revision, p.Priority, p.StorageID, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector)).Scan(&p.ID)
+			(revision, enabled, priority, storage_id, path_prefix, glob, exclude_json, size_gte, action, selector_json, minimum_copies)
+			VALUES (?, TRUE, ?, NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?) RETURNING id`, p.Revision, p.Priority, p.StorageID, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies).Scan(&p.ID)
 		return p, err
 	}
 	p.Revision++
 	_, err = d.Exec(ctx, `UPDATE slm_policies SET revision = ?, priority = ?, storage_id = NULLIF(?, 0),
-		path_prefix = ?, glob = ?, exclude_json = ?, size_gte = ?, action = ?, selector_json = ? WHERE id = ?`, p.Revision, p.Priority, p.StorageID, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.ID)
+		path_prefix = ?, glob = ?, exclude_json = ?, size_gte = ?, action = ?, selector_json = ?, minimum_copies = ? WHERE id = ?`, p.Revision, p.Priority, p.StorageID, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies, p.ID)
 	return p, err
 }
 
@@ -40,8 +40,8 @@ func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
 	var storage sql.NullInt64
 	var excludes string
 	var selector string
-	err := d.QueryRow(ctx, `SELECT id, revision, priority, COALESCE(storage_id, 0), path_prefix, glob, exclude_json, size_gte, action
-		, selector_json FROM slm_policies WHERE id = ?`, id).Scan(&p.ID, &p.Revision, &p.Priority, &storage, &p.PathPrefix, &p.Glob, &excludes, &p.SizeGTE, &p.Action, &selector)
+	err := d.QueryRow(ctx, `SELECT id, revision, priority, COALESCE(storage_id, 0), path_prefix, glob, exclude_json, size_gte, action,
+		selector_json, minimum_copies FROM slm_policies WHERE id = ?`, id).Scan(&p.ID, &p.Revision, &p.Priority, &storage, &p.PathPrefix, &p.Glob, &excludes, &p.SizeGTE, &p.Action, &selector, &p.MinimumCopies)
 	if err != nil {
 		return Policy{}, err
 	}
@@ -108,6 +108,21 @@ func BuildPinnedPlan(ctx context.Context, d *db.DB, p Policy, entries []files.En
 		filtered = append(filtered, decision)
 	}
 	plan.Decisions = filtered
+	if p.MinimumCopies > 1 {
+		for _, decision := range plan.Decisions {
+			if decision.Action != "tier" && decision.Action != "retire" {
+				continue
+			}
+			var replicas int
+			if err := d.QueryRow(ctx, `SELECT COUNT(*) FROM slm_copies c JOIN slm_generations g ON g.id = c.generation_id
+				WHERE g.source_storage_id = ? AND g.source_path = ? AND c.state = 'verified'`, decision.Storage, decision.Path).Scan(&replicas); err != nil {
+				return Plan{}, err
+			}
+			if replicas+1 < p.MinimumCopies {
+				return Plan{}, fmt.Errorf("minimum copies unavailable for %s: have %d, need %d", decision.Path, replicas+1, p.MinimumCopies)
+			}
+		}
+	}
 	b, err := json.Marshal(plan.Decisions)
 	if err != nil {
 		return Plan{}, err

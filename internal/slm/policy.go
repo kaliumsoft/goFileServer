@@ -14,16 +14,17 @@ import (
 
 // Policy describes one deterministic placement rule.
 type Policy struct {
-	ID         int64
-	Revision   int64
-	Priority   int
-	StorageID  int64
-	PathPrefix string
-	Glob       string
-	Exclude    []string
-	SizeGTE    int64
-	Action     string
-	Selector   Selector
+	ID            int64
+	Revision      int64
+	Priority      int
+	StorageID     int64
+	PathPrefix    string
+	Glob          string
+	Exclude       []string
+	SizeGTE       int64
+	Action        string
+	Selector      Selector
+	MinimumCopies int
 }
 
 type Selector struct {
