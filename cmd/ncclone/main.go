@@ -63,6 +63,8 @@ func main() {
 		err = mountCmd(*cfgPath, flag.Args()[1:], os.Stdout)
 	case "db":
 		err = dbCmd(*cfgPath, flag.Args()[1:], os.Stdout)
+	case "slm":
+		err = slmCmd(*cfgPath, flag.Args()[1:], os.Stdout)
 	default:
 		err = fmt.Errorf("unknown command %q.\n\n%s", flag.Arg(0), usage)
 	}
