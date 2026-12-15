@@ -101,3 +101,27 @@ func CommitReverseCutover(ctx context.Context, d *db.DB, items []ReverseItem, ta
 		return nil
 	})
 }
+
+// VerifyReverseCutover checks target bytes after metadata cutover and before old storage detachment.
+func VerifyReverseCutover(ctx context.Context, fs *files.Service, items []ReverseItem, targetID int64) error {
+	target, err := fs.Backend(ctx, targetID)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		f, err := target.Open(ctx, item.SourcePath)
+		if err != nil {
+			return err
+		}
+		content, readErr := io.ReadAll(f)
+		f.Close()
+		if readErr != nil {
+			return readErr
+		}
+		digest := sha256.Sum256(content)
+		if int64(len(content)) != item.Size || (item.SHA256 != "" && hex.EncodeToString(digest[:]) != item.SHA256) {
+			return fmt.Errorf("cutover reconciliation failed for generation %d", item.GenerationID)
+		}
+	}
+	return nil
+}
