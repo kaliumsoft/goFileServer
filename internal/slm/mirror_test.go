@@ -57,6 +57,16 @@ func TestMirrorSchedulerEnqueuesConfiguredDestinations(t *testing.T) {
 	if err := d.QueryRow(ctx, `SELECT state FROM slm_copies`).Scan(&state); err != nil || state != "verified" {
 		t.Fatalf("copy state = %q, err = %v", state, err)
 	}
+	if err := (TierScheduler{DB: d, Destination: destination, PolicyRevision: 8}).Schedule(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := (Worker{Queue: Queue{DB: d}, Files: fs}).RunOnce(ctx, "tier-worker"); err != nil || !ok {
+		t.Fatalf("tier worker: %v, %v", ok, err)
+	}
+	var tierAction string
+	if err := d.QueryRow(ctx, `SELECT action FROM slm_jobs WHERE action = 'tier'`).Scan(&tierAction); err != nil || tierAction != "tier" {
+		t.Fatalf("tier job = %q, err = %v", tierAction, err)
+	}
 }
 
 func TestMirrorBacklogRecoversWithoutBlockingPrimaryReads(t *testing.T) {
