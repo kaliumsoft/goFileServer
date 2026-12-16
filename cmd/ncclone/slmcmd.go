@@ -31,15 +31,11 @@ func slmCmd(cfgPath string, args []string, out io.Writer) error {
 		if err := d.Migrate(context.Background()); err != nil {
 			return err
 		}
-		fs, err := files.New(context.Background(), d, cfg.DataDir)
+		n, err := slm.CleanupOrphans(context.Background(), d)
 		if err != nil {
 			return err
 		}
-		n, err := slm.CleanupOrphans(context.Background(), d, fs)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "removed %d orphan replicas\n", n)
+		fmt.Fprintf(out, "pruned %d finished orphan jobs\n", n)
 		return nil
 	}
 	if len(args) >= 1 && args[0] == "recover" {

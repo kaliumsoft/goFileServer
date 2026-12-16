@@ -52,7 +52,7 @@ func (h *Handler) slmPolicyBreakAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "confirmation required", http.StatusBadRequest)
 		return
 	}
-	if err := slm.BreakMirror(r.Context(), h.Files.DB, h.Files, id, true); err != nil {
+	if err := slm.BreakMirror(r.Context(), h.Files.DB, id, true); err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}

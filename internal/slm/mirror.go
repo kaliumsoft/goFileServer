@@ -13,6 +13,7 @@ import (
 )
 
 // EnqueueApprovedPlan turns an approved mirror or tier plan into idempotent durable jobs.
+// Every decision is checked before the first insert, so an owner conflict or a disabled policy queues nothing.
 func EnqueueApprovedPlan(ctx context.Context, d *db.DB, planID int64) error {
 	var policyID int64
 	var revision int64
@@ -30,16 +31,20 @@ func EnqueueApprovedPlan(ctx context.Context, d *db.DB, planID int64) error {
 	if policy.DestinationID == 0 {
 		return fmt.Errorf("policy %d has no destination storage", policyID)
 	}
+	if policy.Action == "mirror" && !policy.Enabled {
+		return fmt.Errorf("mirror policy %d is disabled", policyID)
+	}
 	var decisions []Decision
 	if err := json.Unmarshal([]byte(summary), &decisions); err != nil {
 		return err
 	}
+	type work struct {
+		decision    Decision
+		size, mtime int64
+		dedupe      string
+	}
+	var queue []work
 	for _, decision := range decisions {
-		jobAction := "copy"
-		prefix := "slm-mirror"
-		if policy.Action == "tier" {
-			jobAction, prefix = "tier", "slm-tier"
-		}
 		dedupe := fmt.Sprintf("slm-plan-%d-%d", planID, decision.EntryID)
 		var exists int
 		if err := d.QueryRow(ctx, `SELECT COUNT(*) FROM slm_jobs WHERE dedupe_key = ?`, dedupe).Scan(&exists); err != nil {
@@ -69,11 +74,18 @@ func EnqueueApprovedPlan(ctx context.Context, d *db.DB, planID int64) error {
 				continue
 			}
 		}
+		queue = append(queue, work{decision: decision, size: size, mtime: mtime, dedupe: dedupe})
+	}
+	jobAction, prefix := "copy", "slm-mirror"
+	if policy.Action == "tier" {
+		jobAction, prefix = "tier", "slm-tier"
+	}
+	for _, w := range queue {
 		var generation int64
-		if err := d.QueryRow(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path) VALUES (?, '', ?, 'ready', ?, ?) RETURNING id`, size, mtime, decision.Storage, decision.Path).Scan(&generation); err != nil {
+		if err := d.QueryRow(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path) VALUES (?, '', ?, 'ready', ?, ?) RETURNING id`, w.size, w.mtime, w.decision.Storage, w.decision.Path).Scan(&generation); err != nil {
 			return err
 		}
-		if _, err := (Queue{DB: d}).EnqueueForPolicy(ctx, generation, policy.DestinationID, revision, policy.ID, jobAction, dedupe, fmt.Sprintf("%s-%d-%s", prefix, generation, path.Base(decision.Path))); err != nil {
+		if _, err := (Queue{DB: d}).EnqueueForPolicy(ctx, generation, policy.DestinationID, revision, policy.ID, jobAction, w.dedupe, fmt.Sprintf("%s-%d-%s", prefix, generation, path.Base(w.decision.Path))); err != nil {
 			return err
 		}
 	}
