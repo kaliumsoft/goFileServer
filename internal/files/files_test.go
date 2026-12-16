@@ -2,6 +2,8 @@ package files
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"strings"
@@ -178,7 +180,7 @@ func TestOpenFallsBackToNewestVerifiedReplicaWithoutStaleReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	var source, destination int64
+	var source, corrupt, destination int64
 	if err := d.InTx(ctx, func(tx *db.Tx) error {
 		var err error
 		source, err = s.CreateLocal(ctx, tx, "source")
@@ -186,6 +188,10 @@ func TestOpenFallsBackToNewestVerifiedReplicaWithoutStaleReads(t *testing.T) {
 			return err
 		}
 		destination, err = s.CreateLocal(ctx, tx, "destination")
+		if err != nil {
+			return err
+		}
+		corrupt, err = s.CreateLocal(ctx, tx, "corrupt")
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -200,10 +206,22 @@ func TestOpenFallsBackToNewestVerifiedReplicaWithoutStaleReads(t *testing.T) {
 	if _, err := dst.Write(ctx, "slm-mirror-fresh", strings.NewReader("fresh"), 5, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
+	bad, err := s.Backend(ctx, corrupt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bad.Write(ctx, "slm-mirror-corrupt", strings.NewReader("wrong!"), 6, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte("fresh"))
 	var generation int64
 	if err := d.InTx(ctx, func(tx *db.Tx) error {
 		if err := tx.QueryRow(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path)
-			VALUES (5, '', 1, 'ready', ?, 'note.txt') RETURNING id`, source).Scan(&generation); err != nil {
+			VALUES (5, ?, 1, 'ready', ?, 'note.txt') RETURNING id`, hex.EncodeToString(digest[:]), source).Scan(&generation); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO slm_copies (generation_id, storage_id, object_key, object_version, role, state, verified_at, method)
+			VALUES (?, ?, 'slm-mirror-corrupt', '', 'replica', 'verified', 1, 'test')`, generation, corrupt); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO slm_copies (generation_id, storage_id, object_key, object_version, role, state, verified_at, method)
@@ -227,6 +245,10 @@ func TestOpenFallsBackToNewestVerifiedReplicaWithoutStaleReads(t *testing.T) {
 	f.Close()
 	if err != nil || string(content) != "fresh" {
 		t.Fatalf("fallback content = %q, err = %v", content, err)
+	}
+	var corruptState string
+	if err := d.QueryRow(ctx, `SELECT state FROM slm_copies WHERE generation_id = ? AND storage_id = ?`, generation, corrupt).Scan(&corruptState); err != nil || corruptState != "quarantined" {
+		t.Fatalf("corrupt replica state = %q, err=%v", corruptState, err)
 	}
 	if err := d.InTx(ctx, func(tx *db.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path)

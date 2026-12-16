@@ -5,6 +5,7 @@ package files
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -166,9 +167,13 @@ func (s *Service) Open(ctx context.Context, sid int64, p string) (io.ReadSeekClo
 }
 
 func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) (io.ReadSeekCloser, error) {
-	var generation int64
+	var generation, expectedSize int64
+	var expectedHash string
 	if err := s.DB.QueryRow(ctx, `SELECT id FROM slm_generations
 		WHERE source_storage_id = ? AND source_path = ? ORDER BY id DESC LIMIT 1`, sid, p).Scan(&generation); err != nil {
+		return nil, err
+	}
+	if err := s.DB.QueryRow(ctx, `SELECT size, sha256 FROM slm_generations WHERE id = ?`, generation).Scan(&expectedSize, &expectedHash); err != nil {
 		return nil, err
 	}
 	if data, ok := s.readCache.get(cacheKey{generation: generation, path: p}); ok {
@@ -195,7 +200,13 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 			data, readErr := io.ReadAll(f)
 			f.Close()
 			if readErr != nil {
-				return nil, readErr
+				_, _ = s.DB.Exec(ctx, `UPDATE slm_copies SET state = 'quarantined' WHERE generation_id = ? AND storage_id = ? AND object_key = ? AND state = 'verified'`, generation, replicaStorage, objectKey)
+				continue
+			}
+			digest := sha256.Sum256(data)
+			if (expectedSize > 0 && int64(len(data)) != expectedSize) || (expectedHash != "" && hex.EncodeToString(digest[:]) != expectedHash) {
+				_, _ = s.DB.Exec(ctx, `UPDATE slm_copies SET state = 'quarantined' WHERE generation_id = ? AND storage_id = ? AND object_key = ? AND state = 'verified'`, generation, replicaStorage, objectKey)
+				continue
 			}
 			s.readCache.put(cacheKey{generation: generation, path: p}, data)
 			return &memoryFile{data: data}, nil

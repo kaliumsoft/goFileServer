@@ -31,3 +31,16 @@ func TestStoredPlanRejectsChangedPolicy(t *testing.T) {
 		t.Fatal("approved stale persisted plan")
 	}
 }
+
+func TestSavePolicyRequiresExactlyOnePathSelector(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, policy := range []Policy{{Action: "tier"}, {Action: "tier", Glob: "*.jpg", PathPrefix: "photos"}} {
+		if _, err := SavePolicy(ctx, d, policy); err == nil {
+			t.Fatalf("accepted invalid selectors: %+v", policy)
+		}
+	}
+}

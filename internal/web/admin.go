@@ -126,7 +126,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 	var slmPolicies []slm.Policy
 	var slmPlans []slm.StoredPlan
 	if adminTab(r) == "slm" {
-		slmPolicies, _ = slm.ListPolicies(ctx, h.Files.DB)
+		slmPolicies, _ = slm.ListAllPolicies(ctx, h.Files.DB)
 		slmPlans, _ = slm.ListPlans(ctx, h.Files.DB)
 	}
 	oidcRows := []oidcRow{}

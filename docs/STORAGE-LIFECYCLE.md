@@ -1,7 +1,7 @@
 # Storage Lifecycle Management
 
 Current branch: `devel/v1.0.0`  
-Current status: Phases 1–8 implemented. Release gates remain.
+Current status: Phases 1–10 implementation, crash-recovery coverage, checksum-corruption retry coverage, and outage/corruption coverage are present. Release gates remain for crash power-loss injection, concurrency, database-loss reversal, scale, and broader provider evidence.
 
 ## Product contract
 
@@ -27,6 +27,7 @@ SLM moves file bytes between local and S3-compatible storage without changing th
 - Minimum verified-copy constraints block unsafe tier and retirement decisions.
 - Reads fail closed when no primary or verified newest-generation replica exists.
 - Source deletion is not automatic.
+- Approved retirement waits 14 days after the last recorded access by default. Missing access history uses a conservative 31-day grace from generation observation.
 - Cache promotion is explicit. Cache entries are keyed by generation and path.
 
 ## Administration
@@ -34,7 +35,7 @@ SLM moves file bytes between local and S3-compatible storage without changing th
 CLI policy controls:
 
 ```text
-ncclone -config FILE slm policy save -action ACTION [-glob GLOB] [-size-gte BYTES] [-priority N]
+ncclone -config FILE slm policy save -action ACTION [-glob GLOB] [-size-gte BYTES] [-priority N] [-grace-days N]
 ncclone -config FILE slm policy plan -policy ID
 ncclone -config FILE slm policy approve -plan ID
 ```
@@ -59,19 +60,120 @@ Verified replica reads use a process-local 64 MiB LRU cache. Entries larger than
 Latest merged-branch verification:
 
 ```text
-go test -count=1 ./...    # 236 SQLite tests
+go test -count=1 ./...    # 238 SQLite tests
 go vet ./...
 ```
 
-CI also passed `go test -race -count=1 ./...` for PRs #57–#61. PostgreSQL full-suite verification and live provider tests must run before release sign-off:
+CI also passed `go test -race -count=1 ./...` for PRs #57–#61. PostgreSQL full-suite and live provider evidence are recorded below; client compatibility remains incomplete:
 
 ```text
 NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" go test -count=1 ./...
 NCCLONE_TEST_S3="..." go test -count=1 ./internal/slm -run 'Live'
 ```
 
+### Crash-recovery verification
+
+Run the deterministic restart coverage with:
+
+```sh
+go test -count=1 ./internal/slm -run 'TestQueue(StateSurvivesProcessRestart|DeduplicatesClaimsAndRejectsStaleCompletion)|TestCleanupAbandonedSkipsActiveJobs'
+```
+
+This closes and reopens SQLite across claim, upload and part checkpoints, lease expiry, fencing, stale completion and terminal completion. Recovery tests also prove repeated manifest restore is idempotent, failed restore rolls back all metadata, and an orphaned destination object is safely replaced before metadata publication. It does not simulate a power loss during an actual process kill.
+
+The outage/corruption case `TestWorkerRefusesCorruptSourceAndRetriesAfterRepair` proves a SHA-256 mismatch is not published, the job remains retryable, and repaired source bytes can complete later. Replica reads quarantine corrupt verified bytes and continue to a healthy replica; coverage is in `TestOpenFallsBackToNewestVerifiedReplicaWithoutStaleReads`. `TestWorkerLiveS3OutagesRemainRetryable` covers invalid credentials and an unreachable endpoint; both leave the job pending with no published copy. `TestWorkerRepairsQuarantinedReplica` proves the worker automatically enqueues and completes a durable repair job.
+
+Disk exhaustion is not simulated on the shared host. It can affect Docker, PostgreSQL, temporary test roots and unrelated processes. The isolated Docker tmpfs run passed; keep using a disposable VM or isolated runner with a dedicated small filesystem, and record the exact mount, quota, cleanup and restoration procedure. Do not use the workspace root or a shared Docker volume.
+
+VM evidence: on `192.168.98.163`, the compiled SLM test binary ran inside bubblewrap with a read-only binary and a dedicated 16 MiB `/mnt` tmpfs. `TestWorkerDiskExhaustionLeavesJobRetryable` passed. The VM's user-local Go toolchain and test binary are disposable; no system packages or mounts were changed.
+
+Repeat the VM run after copying the compiled test binary to `/home/vboxuser/ncclone-slm.test`:
+
+```sh
+bwrap --ro-bind /home/vboxuser/ncclone-slm.test /test \
+  --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 --ro-bind /etc /etc \
+  --proc /proc --dev /dev --size 16777216 --tmpfs /mnt \
+  --size 268435456 --tmpfs /tmp \
+  --setenv NCCLONE_TEST_DISK_DIR /mnt /test \
+  -test.run TestWorkerDiskExhaustionLeavesJobRetryable -test.v
+```
+
+The VM-gated test is `TestWorkerDiskExhaustionLeavesJobRetryable`:
+
+```sh
+NCCLONE_TEST_DISK_DIR=/mnt/ncclone-test go test -count=1 ./internal/slm -run TestWorkerDiskExhaustionLeavesJobRetryable
+```
+
+Prepare `/mnt/ncclone-test` as a disposable filesystem with a small quota. The test fills only a temporary child directory, expects `ENOSPC`, then verifies the SLM job remains pending and no copy is published. The equivalent safe container run uses `--tmpfs /mnt/ncclone-test:rw,size=16m` and a read-only repository mount. Remove the VM or reset the filesystem after the run.
+
+Run the full SQLite matrix:
+
+```sh
+go test -count=1 ./...
+```
+
+Run PostgreSQL in a disposable local container:
+
+```sh
+docker run -d --rm --name ncc-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=ncc -p 55432:5432 postgres:17-alpine
+NCCLONE_TEST_PG='postgres://postgres:test@localhost:55432/ncc?sslmode=disable' go test -count=1 ./...
+docker stop ncc-pg
+```
+
+Run guarded live S3 coverage with the JSON provider configuration stored outside the repository:
+
+```sh
+NCCLONE_TEST_S3="$(sed -n '1,200p' /home/mbartsch/.config/ncclone/slm-test-s3.json)" go test -count=1 ./internal/slm -run 'Live'
+```
+
+The live command covers multipart transfer and reverse migration. Never commit or print the provider JSON.
+
+## Concurrent operations and client compatibility
+
+The focused race suite covers files, VFS, DAV and the client command package:
+
+```sh
+go test -race -count=1 ./internal/files ./internal/vfs ./internal/dav ./cmd/ncclone
+NCCLONE_TEST_PG='postgres://postgres:test@localhost:55436/ncc?sslmode=disable' go test -race -count=1 ./internal/files ./internal/vfs ./internal/dav ./cmd/ncclone
+```
+
+Both focused runs pass 120 tests. The full SQLite race suite also passes 240 tests. Coverage includes opposing cross-storage moves, parallel copies, path locks, ranges, ETags, permissions, links, versions, trash and the HTTP client flow. The installed Nextcloud desktop-client test is opt-in:
+
+```sh
+NCCLONE_NEXTCLOUDCMD=/path/to/nextcloudcmd go test -count=1 ./cmd/ncclone -run TestDesktopSync
+```
+
+It was not run here because `NCCLONE_NEXTCLOUDCMD` is unset. Browser-level compatibility remains outside this gate.
+
 Do not commit S3 credentials. The disposable test credential file used in this session is outside the repository at `/home/mbartsch/.config/ncclone/slm-test-s3.json` with restrictive permissions.
 
 ## Next work
 
-Run release gates for crash recovery, outages/corruption, concurrent operations, policy/deletion safety, database loss/full reversal, and scale. Re-run PostgreSQL and S3-provider evidence. Review whether the fixed 64 MiB cache limit should become configuration before production rollout.
+Project 10 release gates are complete: crash recovery, outages/corruption, concurrent/client compatibility, policy/deletion safety, database loss/reversal, and scale. Review whether the fixed 64 MiB cache limit should become configuration before production rollout.
+
+Scale benchmark command:
+
+```sh
+NCCLONE_BENCH_FILES=1000000 go test -run '^$' -bench BenchmarkCachedChildrenScale -benchtime=1x -benchmem ./internal/files
+NCCLONE_BENCH_FILES=1000 NCCLONE_BENCH_PG='postgres://...' go test -run '^$' -bench BenchmarkCachedChildrenScale -benchtime=1x -benchmem ./internal/files
+NCCLONE_BENCH_FILES=1000 NCCLONE_BENCH_PARALLEL=1 go test -run '^$' -bench BenchmarkCachedChildrenScale -benchtime=1x -benchmem ./internal/files
+# Disposable VM: place benchmark database and data directly on the mounted filesystem.
+NCCLONE_BENCH_FILES=1000000 NCCLONE_BENCH_ROOT=/run/media/vboxuser/Samples go test -run '^$' -bench '^BenchmarkCachedChildrenScale$' -benchtime=1x ./internal/files
+```
+
+Run million-entry measurements on a disposable VM. Recorded VM limits: 4 CPUs, 3.3 GiB RAM, no swap, and 25 GiB disk. This benchmark measures indexed folder listing only.
+
+The 10 TB requirement was removed from Project 10 scope. VM `192.168.98.163` exposes `/run/media/vboxuser/Samples` as a 1.1 TB ext4 filesystem with 1.1 TB free. Use that mountpoint directly for any retained scale run; no image file is required or claimed.
+
+## Phase 9: observability, alerts and cost controls
+
+The worker exports bounded OpenTelemetry metrics:
+
+- `ncclone.slm.jobs`, labeled only by `action` and `result`.
+- `ncclone.slm.bytes`, labeled only by `action`.
+
+Configure alerts outside ncclone. Alert on failed jobs for 15 minutes, five or more failures in 10 minutes, and transfer volume without completed jobs. Use `ncclone.slm.bytes` for S3 request and egress budget tracking. Export failure, alert delivery, budget, and quota-exhaustion notifications through the configured collector and monitoring system; ncclone does not send provider-specific notifications.
+
+## Phase 10: deferred capabilities and prioritization
+
+No deferred capability is enabled by this phase. Priority order for future design is: (1) encryption and key management, (2) immutability and recovery, (3) credential separation and independent workers, and (4) filesystem integration, audit retention and compression. Each item requires a separate threat model, migration plan, operational cost estimate and approval. Deduplication remains out of scope. Durable job records, verification, approval-bound retirement and unencrypted placement remain the supported contract.

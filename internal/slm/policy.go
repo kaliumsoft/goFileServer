@@ -16,8 +16,11 @@ import (
 type Policy struct {
 	ID            int64
 	Revision      int64
+	Enabled       bool
+	SourceScope   string
 	Priority      int
 	StorageID     int64
+	DestinationID int64
 	PathPrefix    string
 	Glob          string
 	Exclude       []string
@@ -25,6 +28,7 @@ type Policy struct {
 	Action        string
 	Selector      Selector
 	MinimumCopies int
+	GraceDays     int
 }
 
 type Selector struct {
@@ -103,7 +107,7 @@ func (p Plan) Approve(policy Policy, entries []files.Entry) error {
 }
 
 func matches(p Policy, e files.Entry) bool {
-	if e.IsDir || (p.StorageID != 0 && p.StorageID != e.StorageID) || (p.SizeGTE > 0 && e.Size < p.SizeGTE) {
+	if e.IsDir || (p.SourceScope == "storage" && p.StorageID != e.StorageID) || (p.SizeGTE > 0 && e.Size < p.SizeGTE) {
 		return false
 	}
 	if p.PathPrefix != "" && (e.Path != p.PathPrefix && !strings.HasPrefix(e.Path, strings.TrimSuffix(p.PathPrefix, "/")+"/")) {

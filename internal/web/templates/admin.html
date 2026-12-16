@@ -16,23 +16,34 @@
 
 {{if eq .Tab "slm"}}
 <section aria-label="Storage lifecycle management">
-<p class="muted">Create policy previews before approving tier or retirement actions. Destructive retirement remains approval-bound.</p>
-<form method="post" action="{{.BasePath}}/api/admin/slm/policies">
+<div class="slm-intro">
+  <div><h2>Storage lifecycle</h2><p class="muted">Automate verified copies and tier moves with reviewable, approval-bound plans.</p></div>
+  <span class="badge badge-safe">Approval required</span>
+</div>
+<div class="slm-callout" role="note"><strong>Safe by default.</strong> Policy previews never move data. Retirement stays blocked until an administrator approves a specific preview.</div>
+<form class="slm-policy-form" method="post" action="{{.BasePath}}/api/admin/slm/policies">
+  <div class="section-heading"><div><h3>New policy</h3><p class="muted">Choose one match rule. Use a glob for filenames or a prefix for a folder tree.</p></div></div>
   <div class="form-grid">
     <div class="field"><label for="slma">Action</label><select id="slma" name="action"><option value="mirror">Mirror</option><option value="tier">Tier</option><option value="retire">Retire</option></select></div>
+    <div class="field"><label for="slms">Source scope</label><select id="slms" name="source_scope"><option value="any">Any storage</option><option value="home">Home storage</option><option value="storage">Storage ID</option></select></div>
+    <div class="field"><label for="slmsid">Source storage ID</label><input id="slmsid" name="storage_id" type="number" min="1" placeholder="Required for Storage ID"></div>
+    <div class="field"><label for="slmd">Destination storage ID</label><input id="slmd" name="destination_storage_id" type="number" min="1" placeholder="Required for mirror/tier"><span class="field-hint">Not used for retire.</span></div>
     <div class="field"><label for="slmg">Filename glob</label><input id="slmg" name="glob" placeholder="*.jpg"></div>
+    <div class="field"><label for="slmpp">Path prefix</label><input id="slmpp" name="path_prefix" placeholder="photos/2026"></div>
+    <p class="muted field-help">Set exactly one selector.</p>
     <div class="field"><label for="slmp">Priority</label><input id="slmp" name="priority" type="number" value="0"></div>
     <div class="field"><label for="slmm">Minimum verified copies</label><input id="slmm" name="minimum_copies" type="number" min="1" value="1"></div>
+    <div class="field"><label for="slmgd">Retirement grace days</label><input id="slmgd" name="grace_days" type="number" min="1" value="14"></div>
   </div>
   <div class="form-actions"><button type="submit">Save policy</button></div>
 </form>
-{{if .SLMPolicies}}<table class="data-table"><caption>Saved SLM policies</caption><thead><tr><th>ID</th><th>Revision</th><th>Action</th><th>Match</th><th>Priority</th><th>Copies</th><th>Controls</th></tr></thead><tbody>
-{{range .SLMPolicies}}<tr><td>{{.ID}}</td><td>{{.Revision}}</td><td>{{.Action}}</td><td>{{.Glob}}</td><td>{{.Priority}}</td><td>{{.MinimumCopies}}</td><td><form method="post" action="{{$.BasePath}}/api/admin/slm/plans"><input type="hidden" name="policy_id" value="{{.ID}}"><button type="submit">Create preview</button></form></td></tr>{{end}}
-</tbody></table>{{else}}<p class="muted">No SLM policies yet.</p>{{end}}
-{{if .SLMPlans}}<table class="data-table"><caption>Policy previews</caption><thead><tr><th>Plan</th><th>Policy</th><th>Revision</th><th>Digest</th><th>Status</th><th>Controls</th></tr></thead><tbody>
-{{range .SLMPlans}}<tr><td>{{.ID}}</td><td>{{.PolicyID}}</td><td>{{.PolicyRevision}}</td><td><code>{{.ScopeDigest}}</code></td><td>{{if .ApprovedAt}}approved{{else}}pending{{end}}</td><td>{{if not .ApprovedAt}}<form method="post" action="{{$.BasePath}}/api/admin/slm/plans/{{.ID}}/approve"><button type="submit">Approve</button></form>{{end}}</td></tr>{{end}}
+{{if .SLMPolicies}}<div class="table-wrap slm-table"><table class="data-table"><caption>Saved policies</caption><thead><tr><th>ID</th><th>Revision</th><th>Action</th><th>Match</th><th>Priority</th><th>Copies</th><th>Controls</th></tr></thead><tbody>
+{{range .SLMPolicies}}<tr><td data-label="ID"><strong>#{{.ID}}</strong></td><td data-label="Revision">{{.Revision}}</td><td data-label="Action"><span class="badge badge-action">{{.Action}}</span></td><td data-label="Source">{{.SourceScope}}{{if eq .SourceScope "storage"}} #{{.StorageID}}{{end}}</td><td data-label="Destination">#{{.DestinationID}}</td><td data-label="Match"><code>{{if .Glob}}glob: {{.Glob}}{{else}}prefix: {{.PathPrefix}}{{end}}</code></td><td data-label="Priority">{{.Priority}}</td><td data-label="Copies">{{.MinimumCopies}} verified</td><td class="slm-controls"><form method="post" action="{{$.BasePath}}/api/admin/slm/plans"><input type="hidden" name="policy_id" value="{{.ID}}"><button type="submit"{{if not .Enabled}} disabled{{end}}>Create preview</button><small>{{if .Enabled}}Matches files only; moves no data.{{else}}Paused; no new previews.{{end}}</small></form><div class="slm-policy-actions"><form method="post" action="{{$.BasePath}}/api/admin/slm/policies/{{.ID}}/toggle"><button class="secondary" type="submit">{{if .Enabled}}Pause{{else}}Resume{{end}}</button></form><form method="post" action="{{$.BasePath}}/api/admin/slm/policies/{{.ID}}/delete"><button class="quiet" type="submit">Delete</button></form></div><details><summary>Edit policy</summary><form method="post" action="{{$.BasePath}}/api/admin/slm/policies/{{.ID}}"><select name="action"><option value="mirror"{{if eq .Action "mirror"}} selected{{end}}>Mirror</option><option value="tier"{{if eq .Action "tier"}} selected{{end}}>Tier</option><option value="retire"{{if eq .Action "retire"}} selected{{end}}>Retire</option></select><input name="source_scope" value="{{.SourceScope}}"><input name="storage_id" value="{{.StorageID}}"><input name="destination_storage_id" value="{{.DestinationID}}"><input name="glob" value="{{.Glob}}" placeholder="filename glob"><input name="path_prefix" value="{{.PathPrefix}}" placeholder="path prefix"><input name="priority" type="number" value="{{.Priority}}"><input name="minimum_copies" type="number" min="1" value="{{.MinimumCopies}}"><input name="grace_days" type="number" min="1" value="{{.GraceDays}}"><button type="submit">Save changes</button></form></details></td></tr>{{end}}
+</tbody></table></div>{{else}}<div class="slm-empty"><strong>No policies yet</strong><span class="muted">Create one above to define what should be mirrored or tiered.</span></div>{{end}}
+{{if .SLMPlans}}<table class="data-table"><caption>Policy previews</caption><thead><tr><th>Plan</th><th>Policy</th><th>Revision</th><th>Matches</th><th>Digest</th><th>Status</th><th>Controls</th></tr></thead><tbody>
+{{range .SLMPlans}}<tr><td>{{.ID}}</td><td>{{.PolicyID}}</td><td>{{.PolicyRevision}}</td><td>{{.DecisionCount}}</td><td><code>{{.ScopeDigest}}</code></td><td>{{if .ApprovedAt}}<span class="badge badge-approved">Approved</span>{{else}}<span class="badge badge-pending">Pending review</span>{{end}}</td><td>{{if not .ApprovedAt}}<form method="post" action="{{$.BasePath}}/api/admin/slm/plans/{{.ID}}/approve"><button type="submit">Approve</button></form><form method="post" action="{{$.BasePath}}/api/admin/slm/plans/{{.ID}}/delete"><button class="quiet" type="submit">Remove preview</button></form>{{end}}</td></tr>{{end}}
 </tbody></table>{{end}}
-<p class="muted">JSON API is available at <code>/api/admin/slm/</code>. All controls require an administrator session.</p>
+<p class="muted slm-api-note">API: <code>/api/admin/slm/</code>. All controls require an administrator session.</p>
 </section>
 {{end}}
 

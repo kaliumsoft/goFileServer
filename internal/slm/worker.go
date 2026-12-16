@@ -16,7 +16,21 @@ import (
 	"ncclone/internal/db"
 	"ncclone/internal/files"
 	"ncclone/internal/storage"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 )
+
+var (
+	slmJobs  = counter("ncclone.slm.jobs", metric.WithDescription("SLM jobs completed or failed"))
+	slmBytes = counter("ncclone.slm.bytes", metric.WithUnit("By"), metric.WithDescription("bytes copied by SLM jobs"))
+)
+
+func counter(name string, options ...metric.Int64CounterOption) metric.Int64Counter {
+	c, _ := otel.Meter("ncclone/slm").Int64Counter(name, options...)
+	return c
+}
 
 // Worker copies one queued generation and publishes only a fully verified replica.
 type Worker struct {
@@ -88,6 +102,9 @@ func (w Worker) CleanupAbandoned(ctx context.Context, older time.Duration) error
 }
 
 func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
+	if err := w.Queue.RepairQuarantined(ctx); err != nil {
+		return false, err
+	}
 	lease := w.Lease
 	if lease <= 0 {
 		lease = 10 * time.Minute
@@ -98,14 +115,17 @@ func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
 	}
 	if job.Action != "copy" && job.Action != "tier" {
 		err := fmt.Errorf("unsupported SLM action %q", job.Action)
+		slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
 		return true, w.Queue.Fail(ctx, job, time.Now().Add(time.Minute), err.Error())
 	}
 	if err := w.copy(ctx, job); err != nil {
+		slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
 		if failErr := w.Queue.Fail(ctx, job, time.Now().Add(time.Minute), err.Error()); failErr != nil {
 			return true, errors.Join(err, failErr)
 		}
 		return true, err
 	}
+	slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "done")))
 	return true, w.Queue.Complete(ctx, job)
 }
 
@@ -154,7 +174,7 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 	if err := verify(ctx, dst, job.ObjectKey, expectedSize, expectedHash); err != nil {
 		return err
 	}
-	return w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
+	err = w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
 		var copyID int64
 		if err := tx.QueryRow(ctx, `INSERT INTO slm_copies
 			(generation_id, storage_id, object_key, object_version, role, state, verified_at, method)
@@ -174,6 +194,10 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 		_, err = tx.Exec(ctx, `INSERT INTO slm_manifest_events (generation_id, revision, payload, published_at) VALUES (?, ?, ?, ?) ON CONFLICT (generation_id, revision) DO NOTHING`, job.GenerationID, revision, string(payload), time.Now().Unix())
 		return err
 	})
+	if err == nil {
+		slmBytes.Add(ctx, expectedSize, metric.WithAttributes(attribute.String("action", job.Action)))
+	}
+	return err
 }
 
 const multipartPartSize int64 = 16 << 20

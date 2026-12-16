@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"ncclone/internal/db"
@@ -14,7 +15,19 @@ import (
 )
 
 func ListPolicies(ctx context.Context, d *db.DB) ([]Policy, error) {
-	rows, err := d.Query(ctx, `SELECT id FROM slm_policies WHERE enabled = TRUE ORDER BY priority DESC, id`)
+	return listPolicies(ctx, d, true)
+}
+
+func ListAllPolicies(ctx context.Context, d *db.DB) ([]Policy, error) {
+	return listPolicies(ctx, d, false)
+}
+
+func listPolicies(ctx context.Context, d *db.DB, enabledOnly bool) ([]Policy, error) {
+	query := `SELECT id FROM slm_policies ORDER BY priority DESC, id`
+	if enabledOnly {
+		query = `SELECT id FROM slm_policies WHERE enabled = TRUE ORDER BY priority DESC, id`
+	}
+	rows, err := d.Query(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -36,7 +49,8 @@ func ListPolicies(ctx context.Context, d *db.DB) ([]Policy, error) {
 
 type StoredPlan struct {
 	Plan
-	ApprovedAt int64 `json:"approved_at"`
+	ApprovedAt    int64 `json:"approved_at"`
+	DecisionCount int   `json:"decision_count"`
 }
 
 func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
@@ -53,12 +67,42 @@ func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
 			return nil, err
 		}
 		p.ApprovedAt = approved.Int64
+		var summary string
+		if err := d.QueryRow(ctx, `SELECT summary FROM slm_plans WHERE id = ?`, p.ID).Scan(&summary); err != nil {
+			return nil, err
+		}
+		var decisions []Decision
+		if err := json.Unmarshal([]byte(summary), &decisions); err != nil {
+			return nil, err
+		}
+		p.DecisionCount = len(decisions)
 		plans = append(plans, p)
 	}
 	return plans, rows.Err()
 }
 
 func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
+	if p.SourceScope == "" {
+		if p.StorageID != 0 {
+			p.SourceScope = "storage"
+		} else {
+			p.SourceScope = "any"
+		}
+	}
+	if p.SourceScope != "any" && p.SourceScope != "home" && p.SourceScope != "storage" {
+		return Policy{}, fmt.Errorf("invalid source scope")
+	}
+	if p.SourceScope != "storage" {
+		p.StorageID = 0
+	}
+	hasPrefix := strings.TrimSpace(p.PathPrefix) != ""
+	hasGlob := strings.TrimSpace(p.Glob) != ""
+	if hasPrefix == hasGlob {
+		return Policy{}, fmt.Errorf("policy requires exactly one of path prefix or filename glob")
+	}
+	if p.GraceDays <= 0 {
+		p.GraceDays = 14
+	}
 	excludes, err := json.Marshal(p.Exclude)
 	if err != nil {
 		return Policy{}, err
@@ -70,13 +114,13 @@ func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
 	if p.ID == 0 {
 		p.Revision = 1
 		err = d.QueryRow(ctx, `INSERT INTO slm_policies
-			(revision, enabled, priority, storage_id, path_prefix, glob, exclude_json, size_gte, action, selector_json, minimum_copies)
-			VALUES (?, TRUE, ?, NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?) RETURNING id`, p.Revision, p.Priority, p.StorageID, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies).Scan(&p.ID)
+			(revision, enabled, source_scope, priority, storage_id, destination_storage_id, path_prefix, glob, exclude_json, size_gte, action, selector_json, minimum_copies, grace_days)
+			VALUES (?, TRUE, ?, ?, NULLIF(?, 0), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, p.Revision, p.SourceScope, p.Priority, p.StorageID, p.DestinationID, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies, p.GraceDays).Scan(&p.ID)
 		return p, err
 	}
 	p.Revision++
-	_, err = d.Exec(ctx, `UPDATE slm_policies SET revision = ?, priority = ?, storage_id = NULLIF(?, 0),
-		path_prefix = ?, glob = ?, exclude_json = ?, size_gte = ?, action = ?, selector_json = ?, minimum_copies = ? WHERE id = ?`, p.Revision, p.Priority, p.StorageID, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies, p.ID)
+	_, err = d.Exec(ctx, `UPDATE slm_policies SET revision = ?, source_scope = ?, priority = ?, storage_id = NULLIF(?, 0), destination_storage_id = NULLIF(?, 0),
+		path_prefix = ?, glob = ?, exclude_json = ?, size_gte = ?, action = ?, selector_json = ?, minimum_copies = ?, grace_days = ? WHERE id = ?`, p.Revision, p.SourceScope, p.Priority, p.StorageID, p.DestinationID, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies, p.GraceDays, p.ID)
 	return p, err
 }
 
@@ -85,12 +129,15 @@ func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
 	var storage sql.NullInt64
 	var excludes string
 	var selector string
-	err := d.QueryRow(ctx, `SELECT id, revision, priority, COALESCE(storage_id, 0), path_prefix, glob, exclude_json, size_gte, action,
-		selector_json, minimum_copies FROM slm_policies WHERE id = ?`, id).Scan(&p.ID, &p.Revision, &p.Priority, &storage, &p.PathPrefix, &p.Glob, &excludes, &p.SizeGTE, &p.Action, &selector, &p.MinimumCopies)
+	err := d.QueryRow(ctx, `SELECT id, revision, enabled, source_scope, priority, COALESCE(storage_id, 0), COALESCE(destination_storage_id, 0), path_prefix, glob, exclude_json, size_gte, action,
+		selector_json, minimum_copies, grace_days FROM slm_policies WHERE id = ?`, id).Scan(&p.ID, &p.Revision, &p.Enabled, &p.SourceScope, &p.Priority, &storage, &p.DestinationID, &p.PathPrefix, &p.Glob, &excludes, &p.SizeGTE, &p.Action, &selector, &p.MinimumCopies, &p.GraceDays)
 	if err != nil {
 		return Policy{}, err
 	}
 	p.StorageID = storage.Int64
+	if p.SourceScope == "" {
+		p.SourceScope = "any"
+	}
 	if err := json.Unmarshal([]byte(excludes), &p.Exclude); err != nil {
 		return Policy{}, err
 	}
@@ -98,6 +145,41 @@ func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
 		return Policy{}, err
 	}
 	return p, nil
+}
+
+func SetPolicyEnabled(ctx context.Context, d *db.DB, id int64, enabled bool) error {
+	result, err := d.Exec(ctx, `UPDATE slm_policies SET enabled = ? WHERE id = ?`, enabled, id)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		if err != nil {
+			return err
+		}
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func DeletePolicy(ctx context.Context, d *db.DB, id int64) error {
+	var plans int
+	if err := d.QueryRow(ctx, `SELECT COUNT(*) FROM slm_plans WHERE policy_id = ?`, id).Scan(&plans); err != nil {
+		return err
+	}
+	if plans != 0 {
+		return fmt.Errorf("policy has previews; remove them first")
+	}
+	result, err := d.Exec(ctx, `DELETE FROM slm_policies WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		if err != nil {
+			return err
+		}
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 func CreatePlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) (Plan, error) {
@@ -137,6 +219,33 @@ func ApprovePlan(ctx context.Context, d *db.DB, planID int64, p Policy, entries 
 }
 
 func BuildPinnedPlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) (Plan, error) {
+	if p.SourceScope == "home" {
+		rows, err := d.Query(ctx, `SELECT DISTINCT home_storage_id FROM users WHERE home_storage_id IS NOT NULL`)
+		if err != nil {
+			return Plan{}, err
+		}
+		home := map[int64]bool{}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return Plan{}, err
+			}
+			home[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return Plan{}, err
+		}
+		rows.Close()
+		filtered := entries[:0]
+		for _, entry := range entries {
+			if home[entry.StorageID] {
+				filtered = append(filtered, entry)
+			}
+		}
+		entries = filtered
+	}
 	plan, err := BuildPlan(p, entries)
 	if err != nil {
 		return Plan{}, err

@@ -3,6 +3,7 @@ package slm
 import (
 	"context"
 	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -10,6 +11,60 @@ import (
 	"ncclone/internal/dbtest"
 	"ncclone/internal/files"
 )
+
+func TestTierSchedulerLiveS3(t *testing.T) {
+	configJSON := os.Getenv("NCCLONE_TEST_S3")
+	if configJSON == "" {
+		t.Skip("NCCLONE_TEST_S3 not set")
+	}
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := files.New(ctx, d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.Close()
+	var source, destination int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		var err error
+		source, err = fs.CreateLocal(ctx, tx, "source")
+		if err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `INSERT INTO storages (kind, config) VALUES ('s3', ?) RETURNING id`, configJSON).Scan(&destination)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := fs.Put(ctx, source, "policy.txt", strings.NewReader("policy"), 6, 10, ""); err != nil {
+		t.Fatal(err)
+	}
+	e, err := fs.Get(ctx, source, "policy.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (TierScheduler{DB: d, Destination: destination, PolicyRevision: 14}).Schedule(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := (Worker{Queue: Queue{DB: d}, Files: fs}).RunOnce(ctx, "live-tier-worker"); err != nil || !ok {
+		t.Fatalf("tier worker: %v, %v", ok, err)
+	}
+	var state string
+	if err := d.QueryRow(ctx, `SELECT state FROM slm_copies`).Scan(&state); err != nil || state != "verified" {
+		t.Fatalf("copy state = %q, err=%v", state, err)
+	}
+	b, err := fs.Backend(ctx, destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Remove(ctx, "slm-tier-1-policy.txt")
+	info, err := b.Stat(ctx, "slm-tier-1-policy.txt")
+	if err != nil || info.Size != 6 {
+		t.Fatalf("destination: %+v, %v", info, err)
+	}
+}
 
 func TestMirrorSchedulerEnqueuesConfiguredDestinations(t *testing.T) {
 	ctx := context.Background()

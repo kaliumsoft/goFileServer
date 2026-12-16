@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"ncclone/internal/db"
@@ -29,6 +30,31 @@ type Job struct {
 }
 
 type Queue struct{ DB *db.DB }
+
+// RepairQuarantined requeues replicas whose bytes failed read verification.
+func (q Queue) RepairQuarantined(ctx context.Context) error {
+	rows, err := q.DB.Query(ctx, `SELECT c.id, c.generation_id, c.storage_id, c.object_key,
+		g.source_path
+		FROM slm_copies c JOIN slm_generations g ON g.id = c.generation_id
+		WHERE c.state = 'quarantined' AND g.state <> 'retired'
+		AND g.source_storage_id IS NOT NULL AND g.source_path <> ''`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var copyID, generationID, destinationID int64
+		var objectKey, sourcePath string
+		if err := rows.Scan(&copyID, &generationID, &destinationID, &objectKey, &sourcePath); err != nil {
+			return err
+		}
+		if _, err := q.Enqueue(ctx, generationID, destinationID, 0, "copy",
+			fmt.Sprintf("slm-repair:%d", copyID), objectKey); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
 
 type Upload struct {
 	UploadID string

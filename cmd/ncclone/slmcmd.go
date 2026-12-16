@@ -85,15 +85,17 @@ func slmPolicy(cfgPath string, args []string, out io.Writer) error {
 		fs.SetOutput(out)
 		action := fs.String("action", "", "policy action")
 		glob := fs.String("glob", "", "filename glob")
+		prefix := fs.String("prefix", "", "path prefix")
 		size := fs.Int64("size-gte", 0, "minimum size")
 		priority := fs.Int("priority", 0, "policy priority")
+		grace := fs.Int("grace-days", 14, "retirement grace after last access")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		if *action == "" {
 			return errors.New("-action is required")
 		}
-		p, err := slm.SavePolicy(ctx, d, slm.Policy{Action: *action, Glob: *glob, SizeGTE: *size, Priority: *priority})
+		p, err := slm.SavePolicy(ctx, d, slm.Policy{Action: *action, Glob: *glob, PathPrefix: *prefix, SizeGTE: *size, Priority: *priority, GraceDays: *grace})
 		if err != nil {
 			return err
 		}

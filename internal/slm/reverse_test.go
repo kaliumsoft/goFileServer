@@ -2,6 +2,8 @@ package slm
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"os"
 	"strings"
@@ -99,6 +101,142 @@ func TestExecuteReversePlanVerifiesMaterializedBytes(t *testing.T) {
 	f.Close()
 	if err != nil || string(content) != "round trip" {
 		t.Fatalf("restored = %q, err = %v", content, err)
+	}
+}
+
+func TestMixedTierReverseCutoverDetachesOldSources(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := files.New(ctx, d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.Close()
+	var sourceA, sourceB, replicaA, replicaB, target int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		for _, root := range []string{"source-a", "source-b", "replica-a", "replica-b", "target"} {
+			id, createErr := fs.CreateLocal(ctx, tx, root)
+			if createErr != nil {
+				return createErr
+			}
+			switch root {
+			case "source-a":
+				sourceA = id
+			case "source-b":
+				sourceB = id
+			case "replica-a":
+				replicaA = id
+			case "replica-b":
+				replicaB = id
+			case "target":
+				target = id
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct {
+		storage int64
+		path    string
+		data    string
+	}{
+		{sourceA, "a.txt", "alpha"},
+		{sourceB, "b.txt", "bravo"},
+	} {
+		if _, _, err := fs.Put(ctx, item.storage, item.path, strings.NewReader(item.data), int64(len(item.data)), 0, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, item := range []struct {
+		storage int64
+		key     string
+		data    string
+	}{
+		{replicaA, "a-object", "alpha"},
+		{replicaB, "b-object", "bravo"},
+	} {
+		be, err := fs.Backend(ctx, item.storage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := be.Write(ctx, item.key, strings.NewReader(item.data), int64(len(item.data)), time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alphaHash := sha256.Sum256([]byte("alpha"))
+	bravoHash := sha256.Sum256([]byte("bravo"))
+	var generations []int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		for _, item := range []struct {
+			source, replica int64
+			path, key, hash string
+			data            string
+		}{
+			{sourceA, replicaA, "a.txt", "a-object", hex.EncodeToString(alphaHash[:]), "alpha"},
+			{sourceB, replicaB, "b.txt", "b-object", hex.EncodeToString(bravoHash[:]), "bravo"},
+		} {
+			var generation int64
+			if err := tx.QueryRow(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path)
+				VALUES (?, ?, 1, 'ready', ?, ?) RETURNING id`, len(item.data), item.hash, item.source, item.path).Scan(&generation); err != nil {
+				return err
+			}
+			generations = append(generations, generation)
+			if _, err := tx.Exec(ctx, `INSERT INTO slm_copies (generation_id, storage_id, object_key, object_version, role, state, verified_at, method)
+				VALUES (?, ?, ?, '', 'replica', 'verified', 1, 'test')`, generation, item.replica, item.key); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := BuildReversePlan(ctx, d, target)
+	if err != nil || len(items) != len(generations) {
+		t.Fatalf("reverse plan = %+v, err = %v", items, err)
+	}
+	if err := ExecuteReversePlan(ctx, fs, items, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitReverseCutover(ctx, d, items, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyReverseCutover(ctx, fs, items, target); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct {
+		storage int64
+		path    string
+	}{
+		{sourceA, "a.txt"},
+		{sourceB, "b.txt"},
+	} {
+		be, err := fs.Backend(ctx, item.storage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := be.Remove(ctx, item.path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, item := range []struct {
+		path, want string
+	}{
+		{"a.txt", "alpha"},
+		{"b.txt", "bravo"},
+	} {
+		f, err := fs.Open(ctx, target, item.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, readErr := io.ReadAll(f)
+		f.Close()
+		if readErr != nil || string(got) != item.want {
+			t.Fatalf("target %s = %q, err=%v", item.path, got, readErr)
+		}
 	}
 }
 

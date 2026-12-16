@@ -20,6 +20,17 @@ Last updated: 2026-12-16.
 - SLM phases 4 and 5 are complete on `devel/v1.0.0`: PRs #36, #40, #50, #52, #53 and #54 add persisted policy evaluation, nested selectors, CLI previews and approvals, durable pins, and minimum verified-copy constraints. PRs #37, #43, #51 and #55 add guarded tiering, transparent verified-replica reads, policy-selected tier jobs, approval-bound retirement, and a test proving physical cutover preserves file identity and reads through the replica. Automatic destructive retirement remains disabled; explicit approved retirement is required. Phase 6 reverse gates are complete in PRs #38, #41, #45, #46, #47 and #48, including guarded live S3 coverage when `NCCLONE_TEST_S3` is configured.
 - SLM phase 8 is complete on `devel/v1.0.0`: PRs #57 and #58 add an administrator dashboard and guarded JSON API for policy save, preview and approval, reusing the persisted evaluator. CLI controls remain in PR #52. Dashboard and API require an administrator session; destructive actions remain approval-bound. Full verification: 236 SQLite tests and `go vet ./...`.
 - SLM phase 7 is complete on `devel/v1.0.0`: PR #60 adds a bounded 64 MiB generation-scoped LRU for verified replica reads, seekable partial reads, and explicit cached-generation promotion back to the source path. Tests prove eviction and generation isolation. The cache is process-local and its limit is currently fixed.
+- SLM phase 9 adds bounded `ncclone.slm.jobs` and `ncclone.slm.bytes` OpenTelemetry metrics. Alerting, provider budgets, and exhaustion notifications remain collector/monitoring responsibilities; no paths, users, storage IDs, or object keys become metric labels.
+- SLM phase 10 documents deferred capabilities and prioritization. Encryption, key management, immutability, filesystem integration, independent workers, point-in-time recovery, credential separation, audit retention, compression, and deduplication remain outside the supported contract pending separate design and approval.
+- Crash-recovery coverage reopens SQLite and PostgreSQL across claim, multipart checkpoint, lease reclaim, stale completion, and terminal completion transitions. `TestQueueStateSurvivesProcessRestart`, `TestManifestRestoreAfterOriginalPostgresDatabaseLoss`, and `TestMixedTierReverseCutoverDetachesOldSources` pass against PostgreSQL. `TestWorkerLiveS3AfterDatabaseRestart` closes and reopens the SQLite database before completing a live S3 copy; it passes in 0.75 s.
+- Outage/corruption coverage now rejects a source SHA-256 mismatch without publishing a copy, preserves retryability, and succeeds after source repair. Replica reads quarantine corrupt verified bytes and fail over to a healthy replica. Credential denial, network interruption, and storage exhaustion are covered. Workers automatically enqueue a durable repair job for quarantined replicas.
+- Live S3 outage coverage now tests invalid credentials and an unreachable endpoint; both preserve pending jobs and publish no copy. The current guarded live run passed against PostgreSQL: multipart upload (3.26 s), outage cases, and reverse materialization (1.22 s). Disk-exhaustion testing is VM-only: use an isolated disposable filesystem, never the shared host or workspace root.
+- Added VM-gated `TestWorkerDiskExhaustionLeavesJobRetryable`; run with `NCCLONE_TEST_DISK_DIR=/mnt/ncclone-test go test -count=1 ./internal/slm -run TestWorkerDiskExhaustionLeavesJobRetryable` on a disposable small filesystem. It expects `ENOSPC`, pending job state, and no published copy.
+- Disk exhaustion test passed in isolated Docker tmpfs (`--tmpfs /mnt/ncclone-test:rw,size=16m`, repository mounted read-only) and in disposable VM `192.168.98.163` using bubblewrap with a dedicated 16 MiB `/mnt` tmpfs and read-only test binary. Quarantine and automatic repair tests now pass.
+- Concurrent/client gate evidence: the focused race suite passes 120 tests on SQLite and PostgreSQL across files, VFS, DAV and client command packages. The full SQLite and PostgreSQL suites pass 246 tests each. Built-in HTTP client flow passes. `NCCLONE_NEXTCLOUDCMD=nextcloudcmd go test -count=1 ./cmd/ncclone -run TestDesktopSync` passes with Nextcloud client 4.0.6 on VM `192.168.98.163`. Firefox WebDriver walkthrough passes login and authenticated administrator-page navigation.
+- Policy/deletion gate implementation: configurable policy grace days now guard approved retirement. Recent access uses the configured 14-day grace; missing access history uses a conservative 31-day grace. Exact-boundary and integration tests pass on SQLite and PostgreSQL. CLI and administrator API accept `grace_days`. `TestTierSchedulerLiveS3` passes verified provider-backed tier scheduling. Firefox WebDriver reaches `/admin?tab=slm` and detects the policy form and grace-days control. Policy forms now redirect after save, require exactly one glob or path prefix, support inline edits, and allow removal of pending previews; approved previews remain protected.
+- Database-loss/reversal gate: checksummed, idempotent and atomic manifest restore passes full SQLite and PostgreSQL suites. Disposable SQLite and PostgreSQL databases are removed and recreated before manifest restore. `TestExecuteReversePlanLiveS3` passes. Mixed-tier cutover now verifies two sources, target reads, and old-source detachment. Scale and detachment evidence is recorded; the 10 TB requirement was removed from Project 10 scope.
+- Scale gate: added `BenchmarkCachedChildrenScale`, configurable with `NCCLONE_BENCH_FILES`, `NCCLONE_BENCH_PG`, `NCCLONE_BENCH_PARALLEL` and `NCCLONE_BENCH_ROOT`. A 1,000-file SQLite smoke run reports 2.80 ms/listing; PostgreSQL reports 5.01 ms/listing; parallel SQLite reports 2.93 ms/listing and parallel PostgreSQL 4.81 ms/listing. A 1,000,000-entry disposable-VM run reports 1.61 s/listing, 394 MiB allocations and 5,000,093 allocations. A repeat 1,000,000-entry run using `/run/media/vboxuser/Samples` reports 1.23 s/listing; its generated subdirectory was removed and the mount returned to 1.1 TB free. VM limits were 4 CPUs, 3.3 GiB RAM, no swap, and 25 GiB disk with 16 GiB free. Live S3 multipart coverage passes a 16 MiB object in 2.85 s; live S3 reverse materialization passes in 0.69 s. Queue restart, corrupt-source retry and quarantined-replica repair pass both databases. Project 10 no longer requires a 10 TB run.
 - CI no longer builds or tests the Docker image (`docker` job removed from `ci.yml`, by request). `scripts/test-docker.sh` is still run by hand. Release builds the image without a test step, so run `scripts/test-docker.sh` before tagging.
 - The web file browser uses filecache without reconciliation when a path lock is busy. External changes may appear on a later refresh. WebDAV still waits for the lock.
 - WebDAV and file browser errors log at debug level when both the request and the operation report cancellation.
@@ -28,8 +39,10 @@ Last updated: 2026-12-16.
 - Security audit run-1 (`/home/mbartsch/security-audit-skill/goFileServer/run-1/FINAL-REPORT.md`): all high, medium and low findings are fixed on branch `audit-run-1-fixes` (PR #3), not yet merged. Regression tests are in `audit_fixes_test.go` files (auth, users, vfs, storage, cmd/ncclone) and the existing web/dav tests were updated where behaviour changed.
 - Migration `010_identity_admin_expiry` (both dialects) adds `identities.admin_until`.
 - Cross-storage moves lock both storages in id order before the commit (`files/lifecycle.go` `commitTransfer`); this fixed a Postgres deadlock seen in CI.
-- Verification at handover: `go test -count=1 ./...` passes 236 tests on SQLite; `go vet ./...` passes. CI passes `go test -race -count=1 ./...` on Linux for the merged Phase 7/8 PRs. PostgreSQL full-suite count was not rerun in this session; run it before release sign-off.
+- Verification at handover: `go test -count=1 ./...` passes 246 tests on SQLite and PostgreSQL; `go vet ./...` passes. Crash-recovery tests cover claim, multipart checkpoints, lease reclaim, stale fencing, terminal completion, idempotent manifest restore, atomic rollback of failed restore and replacement of orphaned destination bytes. Replica corruption is quarantined, healthy-replica fallback works, and workers automatically enqueue repair jobs. Live S3 tests `TestWorkerMultipartLive` and `TestExecuteReversePlanLiveS3` pass. CI passes `go test -race -count=1 ./...` on Linux for the merged Phase 7/8 PRs. Power-loss fault injection remains a release gate. One disposable PostgreSQL attempt hit container storage exhaustion; rerun against the existing PostgreSQL service passed.
 - Review fixes applied (last review of the working tree): `CheckWritable` and writes skip the path lookup when no WebDAV lock exists (`LockTable.Empty`, `keyIfLocked`); `Delete` and `Move` return lookup errors instead of ignoring them; chunk staging totals are cached and walked at most once a second, PUTs add their own chunks (`stagedUsage`, `noteStaged`, test `staged_usage_test.go`); login attempt locks widened to 1024 buckets, with a shortcut note that bcrypt runs under the lock.
+- Admin Storage Lifecycle UI polish: grouped policy creation, explicit approval/safety messaging, readable status badges, action hierarchy, and mobile-safe policy table scrolling. Browser visual verification remains pending.
+- SLM policies now persist source scope (`any`, `home`, or `storage`) and one destination storage ID; previews filter `home` against user home storages and the Admin form displays both scopes. Policy execution wiring still needs to consume the persisted destination.
 
 ## How to verify
 ```
@@ -37,6 +50,11 @@ go build ./... && go vet ./... && go test -count=1 ./...
 # PostgreSQL (disposable container, no host mounts):
 docker run -d --rm --name ncc-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=ncc -p 55432:5432 postgres:17-alpine
 NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" go test -count=1 ./...
+# Policy: set exactly one selector.
+ncclone -config FILE slm policy save -action tier -glob '*.jpg'
+ncclone -config FILE slm policy save -action tier -prefix photos/2026
+ncclone -config FILE slm policy plan -policy ID
+ncclone -config FILE slm policy approve -plan ID
 ```
 - `-race` needs gcc, not available on the dev box. CI runs it on Linux.
 - `cmd/ncclone/e2e_test.go` drives the HTTP stack like the desktop client (Login Flow v2, PROPFIND, PUT, chunked upload, MOVE, COPY, DELETE, app-password revoke).
@@ -160,9 +178,17 @@ SLM phases 1–8 are implemented on `devel/v1.0.0`. Policy previews and approval
 ## Next steps
 1. Decide on the security review scope and run it before exposing the server.
 2. Verify S3 against MinIO and OIDC against Authentik.
-3. CI race verification is green for the latest batch; rerun the full SQLite and PostgreSQL matrix before release sign-off.
+3. Full SQLite and PostgreSQL matrices currently pass 246 tests each; rerun them before release sign-off.
 4. R1 migration from a remote server, then R2 Storage Lifecycle Management.
 5. Later: persist jobs, parallel S3 copies, worker and fsync settings, job metrics, Prometheus endpoint.
+
+## Retrospective — Project 10
+
+- Keep disposable VM data on the mountpoint itself. Sparse image files add no useful provider or namespace evidence.
+- Copy only source and test files to a VM. A recursive checkout copy also copies `.codex` state and creates noisy, failure-prone transfers.
+- For browser WebDriver, delete every session in `finally`. A leaked Firefox session caused misleading geckodriver 400/500 responses.
+- Treat policy save, preview, approval and execution as separate states. Preview evaluates matches and changes no data; approval authorizes a plan.
+- Form POST handlers must redirect back to their page. JSON remains for API requests.
 
 ## Conventions
 - Paths are slash-separated and relative, `""` is root. `.ncc/` is reserved per storage for tmp, versions and trash.

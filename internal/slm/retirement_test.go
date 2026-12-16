@@ -72,7 +72,7 @@ func TestRetirePreservesIdentityAndReadsThroughReplica(t *testing.T) {
 	var generation, plan int64
 	if err := d.InTx(ctx, func(tx *db.Tx) error {
 		if err := tx.QueryRow(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path)
-			VALUES (6, '', 1, 'ready', ?, 'note.txt') RETURNING id`, source).Scan(&generation); err != nil {
+			VALUES (6, '', ?, 'ready', ?, 'note.txt') RETURNING id`, time.Now().Add(-32*24*time.Hour).Unix(), source).Scan(&generation); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO slm_copies (generation_id, storage_id, object_key, object_version, role, state, verified_at, method)
@@ -82,6 +82,19 @@ func TestRetirePreservesIdentityAndReadsThroughReplica(t *testing.T) {
 		return tx.QueryRow(ctx, `INSERT INTO slm_plans (policy_id, policy_revision, scope_digest, summary, approved_by, approved_at)
 			VALUES (?, ?, 'test', '[]', 1, 1) RETURNING id`, policy.ID, policy.Revision).Scan(&plan)
 	}); err != nil {
+		t.Fatal(err)
+	}
+	var fileID int64
+	if err := d.QueryRow(ctx, `SELECT id FROM filecache WHERE storage_id = ? AND path = ?`, source, "note.txt").Scan(&fileID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, `INSERT INTO slm_access_buckets (file_id, day, reads) VALUES (?, ?, 1)`, fileID, time.Now().UTC().Format("2006-01-02")); err != nil {
+		t.Fatal(err)
+	}
+	if err := RetireVerifiedGeneration(ctx, d, fs, plan, generation); err == nil {
+		t.Fatal("retired generation inside the access grace period")
+	}
+	if _, err := d.Exec(ctx, `UPDATE slm_access_buckets SET day = ? WHERE file_id = ?`, time.Now().Add(-15*24*time.Hour).UTC().Format("2006-01-02"), fileID); err != nil {
 		t.Fatal(err)
 	}
 	if err := RetireVerifiedGeneration(ctx, d, fs, plan, generation); err != nil {

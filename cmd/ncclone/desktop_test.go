@@ -26,9 +26,6 @@ func TestDesktopSync(t *testing.T) {
 	if err := os.Mkdir(local, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(dir, "client-config"), 0o750); err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("NCCLONE_ADMIN_USER", "admin")
 	t.Setenv("NCCLONE_ADMIN_PASSWORD", "desktop-test-password")
 	d, err := db.Open("sqlite", filepath.Join(dir, "server.db"))
@@ -70,7 +67,7 @@ func TestDesktopSync(t *testing.T) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		command := exec.CommandContext(ctx, client, "--non-interactive", "--logdebug", "--max-sync-retries", "2", "--confdir", filepath.Join(dir, "client-config"), local, server.URL)
+		command := exec.CommandContext(ctx, client, "--non-interactive", "--logdebug", "--max-sync-retries", "2", local, server.URL)
 		command.Env = append(os.Environ(), "NC_USER=admin", "NC_PASSWORD=desktop-test-password")
 		output, err := command.CombinedOutput()
 		if err != nil {
