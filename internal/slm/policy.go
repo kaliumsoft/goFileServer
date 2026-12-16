@@ -170,3 +170,32 @@ func matchGlob(pattern, name string) bool {
 }
 
 func specificity(p Policy) int { return len(p.PathPrefix) + len(p.Glob) }
+
+// Summary describes the policy in one line for hover text in the admin.
+func (p Policy) Summary() string {
+	title := map[string]string{"mirror": "Mirror", "tier": "Tier", "retire": "Retire"}[p.Action]
+	match := "all files"
+	switch {
+	case p.Glob != "":
+		match = "files named " + p.Glob
+	case p.PathPrefix != "":
+		match = "files under " + p.PathPrefix
+	}
+	source := "any storage"
+	switch p.SourceScope {
+	case "home":
+		source = "home storages"
+	case "storage":
+		source = fmt.Sprintf("storage #%d", p.StorageID)
+	}
+	dest := ""
+	if p.Action != "retire" {
+		dest = fmt.Sprintf(" to storage #%d", p.DestinationID)
+	}
+	paused := ""
+	if !p.Enabled {
+		paused = " (paused)"
+	}
+	return fmt.Sprintf("%s %s from %s%s, %d verified copies, priority %d, grace %d days%s",
+		title, match, source, dest, p.MinimumCopies, p.Priority, p.GraceDays, paused)
+}

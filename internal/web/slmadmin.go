@@ -3,6 +3,7 @@ package web
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -34,6 +35,7 @@ func (h *Handler) registerSLMAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/toggle", h.slmPolicyToggleAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/delete", h.slmPolicyDeleteAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/break", h.slmPolicyBreakAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}/simulate", h.slmPolicySimulateAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans", h.slmPlanAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans/{id}/approve", h.slmPlanApproveAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans/{id}/delete", h.slmPlanDeleteAPI)
@@ -315,4 +317,42 @@ func slmAdminEntries(r *http.Request, d *db.DB) ([]files.Entry, error) {
 		entries = append(entries, e)
 	}
 	return entries, rows.Err()
+}
+
+// slmPolicySimulateAPI shows what a policy job would match. It reads only: no plan row, no job, no copy.
+func (h *Handler) slmPolicySimulateAPI(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.slmAdmin(w, r, true)
+	if !ok {
+		return
+	}
+	policyID, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	p, err := slm.LoadPolicy(r.Context(), h.Files.DB, policyID)
+	if err != nil {
+		h.renderAdmin(w, r, id, err.Error(), http.StatusBadRequest)
+		return
+	}
+	entries, err := slmAdminEntries(r, h.Files.DB)
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+		return
+	}
+	sizes := make(map[int64]int64, len(entries))
+	for _, e := range entries {
+		sizes[e.ID] = e.Size
+	}
+	plan, err := slm.BuildPinnedPlan(r.Context(), h.Files.DB, p, entries)
+	if err != nil {
+		h.renderAdmin(w, r, id, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var bytes int64
+	for _, d := range plan.Decisions {
+		bytes += sizes[d.EntryID]
+	}
+	msg := fmt.Sprintf("Simulated job for policy #%d: %d files match, %d bytes. Nothing was saved or changed.", policyID, len(plan.Decisions), bytes)
+	h.renderAdmin(w, r, id, msg, http.StatusOK)
 }
