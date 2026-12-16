@@ -187,9 +187,9 @@
 </form></details>
 
 {{if .Mounts}}<div class="rows mounts" role="list">
-  <div class="rows-head" aria-hidden="true"><span>Name</span><span class="hide-sm">Server folder</span><span class="hide-sm">Visible to</span><span>Mode</span><span></span></div>
+  <div class="rows-head" aria-hidden="true"><span>Name</span><span class="hide-sm">Server folder</span><span class="hide-sm">Visible to</span><span>Mode</span><span class="hide-sm">Usage</span><span></span></div>
 {{range .Mounts}}<details role="listitem">
-  <summary><strong>{{.Point}}</strong><span class="hide-sm muted">{{.Where}}</span><span class="hide-sm">{{.Scope}}</span><span>{{if .ReadOnly}}read-only{{else}}read-write{{end}}</span><span class="chev" aria-hidden="true">›</span></summary>
+  <summary><strong>{{.Point}}</strong><span class="hide-sm muted">{{.Where}}</span><span class="hide-sm">{{.Scope}}</span><span>{{if .ReadOnly}}read-only{{else}}read-write{{end}}</span><span class="hide-sm">{{if .SLMOnly}}SLM{{else}}Normal{{end}}</span><span class="chev" aria-hidden="true">›</span></summary>
   <div class="row-body">
     <form method="post" action="{{$.BasePath}}/admin/mounts/{{.ID}}">
       <div class="form-grid">
