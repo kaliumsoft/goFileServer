@@ -61,7 +61,9 @@ async function request(method, url, headers = {}, body) {
     413: "This file is too large for the server.",
     507: "The server does not have enough storage space."
   };
-  throw new Error(messages[response.status] || `The operation failed (${response.status}). Please try again.`);
+  const error = new Error(messages[response.status] || `The operation failed (${response.status}). Please try again.`);
+  error.status = response.status;
+  throw error;
 }
 
 function childURL(name) {
@@ -74,6 +76,16 @@ function validName(name) {
 }
 
 const davPath = rel => manager.dataset.davUrl + rel.split("/").map(encodeURIComponent).join("/");
+
+function askUploadConflict(rel) {
+  const dialog = document.querySelector("#upload-conflict");
+  document.querySelector("#upload-conflict-path").textContent = rel;
+  dialog.returnValue = "cancel";
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue), { once: true });
+    dialog.showModal();
+  });
+}
 
 // items: [{file, rel}] with rel the path under the current folder; folders are created first (an existing folder is fine).
 async function uploadItems(items) {
@@ -88,6 +100,8 @@ async function uploadItems(items) {
   progress.hidden = false;
   setBusy(true);
   let completed = 0;
+  let skipped = 0;
+  let conflict;
   let currentName = "";
   try {
     const dirs = new Set();
@@ -102,16 +116,35 @@ async function uploadItems(items) {
     }
     for (const { file, rel } of items) {
       currentName = rel;
-      statusMessage.textContent = `Uploading ${completed + 1} of ${items.length}: ${rel}`;
-      await request("PUT", davPath(rel), {
-        "If-None-Match": "*",
-        "X-OC-MTime": String(Math.floor(file.lastModified / 1000))
-      }, file);
-      progress.value = ++completed;
+      statusMessage.textContent = `Uploading ${completed + skipped + 1} of ${items.length} (${skipped} skipped): ${rel}`;
+      const url = davPath(rel);
+      const headers = { "X-OC-MTime": String(Math.floor(file.lastModified / 1000)) };
+      // Avoid sending large files again. Conditional PUT still protects against races.
+      if (conflict === "skip" && (await fetch(url, { method: "HEAD", cache: "no-store" })).ok) {
+        progress.value = completed + ++skipped;
+        continue;
+      }
+      try {
+        await request("PUT", url, conflict === "overwrite" ? headers : { ...headers, "If-None-Match": "*" }, file);
+        completed++;
+      } catch (error) {
+        if (error.status !== 412 || conflict === "overwrite") throw error;
+        conflict ??= await askUploadConflict(rel);
+        if (conflict === "skip") {
+          skipped++;
+        } else if (conflict === "overwrite") {
+          await request("PUT", url, headers, file);
+          completed++;
+        } else {
+          if (completed) window.location.reload();
+          return;
+        }
+      }
+      progress.value = completed + skipped;
     }
     window.location.reload();
   } catch (error) {
-    showError(errorMessage, `Uploaded ${completed} of ${items.length} files. ${currentName}: ${error.message} Refresh to view changes.`);
+    showError(errorMessage, `Uploaded ${completed} of ${items.length} files. Skipped ${skipped}. ${currentName}: ${error.message} Refresh to view changes.`);
   } finally {
     setBusy(false);
     progress.hidden = true;
