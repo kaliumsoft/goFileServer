@@ -43,18 +43,25 @@ func (w Worker) Run(ctx context.Context, owner string) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for {
+		w.drain(ctx, owner)
 		if err := w.CleanupAbandoned(ctx, 24*time.Hour); err != nil && ctx.Err() == nil {
 			slog.Warn("SLM abandoned upload cleanup", "err", err)
-		}
-		_, err := w.RunOnce(ctx, owner)
-		if err != nil && ctx.Err() == nil {
-			// RunOnce records retryable job errors. Keep the worker alive for later jobs.
-			time.Sleep(time.Second)
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		}
+	}
+}
+
+// drain runs ready jobs back to back. It stops at the first job error (RunOnce already records it with a retry time)
+// or when nothing is ready, so a backlog does not wait one tick per job.
+func (w Worker) drain(ctx context.Context, owner string) {
+	for ctx.Err() == nil {
+		ok, err := w.RunOnce(ctx, owner)
+		if err != nil || !ok {
+			return
 		}
 	}
 }
@@ -113,7 +120,7 @@ func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
 	if err != nil || job == nil {
 		return false, err
 	}
-	if job.Action == "delete" {
+	if job.Action == "delete" || job.Action == "break" {
 		if err := w.delete(ctx, job); err != nil {
 			if failErr := w.Queue.Fail(ctx, job, time.Now().Add(time.Minute), err.Error()); failErr != nil {
 				return true, errors.Join(err, failErr)
@@ -122,6 +129,9 @@ func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
 		}
 		if err := w.Queue.Complete(ctx, job); err != nil {
 			return true, err
+		}
+		if job.Action == "break" {
+			return true, nil
 		}
 		return true, FinishMirrorDeletion(ctx, w.Queue.DB, job.PolicyID)
 	}

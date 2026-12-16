@@ -142,8 +142,9 @@ type root struct {
 func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 	rows, err := s.Files.DB.Query(ctx, validSharesCTE+`
 		SELECT 'm' || MIN(m.id), m.mount_point, m.storage_id, '', 0, MAX(CASE WHEN m.read_only THEN 1 ELSE 15 END), 0
-		  FROM mounts m
-		 WHERE (m.user_id IS NULL AND m.group_id IS NULL) OR m.user_id = ?
+		  FROM mounts m JOIN storages st ON st.id = m.storage_id
+		 WHERE (NOT st.slm_only OR EXISTS (SELECT 1 FROM users debug_admin WHERE debug_admin.id = ? AND debug_admin.is_admin))
+		   AND ((m.user_id IS NULL AND m.group_id IS NULL) OR m.user_id = ?)
 		    OR m.group_id IN (SELECT group_id FROM group_members WHERE user_id = ?)
 		 GROUP BY m.mount_point, m.storage_id
 		UNION ALL
@@ -154,7 +155,7 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 		   AND (sh.parent_share_id IS NULL OR sh.id IN (SELECT id FROM valid))
 		   AND (sh.recipient_user_id = ?
 		    OR sh.recipient_group_id IN (SELECT group_id FROM group_members WHERE user_id = ?))
-		 ORDER BY 1`, time.Now().Unix(), u.ID, u.ID, u.ID, time.Now().Unix(), u.ID, u.ID)
+		 ORDER BY 1`, time.Now().Unix(), u.ID, u.ID, u.ID, u.ID, time.Now().Unix(), u.ID, u.ID)
 	if err != nil {
 		return nil, err
 	}

@@ -125,6 +125,15 @@ func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
 }
 
 func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
+	if p.DestinationID != 0 {
+		var slmOnly bool
+		if err := d.QueryRow(ctx, `SELECT slm_only FROM storages WHERE id = ?`, p.DestinationID).Scan(&slmOnly); err != nil {
+			return Policy{}, err
+		}
+		if !slmOnly {
+			return Policy{}, fmt.Errorf("destination storage is not marked for SLM use")
+		}
+	}
 	if p.SourceScope == "" {
 		if p.StorageID != 0 {
 			p.SourceScope = "storage"
@@ -318,6 +327,17 @@ func BuildPinnedPlan(ctx context.Context, d *db.DB, p Policy, entries []files.En
 		filtered = append(filtered, decision)
 	}
 	plan.Decisions = filtered
+	if p.Action == "mirror" {
+		for _, decision := range plan.Decisions {
+			owner, err := mirrorOwner(ctx, d, p.ID, p.DestinationID, decision.Storage, decision.Path)
+			if err != nil {
+				return Plan{}, err
+			}
+			if owner != 0 {
+				return Plan{}, fmt.Errorf("%s already mirrored to storage %d by policy %d; one mirror policy per file and destination", decision.Path, p.DestinationID, owner)
+			}
+		}
+	}
 	if p.MinimumCopies > 1 {
 		for _, decision := range plan.Decisions {
 			if decision.Action != "tier" && decision.Action != "retire" {

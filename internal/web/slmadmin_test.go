@@ -10,6 +10,9 @@ import (
 
 func TestSLMAdminPolicyAPI(t *testing.T) {
 	e := browserServer(t, "")
+	if _, err := e.files.DB.Exec(t.Context(), `UPDATE storages SET slm_only = TRUE WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
 	if w := e.request("GET", "/api/admin/slm/policies", nil, true); w.Code != http.StatusForbidden {
 		t.Fatalf("non-admin policy list: %d", w.Code)
 	}
@@ -32,6 +35,9 @@ func TestSLMAdminPolicyAPI(t *testing.T) {
 
 func TestSLMAdminPolicyFormRedirectsAndAcceptsPrefix(t *testing.T) {
 	e := browserServer(t, "")
+	if _, err := e.files.DB.Exec(t.Context(), `UPDATE storages SET slm_only = TRUE WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.users.Update(t.Context(), e.user.ID, "Alice", "", true, false, -1); err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +54,9 @@ func TestSLMAdminPolicyFormRedirectsAndAcceptsPrefix(t *testing.T) {
 
 func TestSLMAdminEditsPolicyAndRemovesPendingPreview(t *testing.T) {
 	e := browserServer(t, "")
+	if _, err := e.files.DB.Exec(t.Context(), `UPDATE storages SET slm_only = TRUE WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.users.Update(t.Context(), e.user.ID, "Alice", "", true, false, -1); err != nil {
 		t.Fatal(err)
 	}
