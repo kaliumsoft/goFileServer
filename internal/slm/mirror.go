@@ -2,9 +2,10 @@ package slm
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"log/slog"
 	"path"
 	"time"
 
@@ -38,89 +39,87 @@ func EnqueueApprovedPlan(ctx context.Context, d *db.DB, planID int64) error {
 	if err := json.Unmarshal([]byte(summary), &decisions); err != nil {
 		return err
 	}
-	type work struct {
-		decision    Decision
-		size, mtime int64
-		dedupe      string
+	if revision != policy.Revision {
+		return fmt.Errorf("stale policy plan")
 	}
-	var queue []work
-	for _, decision := range decisions {
-		dedupe := fmt.Sprintf("slm-plan-%d-%d", planID, decision.EntryID)
-		var exists int
-		if err := d.QueryRow(ctx, `SELECT COUNT(*) FROM slm_jobs WHERE dedupe_key = ?`, dedupe).Scan(&exists); err != nil {
+	return d.InTx(ctx, func(tx *db.Tx) error {
+		if err := lockTarget(ctx, tx, policy, false); err != nil {
 			return err
 		}
-		if exists != 0 {
-			continue
-		}
-		var size, mtime int64
-		if err := d.QueryRow(ctx, `SELECT size, mtime FROM filecache WHERE id = ? AND storage_id = ? AND path = ?`, decision.EntryID, decision.Storage, decision.Path).Scan(&size, &mtime); err != nil {
-			return err
-		}
-		if policy.Action == "mirror" {
-			owner, err := mirrorOwner(ctx, d, policy.ID, policy.DestinationID, decision.Storage, decision.Path)
+		for _, decision := range decisions {
+			var e files.Entry
+			var owner int64
+			var covered bool
+			err := tx.QueryRow(ctx, candidates+" AND f.id=? AND f.storage_id=? AND f.path=?", policy.DestinationID, policy.DestinationPrefix, policy.ID, policy.ID, policy.DestinationID, policy.DestinationPrefix, decision.EntryID, decision.Storage, decision.Path).Scan(&e.ID, &e.StorageID, &e.Path, &e.Size, &e.MTime, &e.ETag, &owner, &covered)
 			if err != nil {
 				return err
 			}
-			if owner != 0 {
-				return fmt.Errorf("%s already mirrored to storage %d by policy %d", decision.Path, policy.DestinationID, owner)
+			if policy.Action == "mirror" {
+				if owner != 0 {
+					return fmt.Errorf("%s already mirrored by policy %d", e.Path, owner)
+				}
+				if covered {
+					continue
+				}
 			}
-			covered, err := mirrorCovered(ctx, d, policy.ID, policy.DestinationID, decision.Storage, decision.Path, size, mtime)
-			if err != nil {
+			key := fmt.Sprintf("slm-plan-%d-%d", planID, e.ID)
+			if err := insertCopy(ctx, tx, policy, e, key); err != nil {
 				return err
 			}
-			if covered {
-				slog.Info("SLM mirror skipped existing copy of current content", "plan_id", planID, "source_storage", decision.Storage, "source_path", decision.Path, "destination_storage", policy.DestinationID)
-				continue
-			}
 		}
-		queue = append(queue, work{decision: decision, size: size, mtime: mtime, dedupe: dedupe})
-	}
-	jobAction, prefix := "copy", "slm-mirror"
-	if policy.Action == "tier" {
-		jobAction, prefix = "tier", "slm-tier"
-	}
-	for _, w := range queue {
-		var generation int64
-		if err := d.QueryRow(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path) VALUES (?, '', ?, 'ready', ?, ?) RETURNING id`, w.size, w.mtime, w.decision.Storage, w.decision.Path).Scan(&generation); err != nil {
-			return err
-		}
-		if _, err := (Queue{DB: d}).EnqueueForPolicy(ctx, generation, policy.DestinationID, revision, policy.ID, jobAction, w.dedupe, fmt.Sprintf("%s-%d-%s", prefix, generation, path.Base(w.decision.Path))); err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
-// mirrorOwner returns another mirror policy that holds a verified replica or queued copy of this source path at
-// destination, or 0. A destination holds one owner per source path; old replicas are never overwritten by another policy.
-func mirrorOwner(ctx context.Context, d *db.DB, policyID, destination, sourceStorage int64, sourcePath string) (int64, error) {
+// Serialize ownership decisions across policies sharing a destination.
+func lockTarget(ctx context.Context, tx *db.Tx, p Policy, automatic bool) error {
+	if err := tx.Lock(ctx, p.DestinationID); err != nil {
+		return err
+	}
+	var id int64
+	return tx.QueryRow(ctx, `UPDATE slm_policies SET enabled=enabled WHERE id=? AND revision=? AND enabled
+ AND EXISTS(SELECT 1 FROM storages WHERE id=destination_storage_id AND slm_only)
+ AND (? OR (approved_revision=revision AND action='mirror' AND scan_cursor=?))
+ RETURNING id`, p.ID, p.Revision, !automatic, p.Cursor).Scan(&id)
+}
+
+const activeCopies = ` FROM slm_generations g JOIN slm_jobs j ON j.generation_id=g.id
+ WHERE j.destination_id=? AND j.destination_prefix=? AND j.action='copy'
+ AND j.policy_id IS NOT NULL AND (j.state IN ('pending','running') OR EXISTS(
+ SELECT 1 FROM slm_copies c WHERE c.generation_id=j.generation_id AND c.storage_id=j.destination_id AND c.object_key=j.object_key AND c.state='verified'))`
+
+func mirrorOwner(ctx context.Context, d *db.DB, p Policy, sid int64, name string) (int64, error) {
 	var owner int64
-	err := d.QueryRow(ctx, `SELECT COALESCE(MIN(o.owner), 0) FROM (
-		SELECT j.policy_id AS owner FROM slm_jobs j JOIN slm_generations g ON g.id = j.generation_id
-			WHERE j.destination_id = ? AND j.action = 'copy' AND j.state IN ('pending', 'running') AND j.policy_id IS NOT NULL AND j.policy_id <> ?
-			AND g.source_storage_id = ? AND g.source_path = ?
-		UNION ALL
-		SELECT j.policy_id FROM slm_copies c JOIN slm_generations g ON g.id = c.generation_id JOIN slm_jobs j ON j.generation_id = g.id
-			WHERE c.storage_id = ? AND c.state = 'verified' AND j.policy_id IS NOT NULL AND j.policy_id <> ?
-			AND g.source_storage_id = ? AND g.source_path = ?
-	) o`, destination, policyID, sourceStorage, sourcePath, destination, policyID, sourceStorage, sourcePath).Scan(&owner)
+	err := d.QueryRow(ctx, "SELECT COALESCE(MIN(j.policy_id),0)"+activeCopies+" AND j.policy_id<>? AND g.source_storage_id=? AND g.source_path=?", p.DestinationID, p.DestinationPrefix, p.ID, sid, name).Scan(&owner)
 	return owner, err
 }
 
-// mirrorCovered reports whether destination already holds, or this policy already queued, the current content of a source path.
-// Content is identified by size and mtime: a changed source gets a new replica and the old replica stays.
-func mirrorCovered(ctx context.Context, d *db.DB, policyID, destination, sourceStorage int64, sourcePath string, size, mtime int64) (bool, error) {
-	var n int
-	err := d.QueryRow(ctx, `SELECT
-		(SELECT COUNT(*) FROM slm_copies c JOIN slm_generations g ON g.id = c.generation_id
-			WHERE c.storage_id = ? AND c.state = 'verified' AND g.source_storage_id = ? AND g.source_path = ? AND g.size = ? AND g.created_at = ?)
-		+ (SELECT COUNT(*) FROM slm_jobs j JOIN slm_generations g ON g.id = j.generation_id
-			WHERE j.destination_id = ? AND j.policy_id = ? AND j.action = 'copy' AND j.state IN ('pending', 'running')
-			AND g.source_storage_id = ? AND g.source_path = ? AND g.size = ? AND g.created_at = ?)`,
-		destination, sourceStorage, sourcePath, size, mtime,
-		destination, policyID, sourceStorage, sourcePath, size, mtime).Scan(&n)
-	return n > 0, err
+const candidates = `SELECT f.id,f.storage_id,f.path,f.size,f.mtime,f.etag,
+ COALESCE((SELECT MIN(j.policy_id)` + activeCopies + ` AND j.policy_id<>? AND g.source_storage_id=f.storage_id AND g.source_path=f.path),0),
+ EXISTS(SELECT 1 FROM slm_jobs j
+ WHERE j.policy_id=? AND j.action='copy' AND j.destination_id=? AND j.destination_prefix=?
+ AND j.generation_id IN (SELECT g.id FROM slm_generations g WHERE g.source_storage_id=f.storage_id AND g.source_path=f.path AND g.source_etag=f.etag)
+ AND (j.state IN ('pending','running') OR EXISTS(SELECT 1 FROM slm_copies c WHERE c.generation_id=j.generation_id AND c.storage_id=j.destination_id AND c.object_key=j.object_key AND c.state='verified')))
+ FROM filecache f JOIN storages s ON s.id=f.storage_id WHERE NOT f.is_dir AND NOT s.slm_only`
+
+func insertCopy(ctx context.Context, tx *db.Tx, p Policy, e files.Entry, key string) error {
+	var generation int64
+	action, prefix, tag := "copy", "slm-mirror", e.ETag
+	if p.Action == "tier" {
+		action, prefix, tag = "tier", "slm-tier", ""
+	}
+	err := tx.QueryRow(ctx, `INSERT INTO slm_generations(size,sha256,created_at,state,source_storage_id,source_path,source_etag)
+ SELECT ?,'',?,'ready',?,?,? WHERE NOT EXISTS(SELECT 1 FROM slm_jobs WHERE dedupe_key=?) RETURNING id`, e.Size, e.MTime, e.StorageID, e.Path, tag, key).Scan(&generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	object := path.Join(p.DestinationPrefix, fmt.Sprintf("%s-%d-%s", prefix, generation, path.Base(e.Path)))
+	_, err = tx.Exec(ctx, `INSERT INTO slm_jobs(dedupe_key,generation_id,action,destination_id,policy_revision,state,next_run,object_key,policy_id,destination_prefix)
+ VALUES(?,?,?,?,?,'pending',0,?,?,?)`, key, generation, action, p.DestinationID, p.Revision, object, p.ID, p.DestinationPrefix)
+	return err
 }
 
 // MirrorScheduler creates one durable copy job per configured destination after a successful primary write.

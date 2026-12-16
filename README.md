@@ -74,6 +74,14 @@ You get a span and the standard `http.server.*` metrics (duration, sizes) for ev
 
 SLM adds `ncclone.slm.jobs` with `action` (`copy` or `tier`) and `result` (`done` or `failed`) attributes, plus `ncclone.slm.bytes` with the action attribute. These attributes are bounded; paths, users, storage IDs and object keys are never metric labels. Alert when failed jobs stay nonzero for 15 minutes, when failures exceed 5 in 10 minutes, or when bytes increase without completed jobs. Use `ncclone.slm.bytes` as the transfer-volume signal for provider cost budgets. OTLP export is the delivery path; alert routing and budget notifications belong in the collector or monitoring system.
 
+### Continuous mirror policies
+
+Enable `slm.worker: true`, choose an SLM-only destination, and approve a fresh mirror preview. Approval covers future matching files for that revision. Existing policies require fresh approval after upgrading. Saving an edit requires another approval. Pausing stops scheduling while queued copies finish.
+
+The worker scans filecache at startup and every minute in pages of 1,000 files. Changes made outside ncclone require a folder refresh or mount rescan first. Copy lag depends on scan duration and worker backlog. The optional destination prefix is relative to the storage root. Different prefixes can share one destination.
+
+Overwrites and renames create new replicas. Deleting a source keeps its backups. Monitor retained bytes in Admin because older replicas remain until explicit cleanup. Tiering and retirement stay manual.
+
 ## SLM deferred scope
 
 Phase 10 keeps these capabilities out of the default product. Future priority is: encryption and key management; immutability and recovery; credential separation and independent workers; then filesystem integration, audit retention and compression. Each needs a separate design, threat model, migration plan, cost estimate and approval. Operational job records remain required. Deduplication is out of scope. Current placement remains unencrypted and source retirement remains explicit and approval-bound.

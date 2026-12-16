@@ -106,6 +106,8 @@ func slmPolicy(cfgPath string, args []string, out io.Writer) error {
 		action := fs.String("action", "", "policy action")
 		glob := fs.String("glob", "", "filename glob")
 		prefix := fs.String("prefix", "", "path prefix")
+		destination := fs.Int64("destination-storage-id", 0, "SLM-only destination storage ID")
+		destinationPrefix := fs.String("destination-prefix", "", "subdirectory inside destination storage")
 		size := fs.Int64("size-gte", 0, "minimum size")
 		priority := fs.Int("priority", 0, "policy priority")
 		grace := fs.Int("grace-days", 14, "retirement grace after last access")
@@ -115,7 +117,7 @@ func slmPolicy(cfgPath string, args []string, out io.Writer) error {
 		if *action == "" {
 			return errors.New("-action is required")
 		}
-		p, err := slm.SavePolicy(ctx, d, slm.Policy{Action: *action, Glob: *glob, PathPrefix: *prefix, SizeGTE: *size, Priority: *priority, GraceDays: *grace})
+		p, err := slm.SavePolicy(ctx, d, slm.Policy{Action: *action, Glob: *glob, PathPrefix: *prefix, DestinationID: *destination, DestinationPrefix: *destinationPrefix, SizeGTE: *size, Priority: *priority, GraceDays: *grace})
 		if err != nil {
 			return err
 		}

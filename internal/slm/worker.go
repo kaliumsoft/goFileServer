@@ -10,7 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"path"
+	"strings"
 	"time"
 
 	"ncclone/internal/db"
@@ -40,10 +43,16 @@ type Worker struct {
 }
 
 func (w Worker) Run(ctx context.Context, owner string) {
+	done := make(chan struct{})
+	go func() { defer close(done); w.reconcile(ctx) }()
+	defer func() { <-done }()
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for {
 		w.drain(ctx, owner)
+		if err := resumeDeletions(ctx, w.Queue.DB); err != nil && ctx.Err() == nil {
+			slog.Warn("resume mirror deletion", "err", err)
+		}
 		if err := w.CleanupAbandoned(ctx, 24*time.Hour); err != nil && ctx.Err() == nil {
 			slog.Warn("SLM abandoned upload cleanup", "err", err)
 		}
@@ -120,9 +129,10 @@ func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
 	if err != nil || job == nil {
 		return false, err
 	}
+	retryAt := func() time.Time { return time.Now().Add(time.Minute << min(job.Attempts-1, 6)) }
 	if job.Action == "delete" || job.Action == "break" {
 		if err := w.delete(ctx, job); err != nil {
-			if failErr := w.Queue.Fail(ctx, job, time.Now().Add(time.Minute), err.Error()); failErr != nil {
+			if failErr := w.Queue.Fail(ctx, job, retryAt(), err.Error()); failErr != nil {
 				return true, errors.Join(err, failErr)
 			}
 			return true, err
@@ -138,11 +148,14 @@ func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
 	if job.Action != "copy" && job.Action != "tier" {
 		err := fmt.Errorf("unsupported SLM action %q", job.Action)
 		slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
-		return true, w.Queue.Fail(ctx, job, time.Now().Add(time.Minute), err.Error())
+		return true, w.Queue.Fail(ctx, job, retryAt(), err.Error())
 	}
 	if err := w.copy(ctx, job); err != nil {
+		if errors.Is(err, errSuperseded) {
+			return true, w.Queue.updateClaim(ctx, job, StateFailed, err.Error())
+		}
 		slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
-		if failErr := w.Queue.Fail(ctx, job, time.Now().Add(time.Minute), err.Error()); failErr != nil {
+		if failErr := w.Queue.Fail(ctx, job, retryAt(), err.Error()); failErr != nil {
 			return true, errors.Join(err, failErr)
 		}
 		return true, err
@@ -163,16 +176,28 @@ func (w Worker) delete(ctx context.Context, job *Job) error {
 	return err
 }
 
+var errSuperseded = errors.New("source superseded")
+
 func (w Worker) copy(ctx context.Context, job *Job) error {
 	var sourceStorage int64
-	var sourcePath, expectedHash string
+	var sourcePath, expectedHash, tag string
 	var expectedSize int64
-	if err := w.Queue.DB.QueryRow(ctx, `SELECT COALESCE(source_storage_id, 0), source_path, size, sha256 FROM slm_generations WHERE id = ?`, job.GenerationID).
-		Scan(&sourceStorage, &sourcePath, &expectedSize, &expectedHash); err != nil {
+	if err := w.Queue.DB.QueryRow(ctx, `SELECT COALESCE(source_storage_id, 0), source_path, size, sha256,source_etag FROM slm_generations WHERE id = ?`, job.GenerationID).
+		Scan(&sourceStorage, &sourcePath, &expectedSize, &expectedHash, &tag); err != nil {
 		return err
 	}
 	if sourceStorage == 0 || sourcePath == "" || job.ObjectKey == "" {
 		return fmt.Errorf("SLM job %d has incomplete source or destination", job.ID)
+	}
+	if tag != "" {
+		var current string
+		err := w.Queue.DB.QueryRow(ctx, "SELECT etag FROM filecache WHERE storage_id=? AND path=?", sourceStorage, sourcePath).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && current != tag {
+			return errSuperseded
+		}
+		if err != nil {
+			return err
+		}
 	}
 	src, err := w.Files.Open(ctx, sourceStorage, sourcePath)
 	if err != nil {
@@ -182,6 +207,15 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 	dst, err := w.Files.Backend(ctx, job.DestinationID)
 	if err != nil {
 		return err
+	}
+	if _, local := dst.(*storage.Local); local && path.Dir(job.ObjectKey) != "." {
+		var dir string
+		for _, part := range strings.Split(path.Dir(job.ObjectKey), "/") {
+			dir = path.Join(dir, part)
+			if err := dst.Mkdir(ctx, dir); err != nil && !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+		}
 	}
 	if multipart, ok := dst.(storage.Multipart); ok && expectedSize >= 16<<20 {
 		digest, err := w.copyMultipart(ctx, job, src, multipart, expectedSize)
@@ -209,6 +243,26 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 		return err
 	}
 	err = w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
+		if tag != "" {
+			if err := tx.Lock(ctx, sourceStorage); err != nil {
+				return err
+			}
+		}
+		var valid bool
+		if err := tx.QueryRow(ctx, `UPDATE slm_jobs SET fence=fence WHERE id=? AND state='running' AND fence=? AND lease_owner=? RETURNING TRUE`, job.ID, job.Fence, job.LeaseOwner).Scan(&valid); errors.Is(err, sql.ErrNoRows) {
+			return ErrStaleJob
+		} else if err != nil {
+			return err
+		}
+
+		if tag != "" {
+			if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM filecache WHERE storage_id=? AND path=? AND etag=?)", sourceStorage, sourcePath, tag).Scan(&valid); err != nil {
+				return err
+			}
+			if !valid {
+				return errSuperseded
+			}
+		}
 		var copyID int64
 		if err := tx.QueryRow(ctx, `INSERT INTO slm_copies
 			(generation_id, storage_id, object_key, object_version, role, state, verified_at, method)
@@ -228,6 +282,11 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 		_, err = tx.Exec(ctx, `INSERT INTO slm_manifest_events (generation_id, revision, payload, published_at) VALUES (?, ?, ?, ?) ON CONFLICT (generation_id, revision) DO NOTHING`, job.GenerationID, revision, string(payload), time.Now().Unix())
 		return err
 	})
+	if errors.Is(err, errSuperseded) {
+		if cleanupErr := dst.Remove(ctx, job.ObjectKey); cleanupErr != nil {
+			return cleanupErr
+		}
+	}
 	if err == nil {
 		slmBytes.Add(ctx, expectedSize, metric.WithAttributes(attribute.String("action", job.Action)))
 	}

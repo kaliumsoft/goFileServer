@@ -98,23 +98,14 @@
     source_scope: "Source scope",
     storage_id: "Source storage ID",
     destination_storage_id: "Destination storage ID",
+    destination_prefix: "Destination prefix",
     glob: "Filename glob",
     path_prefix: "Path prefix",
     priority: "Priority",
     minimum_copies: "Minimum verified copies",
     grace_days: "Retirement grace days"
   };
-  var storageOptions = document.querySelectorAll("#slmd option");
   document.querySelectorAll(".slm-controls details form").forEach(function (form) {
-    ["storage_id", "destination_storage_id"].forEach(function (name) {
-      var old = form.querySelector("[name='" + name + "']");
-      if (!old || !storageOptions.length) return;
-      var select = document.createElement("select");
-      select.name = name;
-      Array.from(storageOptions).forEach(function (option) { select.append(option.cloneNode(true)); });
-      select.value = old.value;
-      old.replaceWith(select);
-    });
     var source = form.querySelector("[name='source_scope']");
     if (source && source.tagName !== "SELECT") {
       var select = document.createElement("select");

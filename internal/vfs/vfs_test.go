@@ -1046,3 +1046,14 @@ func TestUpdateMountSLMFlag(t *testing.T) {
 		t.Fatal("unset flag not saved")
 	}
 }
+
+func TestHiddenMirrorGroup(t *testing.T) {
+	f := newFixture(t)
+	g, err := f.s.Users.CreateGroup(f.ctx, "debuggers")
+	f.must(err)
+	f.must(f.s.Users.SetGroups(f.ctx, f.b.ID, []int64{g.ID}))
+	f.must(f.s.AddMount(f.ctx, "Mirror", t.TempDir(), "group", "debuggers", true, true))
+	if f.visible(f.b, "Mirror") {
+		t.Fatal("group bypassed SLM restriction")
+	}
+}

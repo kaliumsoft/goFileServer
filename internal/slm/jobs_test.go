@@ -46,9 +46,27 @@ func TestQueueDeduplicatesClaimsAndRejectsStaleCompletion(t *testing.T) {
 	if err != nil || b.ID != a.ID {
 		t.Fatalf("dedupe: a=%+v b=%+v err=%v", a, b, err)
 	}
-	claimed, err := q.Claim(ctx, "worker-a", time.Minute)
-	if err != nil || claimed == nil {
-		t.Fatalf("claim: %+v %v", claimed, err)
+	type result struct {
+		job *Job
+		err error
+	}
+	results := make(chan result, 2)
+	start := make(chan struct{})
+	for _, owner := range []string{"worker-a", "worker-c"} {
+		go func() {
+			<-start
+			job, err := q.Claim(ctx, owner, time.Minute)
+			results <- result{job, err}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil || second.err != nil || (first.job == nil) == (second.job == nil) {
+		t.Fatalf("expected one successful claim: %+v %+v", first, second)
+	}
+	claimed := first.job
+	if claimed == nil {
+		claimed = second.job
 	}
 	if again, err := q.Claim(ctx, "worker-b", time.Minute); err != nil || again != nil {
 		t.Fatalf("claimed twice: %+v %v", again, err)

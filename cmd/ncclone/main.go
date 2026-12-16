@@ -125,7 +125,12 @@ func run(cfgPath string) error {
 	go watchStop(ctx, cfg.DataDir, stop)
 	return serve(ctx, srv, func(ctx context.Context) {
 		if cfg.SLM.Worker {
-			go (slm.Worker{Queue: slm.Queue{DB: d}, Files: ap.files}).Run(ctx, ap.files.InstanceID)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				(slm.Worker{Queue: slm.Queue{DB: d}, Files: ap.files}).Run(ctx, ap.files.InstanceID)
+			}()
+			defer func() { <-done }()
 		}
 		janitor(ctx, store, uploadDir, cfg.DataDir, ap.prune, ap.files.RetrySkipped)
 	})
