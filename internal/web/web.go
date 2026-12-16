@@ -58,6 +58,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	h.initOIDC(mux)
 	h.registerShares(mux)
 	h.registerAdmin(mux)
+	h.registerSLMAdmin(mux)
 	h.registerLifecycle(mux)
 	h.registerAccount(mux)
 	h.registerSearch(mux)

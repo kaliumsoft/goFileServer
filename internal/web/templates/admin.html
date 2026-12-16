@@ -11,7 +11,27 @@
   <a href="{{.BasePath}}/admin?tab=folders"{{if eq .Tab "folders"}} aria-current="page"{{end}}>Group folders</a>
   <a href="{{.BasePath}}/admin?tab=mounts"{{if eq .Tab "mounts"}} aria-current="page"{{end}}>Mounts</a>
   <a href="{{.BasePath}}/admin?tab=sso"{{if eq .Tab "sso"}} aria-current="page"{{end}}>Single sign-on</a>
+  <a href="{{.BasePath}}/admin?tab=slm"{{if eq .Tab "slm"}} aria-current="page"{{end}}>Storage lifecycle</a>
 </nav>
+
+{{if eq .Tab "slm"}}
+<section aria-label="Storage lifecycle management">
+<p class="muted">Create policy previews before approving tier or retirement actions. Destructive retirement remains approval-bound.</p>
+<form method="post" action="{{.BasePath}}/api/admin/slm/policies">
+  <div class="form-grid">
+    <div class="field"><label for="slma">Action</label><select id="slma" name="action"><option value="mirror">Mirror</option><option value="tier">Tier</option><option value="retire">Retire</option></select></div>
+    <div class="field"><label for="slmg">Filename glob</label><input id="slmg" name="glob" placeholder="*.jpg"></div>
+    <div class="field"><label for="slmp">Priority</label><input id="slmp" name="priority" type="number" value="0"></div>
+    <div class="field"><label for="slmm">Minimum verified copies</label><input id="slmm" name="minimum_copies" type="number" min="1" value="1"></div>
+  </div>
+  <div class="form-actions"><button type="submit">Save policy</button></div>
+</form>
+{{if .SLMPolicies}}<table class="data-table"><caption>Saved SLM policies</caption><thead><tr><th>ID</th><th>Revision</th><th>Action</th><th>Match</th><th>Priority</th><th>Copies</th><th>Controls</th></tr></thead><tbody>
+{{range .SLMPolicies}}<tr><td>{{.ID}}</td><td>{{.Revision}}</td><td>{{.Action}}</td><td>{{.Glob}}</td><td>{{.Priority}}</td><td>{{.MinimumCopies}}</td><td>Use API to create preview</td></tr>{{end}}
+</tbody></table>{{else}}<p class="muted">No SLM policies yet.</p>{{end}}
+<p class="muted">The JSON API supports policy previews and approvals at <code>/api/admin/slm/</code>.</p>
+</section>
+{{end}}
 
 {{if eq .Tab "users"}}
 <section aria-label="Users">
