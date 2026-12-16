@@ -100,4 +100,7 @@ func TestRetirePreservesIdentityAndReadsThroughReplica(t *testing.T) {
 	if err != nil || string(b) != "tiered" {
 		t.Fatalf("replica read = %q, err = %v", b, err)
 	}
+	if err := fs.PromoteCached(ctx, source, "note.txt", generation); err != nil {
+		t.Fatalf("promote cached generation: %v", err)
+	}
 }
