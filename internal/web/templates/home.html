@@ -1,4 +1,15 @@
 {{template "head" "Home · ncclone"}}
+<dialog id="upload-conflict" aria-labelledby="upload-conflict-title" aria-describedby="upload-conflict-description">
+  <form method="dialog">
+    <h2 id="upload-conflict-title">File already exists</h2>
+    <p id="upload-conflict-description"><strong id="upload-conflict-path"></strong> already exists. Your choice applies to all matching files in this upload. Cancel stops the upload and keeps files already uploaded.</p>
+    <div class="dialog-actions">
+      <button class="secondary" value="cancel">Cancel</button>
+      <button value="skip" autofocus>Skip existing</button>
+      <button class="danger" value="overwrite">Overwrite</button>
+    </div>
+  </form>
+</dialog>
 <main class="files-shell" data-file-manager data-dav-url="{{.CurrentDAV}}" data-dav-root="{{.DAVRoot}}" data-view-path="{{.ViewPath}}" data-total="{{.Total}}" data-query="{{.Query}}" data-zip-url="{{.BasePath}}/zip" data-favorite-url="{{.BasePath}}/favorites" data-thumb-url="{{.BasePath}}/thumb">
 {{template "header" .}}
 <nav class="breadcrumbs" aria-label="Breadcrumb"><ol>

@@ -5,6 +5,8 @@ Last updated: 2026-12-16.
 
 ## Current state
 
+- Browser uploads prompt once per batch on the first existing file. Skip existing checks remaining paths with HEAD and keeps conditional PUT protection. Overwrite replaces matching files across the batch. Cancel stops further uploads and keeps completed files. Firefox verified all three choices against a local server.
+
 - Continuous mirrors now process committed file and subtree changes through the existing approved copy queue. Local sources use recursive fsnotify watches with a 400 ms debounce. Source selection refreshes every five seconds. Event processing leaves the periodic scan cursor alone.
 - Continuous mirror checks passed on both databases, including restart scanning, the 1,000-row boundary, revision approval, prefix isolation and late copy deletion. Five focused race tests passed. Browser, live S3 and large-scale performance remain unchecked for this change.
 - Release 0.0.12 published from squash commit 24ca966 (#16). Docker smoke test passed. Ansible pins ghcr.io/mbartsch/gofileserver:0.0.12. Deployment pending.
