@@ -79,7 +79,7 @@ func TestMountCmd(t *testing.T) {
 	}
 	var out bytes.Buffer
 	err := offline(cfg, func(ctx context.Context, _ *users.Service, vs *vfs.Service) error {
-		if err := vs.AddMount(ctx, "Team", shared, "all", "", false); err != nil {
+		if err := vs.AddMount(ctx, "Team", shared, "all", "", false, false); err != nil {
 			return err
 		}
 		if err := mountRun(ctx, vs, []string{"list"}, &out); err != nil || !strings.Contains(out.String(), "\tTeam\teveryone\tread-write\t"+shared) {

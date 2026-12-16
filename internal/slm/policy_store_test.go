@@ -61,6 +61,9 @@ func TestSavePolicyRejectsExactDuplicate(t *testing.T) {
 	if err := d.QueryRow(ctx, `INSERT INTO storages (kind, config) VALUES ('local', '{}') RETURNING id`).Scan(&destination); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := d.Exec(ctx, `UPDATE storages SET slm_only = TRUE WHERE id = ?`, destination); err != nil {
+		t.Fatal(err)
+	}
 	p := Policy{Action: "tier", SourceScope: "storage", StorageID: source, DestinationID: destination, Glob: "*.jpg"}
 	if _, err := SavePolicy(ctx, d, p); err != nil {
 		t.Fatal(err)

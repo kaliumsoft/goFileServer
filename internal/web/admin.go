@@ -137,7 +137,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 	if adminTab(r) == "slm" {
 		slmPolicies, _ = slm.ListAllPolicies(ctx, h.Files.DB)
 		slmPlans, _ = slm.ListPlans(ctx, h.Files.DB)
-		if rows, err := h.Files.DB.Query(ctx, `SELECT id, kind, config FROM storages ORDER BY id`); err == nil {
+		if rows, err := h.Files.DB.Query(ctx, `SELECT id, kind, config FROM storages WHERE slm_only ORDER BY id`); err == nil {
 			defer rows.Close()
 			for rows.Next() {
 				var id int64
@@ -255,9 +255,9 @@ func (h *Handler) mountCreate(r *http.Request) (int, error) {
 			Endpoint: strings.TrimSpace(r.FormValue("endpoint")), Bucket: strings.TrimSpace(r.FormValue("bucket")), Prefix: r.FormValue("prefix"),
 			AccessKey: r.FormValue("access_key"), SecretKey: r.FormValue("secret_key"), Region: r.FormValue("region"),
 			UseSSL: r.FormValue("use_ssl") != "", PathStyle: r.FormValue("path_style") != "",
-		}, r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "")
+		}, r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
 	} else {
-		err = h.FS.AddMount(r.Context(), r.FormValue("point"), r.FormValue("root"), r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "")
+		err = h.FS.AddMount(r.Context(), r.FormValue("point"), r.FormValue("root"), r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
 	}
 	if err != nil || r.FormValue("scan") == "" {
 		return -1, err

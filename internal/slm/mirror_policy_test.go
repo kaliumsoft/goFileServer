@@ -45,6 +45,9 @@ func newMirrorFixture(t *testing.T) mirrorFixture {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := d.Exec(ctx, `UPDATE storages SET slm_only = TRUE WHERE id IN (?, ?)`, f.destA, f.destB); err != nil {
+		t.Fatal(err)
+	}
 	return f
 }
 
