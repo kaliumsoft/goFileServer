@@ -316,14 +316,14 @@ func TestUpdateMountPath(t *testing.T) {
 		t.Fatal("old path not served")
 	}
 	ms, _ := f.s.Mounts(f.ctx)
-	f.must(f.s.UpdateMount(f.ctx, ms[0].ID, "Team", newDir, "all", "", false))
+	f.must(f.s.UpdateMount(f.ctx, ms[0].ID, "Team", newDir, "all", "", false, false))
 	if !f.visible(f.b, "Team/new.txt") || f.visible(f.b, "Team/old.txt") {
 		t.Fatal("mount still serves the old path")
 	}
-	if err := f.s.UpdateMount(f.ctx, ms[0].ID, "Team", "relative", "all", "", false); !errors.Is(err, ErrInvalidMount) {
+	if err := f.s.UpdateMount(f.ctx, ms[0].ID, "Team", "relative", "all", "", false, false); !errors.Is(err, ErrInvalidMount) {
 		t.Fatalf("relative path: %v", err)
 	}
-	if err := f.s.UpdateMount(f.ctx, 9999, "X", newDir, "all", "", false); !errors.Is(err, files.ErrNotExist) {
+	if err := f.s.UpdateMount(f.ctx, 9999, "X", newDir, "all", "", false, false); !errors.Is(err, files.ErrNotExist) {
 		t.Fatalf("unknown mount: %v", err)
 	}
 	// S3: the prefix changes, the endpoint and keys stay.
@@ -335,7 +335,7 @@ func TestUpdateMountPath(t *testing.T) {
 			s3 = m
 		}
 	}
-	f.must(f.s.UpdateMount(f.ctx, s3.ID, "Bucket", "/x/y/", "all", "", false))
+	f.must(f.s.UpdateMount(f.ctx, s3.ID, "Bucket", "/x/y/", "all", "", false, false))
 	var raw string
 	ms, _ = f.s.Mounts(f.ctx)
 	for _, m := range ms {
@@ -1020,5 +1020,29 @@ func TestActivityOffRecordsNothing(t *testing.T) {
 		if e.Path == "quiet" {
 			t.Fatalf("event recorded with activity off: %+v", e)
 		}
+	}
+}
+
+func TestUpdateMountSLMFlag(t *testing.T) {
+	f := newFixture(t)
+	oldDir, newDir := t.TempDir(), t.TempDir()
+	f.must(f.s.AddMount(f.ctx, "Team", oldDir, "all", "", false, false))
+	ms, _ := f.s.Mounts(f.ctx)
+	id := ms[0].ID
+	if ms[0].SLMOnly {
+		t.Fatal("new mount is SLM-only")
+	}
+	f.must(f.s.UpdateMount(f.ctx, id, "Team", oldDir, "all", "", false, true))
+	if ms, _ = f.s.Mounts(f.ctx); !ms[0].SLMOnly {
+		t.Fatal("set flag not saved")
+	}
+	// A path change creates a new storage row; the flag must carry over.
+	f.must(f.s.UpdateMount(f.ctx, id, "Team", newDir, "all", "", false, true))
+	if ms, _ = f.s.Mounts(f.ctx); !ms[0].SLMOnly {
+		t.Fatal("flag lost on path change")
+	}
+	f.must(f.s.UpdateMount(f.ctx, id, "Team", newDir, "all", "", false, false))
+	if ms, _ = f.s.Mounts(f.ctx); ms[0].SLMOnly {
+		t.Fatal("unset flag not saved")
 	}
 }

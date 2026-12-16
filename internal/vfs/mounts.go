@@ -101,7 +101,8 @@ func (s *Service) scope(ctx context.Context, scopeKind, scopeName string) (uid, 
 // UpdateMount changes where a mount appears, who sees it, whether it is read-only and its path:
 // the local folder, or the folder (prefix) inside an S3 bucket. Endpoint, bucket and keys stay: unmount and re-add to change them.
 // Files only in the old path leave the tree (they stay where they were). Shares and trash entries of those files stop working.
-func (s *Service) UpdateMount(ctx context.Context, id int64, point, path, scopeKind, scopeName string, readOnly bool) error {
+// slmOnly hides the mount from users; it is stored on the storage row.
+func (s *Service) UpdateMount(ctx context.Context, id int64, point, path, scopeKind, scopeName string, readOnly, slmOnly bool) error {
 	unlock, lerr := s.lock(ctx, metaLock)
 	if lerr != nil {
 		return lerr
@@ -141,9 +142,11 @@ func (s *Service) UpdateMount(ctx context.Context, id int64, point, path, scopeK
 			// The old storage row stays, like after DeleteMount.
 			cfg[key] = path
 			b, _ := json.Marshal(cfg)
-			if err := tx.QueryRow(ctx, `INSERT INTO storages (kind, config) VALUES (?, ?) RETURNING id`, kind, string(b)).Scan(&sid); err != nil {
+			if err := tx.QueryRow(ctx, `INSERT INTO storages (kind, config, slm_only) VALUES (?, ?, ?) RETURNING id`, kind, string(b), slmOnly).Scan(&sid); err != nil {
 				return err
 			}
+		} else if _, err := tx.Exec(ctx, `UPDATE storages SET slm_only = ? WHERE id = ?`, slmOnly, sid); err != nil {
+			return err
 		}
 		_, err := tx.Exec(ctx, `UPDATE mounts SET storage_id = ?, mount_point = ?, user_id = ?, group_id = ?, read_only = ? WHERE id = ?`, sid, point, uid, gid, readOnly, id)
 		return err
