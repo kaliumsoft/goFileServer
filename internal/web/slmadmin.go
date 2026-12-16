@@ -33,9 +33,30 @@ func (h *Handler) registerSLMAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}", h.slmPolicySaveAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/toggle", h.slmPolicyToggleAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/delete", h.slmPolicyDeleteAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}/break", h.slmPolicyBreakAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans", h.slmPlanAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans/{id}/approve", h.slmPlanApproveAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans/{id}/delete", h.slmPlanDeleteAPI)
+}
+
+func (h *Handler) slmPolicyBreakAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := r.ParseForm(); err != nil || r.FormValue("confirm") != "break" {
+		http.Error(w, "confirmation required", http.StatusBadRequest)
+		return
+	}
+	if err := slm.BreakMirror(r.Context(), h.Files.DB, h.Files, id, true); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
 }
 
 func (h *Handler) slmPolicyToggleAPI(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +87,26 @@ func (h *Handler) slmPolicyDeleteAPI(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if r.FormValue("delete_mirrors") == "1" {
+		if r.FormValue("confirm") != "delete_mirrors" {
+			http.Error(w, "confirmation required", http.StatusBadRequest)
+			return
+		}
+		if err := slm.QueueMirrorDeletion(r.Context(), h.Files.DB, id, true); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if _, err := h.Files.DB.Exec(r.Context(), `DELETE FROM slm_plans WHERE policy_id = ?`, id); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
 		return
 	}
 	if err := slm.DeletePolicy(r.Context(), h.Files.DB, id); err != nil {
@@ -169,7 +210,8 @@ func (h *Handler) slmPlanDeleteAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) slmPlanAPI(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.slmAdmin(w, r, true); !ok {
+	id, ok := h.slmAdmin(w, r, true)
+	if !ok {
 		return
 	}
 	var in struct {
@@ -204,6 +246,10 @@ func (h *Handler) slmPlanAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	plan, err := slm.CreatePlan(r.Context(), h.Files.DB, p, entries)
 	if err != nil {
+		if !jsonRequest {
+			h.renderAdmin(w, r, id, err.Error(), http.StatusBadRequest)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -241,6 +287,10 @@ func (h *Handler) slmPlanApproveAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := slm.ApprovePlan(r.Context(), h.Files.DB, planID, p, entries, id.User.ID); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := slm.EnqueueApprovedPlan(r.Context(), h.Files.DB, planID); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	if r.Header.Get("Content-Type") != "application/json" {

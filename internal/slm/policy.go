@@ -58,10 +58,14 @@ func Evaluate(entries []files.Entry, policies []Policy) ([]Decision, error) {
 	decisions := make([]Decision, 0, len(entries))
 	for _, entry := range entries {
 		var selected *Policy
+		var mirrorPolicies []int64
 		for i := range policies {
 			p := &policies[i]
 			if !matches(*p, entry) {
 				continue
+			}
+			if p.Action == "mirror" {
+				mirrorPolicies = append(mirrorPolicies, p.ID)
 			}
 			if selected == nil || p.Priority > selected.Priority || (p.Priority == selected.Priority && specificity(*p) > specificity(*selected)) {
 				selected = p
@@ -70,6 +74,9 @@ func Evaluate(entries []files.Entry, policies []Policy) ([]Decision, error) {
 			if p.Priority == selected.Priority && specificity(*p) == specificity(*selected) && p.Action != selected.Action {
 				return nil, fmt.Errorf("conflicting policies for %s", entry.Path)
 			}
+		}
+		if len(mirrorPolicies) > 1 {
+			return nil, fmt.Errorf("object %s matches mirror policies %d and %d", entry.Path, mirrorPolicies[0], mirrorPolicies[1])
 		}
 		if selected != nil {
 			decisions = append(decisions, Decision{EntryID: entry.ID, Storage: entry.StorageID, Path: entry.Path, Action: selected.Action, Priority: selected.Priority})

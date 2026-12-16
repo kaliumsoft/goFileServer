@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
+	"strconv"
 	"time"
 
 	"ncclone/internal/db"
@@ -76,5 +78,13 @@ func RetireVerifiedGeneration(ctx context.Context, d *db.DB, fs *files.Service, 
 }
 
 func graceExpired(now, anchor time.Time, days int) bool {
-	return days > 0 && !now.Before(anchor.Add(time.Duration(days)*24*time.Hour))
+	return days > 0 && !now.Before(anchor.Add(time.Duration(float64(days)*24*float64(time.Hour)/slmTimeScale())))
+}
+
+func slmTimeScale() float64 {
+	scale, err := strconv.ParseFloat(os.Getenv("NCCLONE_SLM_TIME_SCALE"), 64)
+	if err != nil || scale < 1 {
+		return 1
+	}
+	return scale
 }

@@ -51,6 +51,13 @@ type StoredPlan struct {
 	Plan
 	ApprovedAt    int64 `json:"approved_at"`
 	DecisionCount int   `json:"decision_count"`
+	JobPending    int
+	JobRunning    int
+	JobDone       int
+	JobFailed     int
+	JobSkipped    int
+	JobErrors     []string
+	RunDate       string `json:"run_date"`
 }
 
 func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
@@ -67,6 +74,9 @@ func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
 			return nil, err
 		}
 		p.ApprovedAt = approved.Int64
+		if approved.Valid {
+			p.RunDate = time.Unix(approved.Int64, 0).UTC().Format("2006-01-02 15:04 UTC")
+		}
 		var summary string
 		if err := d.QueryRow(ctx, `SELECT summary FROM slm_plans WHERE id = ?`, p.ID).Scan(&summary); err != nil {
 			return nil, err
@@ -76,6 +86,39 @@ func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
 			return nil, err
 		}
 		p.DecisionCount = len(decisions)
+		jobRows, err := d.Query(ctx, `SELECT state, last_error FROM slm_jobs WHERE dedupe_key LIKE ? ORDER BY id`, fmt.Sprintf("slm-plan-%d-%%", p.ID))
+		if err != nil {
+			return nil, err
+		}
+		for jobRows.Next() {
+			var state, lastError string
+			if err := jobRows.Scan(&state, &lastError); err != nil {
+				jobRows.Close()
+				return nil, err
+			}
+			switch state {
+			case StatePending:
+				p.JobPending++
+			case StateRunning:
+				p.JobRunning++
+			case StateDone:
+				p.JobDone++
+			case StateFailed:
+				p.JobFailed++
+			}
+			if lastError != "" && len(p.JobErrors) < 5 {
+				p.JobErrors = append(p.JobErrors, lastError)
+			}
+		}
+		if err := jobRows.Err(); err != nil {
+			jobRows.Close()
+			return nil, err
+		}
+		jobRows.Close()
+		p.JobSkipped = p.DecisionCount - p.JobPending - p.JobRunning - p.JobDone - p.JobFailed
+		if p.JobSkipped < 0 {
+			p.JobSkipped = 0
+		}
 		plans = append(plans, p)
 	}
 	return plans, rows.Err()
@@ -97,8 +140,8 @@ func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
 	}
 	hasPrefix := strings.TrimSpace(p.PathPrefix) != ""
 	hasGlob := strings.TrimSpace(p.Glob) != ""
-	if hasPrefix == hasGlob {
-		return Policy{}, fmt.Errorf("policy requires exactly one of path prefix or filename glob")
+	if hasPrefix && hasGlob {
+		return Policy{}, fmt.Errorf("policy accepts one selector: path prefix or filename glob")
 	}
 	if p.GraceDays <= 0 {
 		p.GraceDays = 14
@@ -110,6 +153,16 @@ func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
 	selector, err := json.Marshal(p.Selector)
 	if err != nil {
 		return Policy{}, err
+	}
+	var duplicate int64
+	if err := d.QueryRow(ctx, `SELECT COALESCE(MIN(id), 0) FROM slm_policies
+		WHERE action = ? AND source_scope = ? AND COALESCE(storage_id, 0) = ? AND COALESCE(destination_storage_id, 0) = ?
+		AND path_prefix = ? AND glob = ? AND size_gte = ? AND exclude_json = ? AND selector_json = ? AND id <> ?`,
+		p.Action, p.SourceScope, p.StorageID, p.DestinationID, p.PathPrefix, p.Glob, p.SizeGTE, string(excludes), string(selector), p.ID).Scan(&duplicate); err != nil {
+		return Policy{}, err
+	}
+	if duplicate != 0 {
+		return Policy{}, fmt.Errorf("policy duplicates policy %d: same source, destination, and selectors", duplicate)
 	}
 	if p.ID == 0 {
 		p.Revision = 1
@@ -168,6 +221,9 @@ func DeletePolicy(ctx context.Context, d *db.DB, id int64) error {
 	}
 	if plans != 0 {
 		return fmt.Errorf("policy has previews; remove them first")
+	}
+	if _, err := d.Exec(ctx, `UPDATE slm_jobs SET policy_id = NULL WHERE policy_id = ?`, id); err != nil {
+		return err
 	}
 	result, err := d.Exec(ctx, `DELETE FROM slm_policies WHERE id = ?`, id)
 	if err != nil {
