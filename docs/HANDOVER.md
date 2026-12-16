@@ -1,7 +1,7 @@
 # Handover — ncclone
 
 Read this first. Then read `docs/DESIGN.md` (architecture) and `README.md` (how to run).
-Last updated: 2026-12-15.
+Last updated: 2026-12-16.
 
 ## Current state
 - Release 0.0.12 published from squash commit 24ca966 (#16). Docker smoke test passed. Ansible pins ghcr.io/mbartsch/gofileserver:0.0.12. Deployment pending.
@@ -18,7 +18,7 @@ Last updated: 2026-12-15.
 - SLM phase 2 implementation is merged on `devel/v1.0.0`: migrations 012–015 add durable jobs, source metadata, manifest events and multipart checkpoints. The opt-in worker verifies full destination size and SHA-256 read-back before publishing replicas. `ncclone slm manifest export` writes atomic checksummed snapshots; `ncclone slm recover` validates or restores SLM metadata into an empty SQLite database. Lease recovery, stale fencing and terminal multipart cleanup are tested. Reads still use the primary and source deletion remains disabled. Real S3-provider evidence is still pending.
 - SLM phase 3 is merged on `devel/v1.0.0`: PRs #31, #32 and #34 enqueue configured mirrors, recover durable backlogs and fail over reads only to verified copies of the newest generation. A missing verified copy fails closed rather than serving stale data. Source deletion remains disabled.
 - SLM phases 4 and 5 are complete on `devel/v1.0.0`: PRs #36, #40, #50, #52, #53 and #54 add persisted policy evaluation, nested selectors, CLI previews and approvals, durable pins, and minimum verified-copy constraints. PRs #37, #43, #51 and #55 add guarded tiering, transparent verified-replica reads, policy-selected tier jobs, approval-bound retirement, and a test proving physical cutover preserves file identity and reads through the replica. Automatic destructive retirement remains disabled; explicit approved retirement is required. Phase 6 reverse gates are complete in PRs #38, #41, #45, #46, #47 and #48, including guarded live S3 coverage when `NCCLONE_TEST_S3` is configured.
-- SLM phase 8 is complete on `devel/v1.0.0`: PRs #57 and #58 add an administrator dashboard and guarded JSON API for policy save, preview and approval, reusing the persisted evaluator. CLI controls remain in PR #52. Dashboard and API require an administrator session; destructive actions remain approval-bound. Full verification: 234 SQLite tests and `go vet ./...`. Phase 7 caching and promotion remains next.
+- SLM phase 8 is complete on `devel/v1.0.0`: PRs #57 and #58 add an administrator dashboard and guarded JSON API for policy save, preview and approval, reusing the persisted evaluator. CLI controls remain in PR #52. Dashboard and API require an administrator session; destructive actions remain approval-bound. Full verification: 236 SQLite tests and `go vet ./...`.
 - SLM phase 7 is complete on `devel/v1.0.0`: PR #60 adds a bounded 64 MiB generation-scoped LRU for verified replica reads, seekable partial reads, and explicit cached-generation promotion back to the source path. Tests prove eviction and generation isolation. The cache is process-local and its limit is currently fixed.
 - CI no longer builds or tests the Docker image (`docker` job removed from `ci.yml`, by request). `scripts/test-docker.sh` is still run by hand. Release builds the image without a test step, so run `scripts/test-docker.sh` before tagging.
 - The web file browser uses filecache without reconciliation when a path lock is busy. External changes may appear on a later refresh. WebDAV still waits for the lock.
@@ -28,7 +28,7 @@ Last updated: 2026-12-15.
 - Security audit run-1 (`/home/mbartsch/security-audit-skill/goFileServer/run-1/FINAL-REPORT.md`): all high, medium and low findings are fixed on branch `audit-run-1-fixes` (PR #3), not yet merged. Regression tests are in `audit_fixes_test.go` files (auth, users, vfs, storage, cmd/ncclone) and the existing web/dav tests were updated where behaviour changed.
 - Migration `010_identity_admin_expiry` (both dialects) adds `identities.admin_until`.
 - Cross-storage moves lock both storages in id order before the commit (`files/lifecycle.go` `commitTransfer`); this fixed a Postgres deadlock seen in CI.
-- `go test ./...`: 211 pass on SQLite, 216 pass on PostgreSQL 16 (`NCCLONE_TEST_PG`), 14 packages. Earlier: 203 SQLite, 208 PostgreSQL 17 (`NCCLONE_TEST_PG`), 14 packages. The extras are the SQLite-to-PostgreSQL migration tests and the first-start guard test. `-race` not run (no gcc).
+- Verification at handover: `go test -count=1 ./...` passes 236 tests on SQLite; `go vet ./...` passes. CI passes `go test -race -count=1 ./...` on Linux for the merged Phase 7/8 PRs. PostgreSQL full-suite count was not rerun in this session; run it before release sign-off.
 - Review fixes applied (last review of the working tree): `CheckWritable` and writes skip the path lookup when no WebDAV lock exists (`LockTable.Empty`, `keyIfLocked`); `Delete` and `Move` return lookup errors instead of ignoring them; chunk staging totals are cached and walked at most once a second, PUTs add their own chunks (`stagedUsage`, `noteStaged`, test `staged_usage_test.go`); login attempt locks widened to 1024 buckets, with a shortcut note that bcrypt runs under the lock.
 
 ## How to verify
@@ -155,12 +155,12 @@ The 2026-12-13 code review identified two remaining maintenance items plus the c
 
 ### R2. [Storage Lifecycle Management](STORAGE-LIFECYCLE.md)
 
-Phase 1 and durable-transfer Phase 2 are merged. Start disabled with observation and an opt-in worker. Target 1 million files and 10 TB initially, designing for 100 million files and 1 PB. Tiering, policy execution, transparent reads, reverse migration, provider testing and destructive cleanup remain later phases or release gates.
+SLM phases 1–8 are implemented on `devel/v1.0.0`. Policy previews and approvals, guarded tiering, reverse migration, administrator controls, and a bounded generation-scoped read cache are merged. Automatic destructive retirement remains disabled; release gates and PostgreSQL/provider verification remain before production rollout.
 
 ## Next steps
 1. Decide on the security review scope and run it before exposing the server.
 2. Verify S3 against MinIO and OIDC against Authentik.
-3. Run `go test -race ./...` on Linux for the latest batch; fix any failures.
+3. CI race verification is green for the latest batch; rerun the full SQLite and PostgreSQL matrix before release sign-off.
 4. R1 migration from a remote server, then R2 Storage Lifecycle Management.
 5. Later: persist jobs, parallel S3 copies, worker and fsync settings, job metrics, Prometheus endpoint.
 
