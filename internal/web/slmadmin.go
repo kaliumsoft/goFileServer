@@ -15,17 +15,18 @@ import (
 )
 
 type slmPolicyInput struct {
-	ID            int64  `json:"id"`
-	Action        string `json:"action"`
-	SourceScope   string `json:"source_scope"`
-	Priority      int    `json:"priority"`
-	StorageID     int64  `json:"storage_id"`
-	DestinationID int64  `json:"destination_storage_id"`
-	PathPrefix    string `json:"path_prefix"`
-	Glob          string `json:"glob"`
-	SizeGTE       int64  `json:"size_gte"`
-	MinimumCopies int    `json:"minimum_copies"`
-	GraceDays     int    `json:"grace_days"`
+	ID                int64  `json:"id"`
+	Action            string `json:"action"`
+	SourceScope       string `json:"source_scope"`
+	Priority          int    `json:"priority"`
+	StorageID         int64  `json:"storage_id"`
+	DestinationPrefix string `json:"destination_prefix"`
+	DestinationID     int64  `json:"destination_storage_id"`
+	PathPrefix        string `json:"path_prefix"`
+	Glob              string `json:"glob"`
+	SizeGTE           int64  `json:"size_gte"`
+	MinimumCopies     int    `json:"minimum_copies"`
+	GraceDays         int    `json:"grace_days"`
 }
 
 func (h *Handler) registerSLMAdmin(mux *http.ServeMux) {
@@ -161,6 +162,7 @@ func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
 		in.Action = r.FormValue("action")
 		in.SourceScope = r.FormValue("source_scope")
 		in.PathPrefix = r.FormValue("path_prefix")
+		in.DestinationPrefix = r.FormValue("destination_prefix")
 		in.Glob = r.FormValue("glob")
 		in.StorageID, _ = strconv.ParseInt(r.FormValue("storage_id"), 10, 64)
 		in.DestinationID, _ = strconv.ParseInt(r.FormValue("destination_storage_id"), 10, 64)
@@ -177,7 +179,7 @@ func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "destination storage is required for mirror and tier policies", http.StatusBadRequest)
 		return
 	}
-	p, err := slm.SavePolicy(r.Context(), h.Files.DB, slm.Policy{ID: in.ID, Action: in.Action, SourceScope: in.SourceScope, Priority: in.Priority, StorageID: in.StorageID, DestinationID: in.DestinationID, PathPrefix: in.PathPrefix, Glob: in.Glob, SizeGTE: in.SizeGTE, MinimumCopies: in.MinimumCopies, GraceDays: in.GraceDays})
+	p, err := slm.SavePolicy(r.Context(), h.Files.DB, slm.Policy{ID: in.ID, Action: in.Action, SourceScope: in.SourceScope, Priority: in.Priority, StorageID: in.StorageID, DestinationID: in.DestinationID, DestinationPrefix: in.DestinationPrefix, PathPrefix: in.PathPrefix, Glob: in.Glob, SizeGTE: in.SizeGTE, MinimumCopies: in.MinimumCopies, GraceDays: in.GraceDays})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

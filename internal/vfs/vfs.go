@@ -144,8 +144,8 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 		SELECT 'm' || MIN(m.id), m.mount_point, m.storage_id, '', 0, MAX(CASE WHEN m.read_only THEN 1 ELSE 15 END), 0
 		  FROM mounts m JOIN storages st ON st.id = m.storage_id
 		 WHERE (NOT st.slm_only OR EXISTS (SELECT 1 FROM users debug_admin WHERE debug_admin.id = ? AND debug_admin.is_admin))
-		   AND ((m.user_id IS NULL AND m.group_id IS NULL) OR m.user_id = ?)
-		    OR m.group_id IN (SELECT group_id FROM group_members WHERE user_id = ?)
+		   AND ((m.user_id IS NULL AND m.group_id IS NULL) OR m.user_id = ?
+		    OR m.group_id IN (SELECT group_id FROM group_members WHERE user_id = ?))
 		 GROUP BY m.mount_point, m.storage_id
 		UNION ALL
 		SELECT 's' || sh.id, sh.target_name, f.storage_id, f.path, sh.owner_id, sh.permissions, f.id

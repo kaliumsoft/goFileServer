@@ -1,0 +1,116 @@
+package slm
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"ncclone/internal/db"
+	"ncclone/internal/files"
+)
+
+func (w Worker) reconcile(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		policies, err := ListPolicies(ctx, w.Queue.DB)
+		if err != nil {
+			slog.Warn("list mirror policies", "err", err)
+		}
+		for _, p := range policies {
+			if p.Action != "mirror" || p.ApprovedRevision != p.Revision {
+				continue
+			}
+			for ctx.Err() == nil {
+				next, err := mirrorPage(ctx, w.Queue.DB, p)
+				if err != nil {
+					if errors.Is(err, sql.ErrNoRows) {
+						break
+					}
+					slog.Warn("mirror scan", "policy", p.ID, "err", err)
+					if _, saveErr := w.Queue.DB.Exec(ctx, "UPDATE slm_policies SET scan_error=? WHERE id=? AND revision=?", err.Error(), p.ID, p.Revision); saveErr != nil {
+						slog.Warn("record mirror error", "err", saveErr)
+					}
+					break
+				}
+				if next == 0 {
+					break
+				}
+				p.Cursor = next
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func mirrorPage(ctx context.Context, d *db.DB, p Policy) (int64, error) {
+	const limit = 1000
+	var cursor int64
+	err := d.InTx(ctx, func(tx *db.Tx) error {
+		if p.Action != "mirror" {
+			return sql.ErrNoRows
+		}
+		if err := lockTarget(ctx, tx, p, true); err != nil {
+			return err
+		}
+		query := candidates + " AND f.id>?"
+		args := []any{p.DestinationID, p.DestinationPrefix, p.ID, p.ID, p.DestinationID, p.DestinationPrefix, p.Cursor}
+		if p.SourceScope == "home" {
+			query += " AND EXISTS(SELECT 1 FROM users WHERE home_storage_id=f.storage_id)"
+		}
+		if p.SourceScope == "storage" {
+			query += " AND f.storage_id=?"
+			args = append(args, p.StorageID)
+		}
+		rows, err := tx.Query(ctx, query+" ORDER BY f.id LIMIT ?", append(args, limit)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var pending []files.Entry
+		count := 0
+		var conflict string
+		for rows.Next() {
+			var e files.Entry
+			var owner int64
+			var covered bool
+			if err := rows.Scan(&e.ID, &e.StorageID, &e.Path, &e.Size, &e.MTime, &e.ETag, &owner, &covered); err != nil {
+				return err
+			}
+			count++
+			cursor = e.ID
+			if !matches(p, e) || covered {
+				continue
+			}
+			if owner != 0 {
+				conflict = fmt.Sprintf("%s already mirrored by policy %d", e.Path, owner)
+				continue
+			}
+			pending = append(pending, e)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, e := range pending {
+			key := fmt.Sprintf("mirror:%d:%d:%d:%s:%s", p.ID, p.Revision, e.ID, e.ETag, e.Path)
+			if err := insertCopy(ctx, tx, p, e, key); err != nil {
+				return err
+			}
+		}
+		last := p.LastScan
+		if count < limit {
+			cursor = 0
+			last = time.Now().Unix()
+		}
+		_, err = tx.Exec(ctx, `UPDATE slm_policies SET scan_cursor=?,last_scan=?,scan_error=CASE WHEN scan_cursor=0 OR ?<>'' THEN ? ELSE scan_error END WHERE id=?`, cursor, last, conflict, conflict, p.ID)
+		return err
+	})
+	return cursor, err
+}

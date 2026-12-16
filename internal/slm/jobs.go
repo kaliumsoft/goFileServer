@@ -142,23 +142,15 @@ func (q Queue) enqueue(ctx context.Context, generationID, destinationID, policyR
 func (q Queue) Claim(ctx context.Context, owner string, lease time.Duration) (*Job, error) {
 	now := time.Now().Unix()
 	var job Job
-	err := q.DB.InTx(ctx, func(tx *db.Tx) error {
-		row := tx.QueryRow(ctx, `SELECT id, dedupe_key, generation_id, action, destination_id,
-			policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key, COALESCE(policy_id, 0)
-			FROM slm_jobs WHERE (state = ? AND next_run <= ?) OR (state = ? AND lease_until <= ?)
-			ORDER BY id LIMIT 1`, StatePending, now, StateRunning, now)
-		if err := scanJob(row, &job); err != nil {
-			return err
-		}
-		job.Fence++
-		job.Attempts++
-		job.State = StateRunning
-		job.LeaseOwner = owner
-		job.LeaseUntil = time.Now().Add(lease).Unix()
-		_, err := tx.Exec(ctx, `UPDATE slm_jobs SET state = ?, attempts = ?, lease_owner = ?, lease_until = ?, fence = ? WHERE id = ?`,
-			job.State, job.Attempts, job.LeaseOwner, job.LeaseUntil, job.Fence, job.ID)
-		return err
-	})
+	row := q.DB.QueryRow(ctx, `UPDATE slm_jobs SET state = 'running', attempts = attempts + 1,
+		lease_owner = ?, lease_until = ?, fence = fence + 1
+		WHERE id = (SELECT id FROM slm_jobs WHERE (state = 'pending' AND next_run <= ?)
+			OR (state = 'running' AND lease_until <= ?) ORDER BY id LIMIT 1)
+		AND ((state = 'pending' AND next_run <= ?) OR (state = 'running' AND lease_until <= ?))
+		RETURNING id, dedupe_key, generation_id, action, destination_id,
+		policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key, COALESCE(policy_id, 0)`,
+		owner, time.Now().Add(lease).Unix(), now, now, now, now)
+	err := scanJob(row, &job)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -185,8 +177,8 @@ func (q Queue) updateClaimAt(ctx context.Context, job *Job, state string, next t
 	if !next.IsZero() {
 		nextRun = next.Unix()
 	}
-	result, err := q.DB.Exec(ctx, `UPDATE slm_jobs SET state = ?, next_run = ?, lease_owner = '', lease_until = 0, last_error = ?
-		WHERE id = ? AND state = ? AND lease_owner = ? AND fence = ?`, state, nextRun, message, job.ID, StateRunning, job.LeaseOwner, job.Fence)
+	result, err := q.DB.Exec(ctx, `UPDATE slm_jobs SET state = ?, finished_at=?, next_run = ?, lease_owner = '', lease_until = 0, last_error = ?
+		WHERE id = ? AND state = ? AND lease_owner = ? AND fence = ?`, state, time.Now().Unix(), nextRun, message, job.ID, StateRunning, job.LeaseOwner, job.Fence)
 	if err != nil {
 		return err
 	}

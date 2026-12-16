@@ -14,21 +14,25 @@ import (
 
 // Policy describes one deterministic placement rule.
 type Policy struct {
-	ID            int64
-	Revision      int64
-	Enabled       bool
-	SourceScope   string
-	Priority      int
-	StorageID     int64
-	DestinationID int64
-	PathPrefix    string
-	Glob          string
-	Exclude       []string
-	SizeGTE       int64
-	Action        string
-	Selector      Selector
-	MinimumCopies int
-	GraceDays     int
+	ID                                 int64
+	Revision                           int64
+	Enabled                            bool
+	SourceScope                        string
+	Priority                           int
+	StorageID                          int64
+	DestinationID                      int64
+	DestinationPrefix                  string
+	ApprovedRevision, Cursor, LastScan int64
+	ScanError                          string
+	Health                             string
+	PathPrefix                         string
+	Glob                               string
+	Exclude                            []string
+	SizeGTE                            int64
+	Action                             string
+	Selector                           Selector
+	MinimumCopies                      int
+	GraceDays                          int
 }
 
 type Selector struct {
@@ -58,17 +62,21 @@ func Evaluate(entries []files.Entry, policies []Policy) ([]Decision, error) {
 	decisions := make([]Decision, 0, len(entries))
 	for _, entry := range entries {
 		var selected *Policy
-		mirrorByDestination := map[int64]int64{}
+		type target struct {
+			id     int64
+			prefix string
+		}
+		mirrorByDestination := map[target]int64{}
 		for i := range policies {
 			p := &policies[i]
 			if !matches(*p, entry) {
 				continue
 			}
 			if p.Action == "mirror" {
-				if other, ok := mirrorByDestination[p.DestinationID]; ok {
+				if other, ok := mirrorByDestination[target{p.DestinationID, p.DestinationPrefix}]; ok {
 					return nil, fmt.Errorf("object %s matches mirror policies %d and %d for destination %d", entry.Path, other, p.ID, p.DestinationID)
 				}
-				mirrorByDestination[p.DestinationID] = p.ID
+				mirrorByDestination[target{p.DestinationID, p.DestinationPrefix}] = p.ID
 			}
 			if selected == nil || p.Priority > selected.Priority || (p.Priority == selected.Priority && specificity(*p) > specificity(*selected)) {
 				selected = p
