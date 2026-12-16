@@ -229,7 +229,7 @@ func DeletePolicy(ctx context.Context, d *db.DB, id int64) error {
 		return err
 	}
 	if plans != 0 {
-		return fmt.Errorf("policy has previews; remove them first")
+		return fmt.Errorf("policy has jobs; remove them first")
 	}
 	if _, err := d.Exec(ctx, `UPDATE slm_jobs SET policy_id = NULL WHERE policy_id = ?`, id); err != nil {
 		return err
