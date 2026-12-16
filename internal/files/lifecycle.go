@@ -389,6 +389,7 @@ func (s *Service) restoreTrash(ctx context.Context, ownerID int64, t *TrashEntry
 	if err := s.finishRestore(ctx, o); err != nil {
 		return nil, err
 	}
+	s.changed(o.DstSID, o.DstPath, t.IsDir)
 	return s.ByID(ctx, o.FileID)
 }
 
@@ -566,6 +567,7 @@ func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst st
 	if err := s.commitTransfer(ctx, &o, staged); err != nil {
 		return nil, false, errors.Join(err, s.rollbackOp(context.WithoutCancel(ctx), o, true))
 	}
+	s.changed(dstSID, dst, src.IsDir)
 	if err := s.cleanupTransfer(ctx, o); err != nil {
 		return nil, false, err
 	}

@@ -49,7 +49,7 @@ The copy runs in one PostgreSQL transaction. Row counts and content digests of e
 
 `ncclone -config config.yaml user list|add|passwd|delete|enable|disable|admin`. It reads the database directly, so it works with the server stopped or running. Lost the admin password: `ncclone -config config.yaml user passwd admin`.
 
-`ncclone -config config.yaml mount list` shows the mounts; `mount rescan [id|all]` reads a mount's whole tree now. Without it, files added or changed directly on disk or in a bucket show up folder by folder as users open them.
+`ncclone -config config.yaml mount list` shows the mounts; `mount rescan [id|all]` reads a mount's whole tree now. Outside watched local mirror sources, external edits appear as users open folders or run a rescan.
 
 ## Storage Lifecycle Management
 
@@ -78,7 +78,7 @@ SLM adds `ncclone.slm.jobs` with `action` (`copy` or `tier`) and `result` (`done
 
 Enable `slm.worker: true`, choose an SLM-only destination, and approve a fresh mirror preview. Approval covers future matching files for that revision. Existing policies require fresh approval after upgrading. Saving an edit requires another approval. Pausing stops scheduling while queued copies finish.
 
-The worker scans filecache at startup and every minute in pages of 1,000 files. Changes made outside ncclone require a folder refresh or mount rescan first. Copy lag depends on scan duration and worker backlog. The optional destination prefix is relative to the storage root. Different prefixes can share one destination.
+Approved continuous mirrors react to uploads, copies, moves and restores as soon as ncclone commits them. The worker checks for new local source roots every five seconds and groups filesystem events until a path stays quiet for 400 ms. Copy time depends on the worker backlog. The worker also scans filecache at startup and every minute in pages of 1,000 files. Refresh the folder or run a mount rescan for external bucket edits or local changes missed while watches were offline or overloaded. The optional destination prefix is relative to the storage root. Different prefixes can share one destination.
 
 Overwrites and renames create new replicas. Deleting a source keeps its backups. Monitor retained bytes in Admin because older replicas remain until explicit cleanup. Tiering and retirement stay manual.
 

@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"ncclone/internal/db"
@@ -43,9 +44,14 @@ type Worker struct {
 }
 
 func (w Worker) Run(ctx context.Context, owner string) {
-	done := make(chan struct{})
-	go func() { defer close(done); w.reconcile(ctx) }()
-	defer func() { <-done }()
+	var background sync.WaitGroup
+	background.Go(func() { w.reconcile(ctx) })
+	wake := make(chan struct{}, 1)
+	if w.Files.Changes != nil {
+		background.Go(func() { w.watchLocal(ctx) })
+		background.Go(func() { w.processChanges(ctx, wake) })
+	}
+	defer background.Wait()
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for {
@@ -59,6 +65,7 @@ func (w Worker) Run(ctx context.Context, owner string) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-wake:
 		case <-t.C:
 		}
 	}

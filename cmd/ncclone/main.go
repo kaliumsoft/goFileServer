@@ -183,6 +183,9 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 		return nil, err
 	}
 	fs.Observe = cfg.SLM.Observe
+	if cfg.SLM.Worker {
+		fs.Changes = make(chan files.Change, 4096)
+	}
 	if len(cfg.SLM.MirrorStorages) > 0 {
 		scheduler := slm.MirrorScheduler{DB: d, Destinations: cfg.SLM.MirrorStorages, PolicyRevision: 1}
 		fs.Mirror = scheduler.Schedule
