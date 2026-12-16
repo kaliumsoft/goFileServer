@@ -113,6 +113,18 @@ func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
 	if err != nil || job == nil {
 		return false, err
 	}
+	if job.Action == "delete" {
+		if err := w.delete(ctx, job); err != nil {
+			if failErr := w.Queue.Fail(ctx, job, time.Now().Add(time.Minute), err.Error()); failErr != nil {
+				return true, errors.Join(err, failErr)
+			}
+			return true, err
+		}
+		if err := w.Queue.Complete(ctx, job); err != nil {
+			return true, err
+		}
+		return true, FinishMirrorDeletion(ctx, w.Queue.DB, job.PolicyID)
+	}
 	if job.Action != "copy" && job.Action != "tier" {
 		err := fmt.Errorf("unsupported SLM action %q", job.Action)
 		slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
@@ -127,6 +139,18 @@ func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
 	}
 	slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "done")))
 	return true, w.Queue.Complete(ctx, job)
+}
+
+func (w Worker) delete(ctx context.Context, job *Job) error {
+	b, err := w.Files.Backend(ctx, job.DestinationID)
+	if err != nil {
+		return err
+	}
+	if err := b.Remove(ctx, job.ObjectKey); err != nil {
+		return err
+	}
+	_, err = w.Queue.DB.Exec(ctx, `DELETE FROM slm_copies WHERE storage_id = ? AND object_key = ?`, job.DestinationID, job.ObjectKey)
+	return err
 }
 
 func (w Worker) copy(ctx context.Context, job *Job) error {

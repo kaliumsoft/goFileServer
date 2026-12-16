@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"ncclone/internal/db"
@@ -27,6 +28,7 @@ type Job struct {
 	NextRun, LeaseUntil, Fence        int64
 	LeaseOwner, Checkpoint, LastError string
 	ObjectKey                         string
+	PolicyID                          int64
 }
 
 type Queue struct{ DB *db.DB }
@@ -106,19 +108,34 @@ func (q Queue) SavePart(ctx context.Context, jobID int64, p Part) error {
 }
 
 func (q Queue) Enqueue(ctx context.Context, generationID, destinationID, policyRevision int64, action, dedupeKey, objectKey string) (*Job, error) {
+	return q.enqueue(ctx, generationID, destinationID, policyRevision, 0, action, dedupeKey, objectKey)
+}
+
+func (q Queue) EnqueueForPolicy(ctx context.Context, generationID, destinationID, policyRevision, policyID int64, action, dedupeKey, objectKey string) (*Job, error) {
+	return q.enqueue(ctx, generationID, destinationID, policyRevision, policyID, action, dedupeKey, objectKey)
+}
+
+func (q Queue) enqueue(ctx context.Context, generationID, destinationID, policyRevision, policyID int64, action, dedupeKey, objectKey string) (*Job, error) {
 	now := time.Now().Unix()
 	var job Job
 	err := q.DB.InTx(ctx, func(tx *db.Tx) error {
+		var owner any
+		if policyID != 0 {
+			owner = policyID
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO slm_jobs
-			(dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run, object_key)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (dedupe_key) DO NOTHING`, dedupeKey, generationID, action, destinationID, policyRevision, StatePending, now, objectKey); err != nil {
+			(dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run, object_key, policy_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (dedupe_key) DO NOTHING`, dedupeKey, generationID, action, destinationID, policyRevision, StatePending, now, objectKey, owner); err != nil {
 			return err
 		}
 		return scanJob(tx.QueryRow(ctx, `SELECT id, dedupe_key, generation_id, action, destination_id,
-			policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key
+			policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key, COALESCE(policy_id, 0)
 			FROM slm_jobs WHERE dedupe_key = ?`, dedupeKey), &job)
 	})
+	if err == nil {
+		logJob(ctx, q.DB, job, "SLM job enqueued", "")
+	}
 	return &job, err
 }
 
@@ -127,7 +144,7 @@ func (q Queue) Claim(ctx context.Context, owner string, lease time.Duration) (*J
 	var job Job
 	err := q.DB.InTx(ctx, func(tx *db.Tx) error {
 		row := tx.QueryRow(ctx, `SELECT id, dedupe_key, generation_id, action, destination_id,
-			policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key
+			policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key, COALESCE(policy_id, 0)
 			FROM slm_jobs WHERE (state = ? AND next_run <= ?) OR (state = ? AND lease_until <= ?)
 			ORDER BY id LIMIT 1`, StatePending, now, StateRunning, now)
 		if err := scanJob(row, &job); err != nil {
@@ -144,6 +161,9 @@ func (q Queue) Claim(ctx context.Context, owner string, lease time.Duration) (*J
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
+	}
+	if err == nil {
+		logJob(ctx, q.DB, job, "SLM job claimed", "")
 	}
 	return &job, err
 }
@@ -174,7 +194,26 @@ func (q Queue) updateClaimAt(ctx context.Context, job *Job, state string, next t
 	if err == nil && n != 1 {
 		return ErrStaleJob
 	}
+	if err == nil {
+		level := slog.LevelInfo
+		if state == StatePending && message != "" {
+			level = slog.LevelWarn
+		}
+		logJobLevel(ctx, q.DB, *job, level, "SLM job state", state, message)
+	}
 	return err
+}
+
+func logJob(ctx context.Context, d *db.DB, job Job, message, state string) {
+	logJobLevel(ctx, d, job, slog.LevelInfo, message, state, "")
+}
+
+func logJobLevel(ctx context.Context, d *db.DB, job Job, level slog.Level, message, state, jobError string) {
+	var sourcePath string
+	_ = d.QueryRow(ctx, `SELECT source_path FROM slm_generations WHERE id = ?`, job.GenerationID).Scan(&sourcePath)
+	slog.Log(ctx, level, message, "job_id", job.ID, "action", job.Action, "state", state, "attempt", job.Attempts,
+		"generation_id", job.GenerationID, "source_path", sourcePath, "destination_storage", job.DestinationID,
+		"destination_object", job.ObjectKey, "policy_revision", job.PolicyRevision, "error", jobError)
 }
 
 type scanner interface{ Scan(...any) error }
@@ -182,5 +221,5 @@ type scanner interface{ Scan(...any) error }
 func scanJob(row scanner, j *Job) error {
 	return row.Scan(&j.ID, &j.DedupeKey, &j.GenerationID, &j.Action, &j.DestinationID,
 		&j.PolicyRevision, &j.State, &j.Attempts, &j.NextRun, &j.LeaseOwner, &j.LeaseUntil,
-		&j.Fence, &j.Checkpoint, &j.LastError, &j.ObjectKey)
+		&j.Fence, &j.Checkpoint, &j.LastError, &j.ObjectKey, &j.PolicyID)
 }

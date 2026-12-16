@@ -18,6 +18,30 @@ import (
 const slmUsage = "usage: ncclone -config FILE slm manifest export -to PATH | slm policy {save|plan|approve}"
 
 func slmCmd(cfgPath string, args []string, out io.Writer) error {
+	if len(args) == 1 && args[0] == "cleanup-orphans" {
+		cfg, err := config.Load(cfgPath)
+		if err != nil {
+			return err
+		}
+		d, err := db.Open(cfg.Database.Driver, cfg.Database.DSN)
+		if err != nil {
+			return err
+		}
+		defer d.Close()
+		if err := d.Migrate(context.Background()); err != nil {
+			return err
+		}
+		fs, err := files.New(context.Background(), d, cfg.DataDir)
+		if err != nil {
+			return err
+		}
+		n, err := slm.CleanupOrphans(context.Background(), d, fs)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "removed %d orphan replicas\n", n)
+		return nil
+	}
 	if len(args) >= 1 && args[0] == "recover" {
 		return slmRecover(args[1:], out)
 	}
@@ -142,6 +166,9 @@ func slmPolicy(cfgPath string, args []string, out io.Writer) error {
 			return err
 		}
 		if err := slm.ApprovePlan(ctx, d, *planID, p, entries, 0); err != nil {
+			return err
+		}
+		if err := slm.EnqueueApprovedPlan(ctx, d, *planID); err != nil {
 			return err
 		}
 		fmt.Fprintln(out, "policy plan approved")
