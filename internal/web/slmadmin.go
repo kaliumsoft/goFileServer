@@ -3,6 +3,7 @@ package web
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -113,7 +114,11 @@ func (h *Handler) slmPolicyDeleteAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := slm.DeletePolicy(r.Context(), h.Files.DB, id); err != nil {
-		http.Error(w, "remove this policy's previews first: "+err.Error(), http.StatusConflict)
+		if errors.Is(err, slm.ErrPolicyNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
 	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)

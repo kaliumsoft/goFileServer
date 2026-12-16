@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"strings"
@@ -244,10 +245,16 @@ func SetPolicyEnabled(ctx context.Context, d *db.DB, id int64, enabled bool) err
 	return nil
 }
 
+// ErrPolicyNotFound means no policy row has the given id (already deleted, being deleted, or a stale page).
+var ErrPolicyNotFound = errors.New("policy not found")
+
 func DeletePolicy(ctx context.Context, d *db.DB, id int64) error {
 	return d.InTx(ctx, func(tx *db.Tx) error {
 		var plans int
 		if err := tx.QueryRow(ctx, "UPDATE slm_policies SET enabled=FALSE WHERE id=? AND NOT deleting RETURNING id", id).Scan(&id); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrPolicyNotFound
+			}
 			return err
 		}
 		if err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM slm_plans WHERE policy_id=?", id).Scan(&plans); err != nil {
