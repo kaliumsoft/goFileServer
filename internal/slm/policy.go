@@ -33,6 +33,7 @@ type Policy struct {
 	Selector                           Selector
 	MinimumCopies                      int
 	GraceDays                          int
+	AutoRecover                        bool
 }
 
 type Selector struct {

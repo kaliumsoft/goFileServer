@@ -199,12 +199,12 @@ func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
 	if p.ID == 0 {
 		p.Revision = 1
 		err = d.QueryRow(ctx, `INSERT INTO slm_policies
-			(revision, enabled, source_scope, priority, storage_id, destination_storage_id, destination_prefix, path_prefix, glob, exclude_json, size_gte, action, selector_json, minimum_copies, grace_days)
-			VALUES (?, TRUE, ?, ?, NULLIF(?, 0), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, p.Revision, p.SourceScope, p.Priority, p.StorageID, p.DestinationID, p.DestinationPrefix, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies, p.GraceDays).Scan(&p.ID)
+			(revision, enabled, source_scope, priority, storage_id, destination_storage_id, destination_prefix, path_prefix, glob, exclude_json, size_gte, action, selector_json, minimum_copies, grace_days, auto_recover)
+			VALUES (?, TRUE, ?, ?, NULLIF(?, 0), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, p.Revision, p.SourceScope, p.Priority, p.StorageID, p.DestinationID, p.DestinationPrefix, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies, p.GraceDays, p.AutoRecover).Scan(&p.ID)
 		return p, err
 	}
 	err = d.QueryRow(ctx, `UPDATE slm_policies SET revision = revision + 1, scan_cursor = 0, last_scan=0, scan_error='', source_scope = ?, priority = ?, storage_id = NULLIF(?, 0), destination_storage_id = NULLIF(?, 0),
-		destination_prefix = ?, path_prefix = ?, glob = ?, exclude_json = ?, size_gte = ?, action = ?, selector_json = ?, minimum_copies = ?, grace_days = ? WHERE id = ? AND NOT deleting RETURNING revision`, p.SourceScope, p.Priority, p.StorageID, p.DestinationID, p.DestinationPrefix, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies, p.GraceDays, p.ID).Scan(&p.Revision)
+		destination_prefix = ?, path_prefix = ?, glob = ?, exclude_json = ?, size_gte = ?, action = ?, selector_json = ?, minimum_copies = ?, grace_days = ?, auto_recover = ? WHERE id = ? AND NOT deleting RETURNING revision`, p.SourceScope, p.Priority, p.StorageID, p.DestinationID, p.DestinationPrefix, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies, p.GraceDays, p.AutoRecover, p.ID).Scan(&p.Revision)
 	return p, err
 }
 
@@ -214,7 +214,7 @@ func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
 	var excludes string
 	var selector string
 	err := d.QueryRow(ctx, `SELECT id, revision, enabled, source_scope, priority, COALESCE(storage_id, 0), COALESCE(destination_storage_id, 0), destination_prefix, COALESCE(approved_revision,0), scan_cursor,last_scan,scan_error,path_prefix, glob, exclude_json, size_gte, action,
-		selector_json, minimum_copies, grace_days FROM slm_policies WHERE id = ?`, id).Scan(&p.ID, &p.Revision, &p.Enabled, &p.SourceScope, &p.Priority, &storage, &p.DestinationID, &p.DestinationPrefix, &p.ApprovedRevision, &p.Cursor, &p.LastScan, &p.ScanError, &p.PathPrefix, &p.Glob, &excludes, &p.SizeGTE, &p.Action, &selector, &p.MinimumCopies, &p.GraceDays)
+		selector_json, minimum_copies, grace_days, auto_recover FROM slm_policies WHERE id = ?`, id).Scan(&p.ID, &p.Revision, &p.Enabled, &p.SourceScope, &p.Priority, &storage, &p.DestinationID, &p.DestinationPrefix, &p.ApprovedRevision, &p.Cursor, &p.LastScan, &p.ScanError, &p.PathPrefix, &p.Glob, &excludes, &p.SizeGTE, &p.Action, &selector, &p.MinimumCopies, &p.GraceDays, &p.AutoRecover)
 	if err != nil {
 		return Policy{}, err
 	}

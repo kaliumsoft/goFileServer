@@ -15,7 +15,9 @@ import (
 func (w Worker) reconcile(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	pass := 0
 	for {
+		pass++
 		policies, err := ListPolicies(ctx, w.Queue.DB)
 		if err != nil {
 			slog.Warn("list mirror policies", "err", err)
@@ -40,6 +42,12 @@ func (w Worker) reconcile(ctx context.Context) {
 					break
 				}
 				p.Cursor = next
+			}
+			// Recovery reads every mirrored path, so it runs on the first pass and then every tenth.
+			if p.AutoRecover && pass%10 == 1 {
+				if err := recoverMissing(ctx, w, p); err != nil {
+					slog.Warn("auto-recover", "policy", p.ID, "err", err)
+				}
 			}
 		}
 		select {

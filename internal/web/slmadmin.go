@@ -28,6 +28,7 @@ type slmPolicyInput struct {
 	SizeGTE           int64  `json:"size_gte"`
 	MinimumCopies     int    `json:"minimum_copies"`
 	GraceDays         int    `json:"grace_days"`
+	AutoRecover       bool   `json:"auto_recover"`
 }
 
 func (h *Handler) registerSLMAdmin(mux *http.ServeMux) {
@@ -175,6 +176,7 @@ func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
 		in.SizeGTE, _ = strconv.ParseInt(r.FormValue("size_gte"), 10, 64)
 		in.MinimumCopies, _ = strconv.Atoi(r.FormValue("minimum_copies"))
 		in.GraceDays, _ = strconv.Atoi(r.FormValue("grace_days"))
+		in.AutoRecover = r.FormValue("auto_recover") != ""
 	}
 	if in.Action == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
@@ -184,7 +186,7 @@ func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "destination storage is required for mirror and tier policies", http.StatusBadRequest)
 		return
 	}
-	p, err := slm.SavePolicy(r.Context(), h.Files.DB, slm.Policy{ID: in.ID, Action: in.Action, SourceScope: in.SourceScope, Priority: in.Priority, StorageID: in.StorageID, DestinationID: in.DestinationID, DestinationPrefix: in.DestinationPrefix, PathPrefix: in.PathPrefix, Glob: in.Glob, SizeGTE: in.SizeGTE, MinimumCopies: in.MinimumCopies, GraceDays: in.GraceDays})
+	p, err := slm.SavePolicy(r.Context(), h.Files.DB, slm.Policy{ID: in.ID, Action: in.Action, SourceScope: in.SourceScope, Priority: in.Priority, StorageID: in.StorageID, DestinationID: in.DestinationID, DestinationPrefix: in.DestinationPrefix, PathPrefix: in.PathPrefix, Glob: in.Glob, SizeGTE: in.SizeGTE, MinimumCopies: in.MinimumCopies, GraceDays: in.GraceDays, AutoRecover: in.AutoRecover})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
