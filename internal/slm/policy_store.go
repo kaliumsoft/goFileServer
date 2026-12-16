@@ -318,6 +318,17 @@ func BuildPinnedPlan(ctx context.Context, d *db.DB, p Policy, entries []files.En
 		filtered = append(filtered, decision)
 	}
 	plan.Decisions = filtered
+	if p.Action == "mirror" {
+		for _, decision := range plan.Decisions {
+			owner, err := mirrorOwner(ctx, d, p.ID, p.DestinationID, decision.Storage, decision.Path)
+			if err != nil {
+				return Plan{}, err
+			}
+			if owner != 0 {
+				return Plan{}, fmt.Errorf("%s already mirrored to storage %d by policy %d; one mirror policy per file and destination", decision.Path, p.DestinationID, owner)
+			}
+		}
+	}
 	if p.MinimumCopies > 1 {
 		for _, decision := range plan.Decisions {
 			if decision.Action != "tier" && decision.Action != "retire" {
