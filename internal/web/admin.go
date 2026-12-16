@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"errors"
 	"ncclone/internal/config"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"ncclone/internal/auth"
+	"ncclone/internal/slm"
 	"ncclone/internal/users"
 	"ncclone/internal/vfs"
 )
@@ -46,6 +48,11 @@ type userRow struct {
 	AppPasswords []users.AppPassword
 	QuotaGB      string
 	Groups       map[int64]bool
+}
+
+type slmStorageRow struct {
+	ID    int64
+	Label string
 }
 
 // adminDo guards a POST action: admin session + same origin; err becomes a message on the admin page.
@@ -87,10 +94,12 @@ func adminTab(r *http.Request) string {
 			return "folders"
 		case strings.Contains(p, "/admin/oidc"):
 			return "sso"
+		case strings.Contains(p, "/admin/slm"):
+			return "slm"
 		}
 		return "users"
 	}
-	if t := r.URL.Query().Get("tab"); t == "groups" || t == "folders" || t == "mounts" || t == "sso" {
+	if t := r.URL.Query().Get("tab"); t == "groups" || t == "folders" || t == "mounts" || t == "sso" || t == "slm" {
 		return t
 	}
 	return "users"
@@ -122,6 +131,36 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 	mounts, _ := h.FS.Mounts(ctx)
 	folders, _ := h.FS.GroupFolders(ctx)
 	saved, _ := h.Auth.Users.OIDCProviders(ctx)
+	var slmPolicies []slm.Policy
+	var slmPlans []slm.StoredPlan
+	var slmStorages []slmStorageRow
+	if adminTab(r) == "slm" {
+		slmPolicies, _ = slm.ListAllPolicies(ctx, h.Files.DB)
+		slmPlans, _ = slm.ListPlans(ctx, h.Files.DB)
+		if rows, err := h.Files.DB.Query(ctx, `SELECT id, kind, config FROM storages ORDER BY id`); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id int64
+				var kind, raw string
+				if rows.Scan(&id, &kind, &raw) != nil {
+					continue
+				}
+				var c struct{ Root, Bucket, Endpoint string }
+				_ = json.Unmarshal([]byte(raw), &c)
+				name := c.Root
+				if kind == "s3" {
+					name = c.Bucket
+					if c.Endpoint != "" {
+						name += " @ " + c.Endpoint
+					}
+				}
+				if name == "" {
+					name = "unnamed"
+				}
+				slmStorages = append(slmStorages, slmStorageRow{ID: id, Label: kind + " · " + name + " · storage #" + strconv.FormatInt(id, 10)})
+			}
+		}
+	}
 	oidcRows := []oidcRow{}
 	for _, c := range saved {
 		oidcRows = append(oidcRows, oidcRow{c, h.basePath()})
@@ -148,7 +187,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		}
 		rows = append(rows, row)
 	}
-	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r)})
+	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r)})
 }
 
 func pathID(r *http.Request) (int64, error) {

@@ -1,0 +1,71 @@
+package slm
+
+import (
+	"context"
+	"testing"
+
+	"ncclone/internal/dbtest"
+	"ncclone/internal/files"
+)
+
+func TestStoredPlanRejectsChangedPolicy(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p, err := SavePolicy(ctx, d, Policy{Action: "tier", Glob: "*.jpg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := []files.Entry{{ID: 1, Path: "a.jpg", Size: 1}}
+	plan, err := CreatePlan(ctx, d, p, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err = SavePolicy(ctx, d, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ApprovePlan(ctx, d, plan.ID, p, entries, 7); err == nil {
+		t.Fatal("approved stale persisted plan")
+	}
+}
+
+func TestSavePolicyRejectsMultiplePathSelectors(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SavePolicy(ctx, d, Policy{Action: "tier"}); err != nil {
+		t.Fatalf("rejected empty selector: %v", err)
+	}
+	for _, policy := range []Policy{{Action: "tier", Glob: "*.jpg", PathPrefix: "photos"}} {
+		if _, err := SavePolicy(ctx, d, policy); err == nil {
+			t.Fatalf("accepted invalid selectors: %+v", policy)
+		}
+	}
+}
+
+func TestSavePolicyRejectsExactDuplicate(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var source, destination int64
+	if err := d.QueryRow(ctx, `INSERT INTO storages (kind, config) VALUES ('local', '{}') RETURNING id`).Scan(&source); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(ctx, `INSERT INTO storages (kind, config) VALUES ('local', '{}') RETURNING id`).Scan(&destination); err != nil {
+		t.Fatal(err)
+	}
+	p := Policy{Action: "tier", SourceScope: "storage", StorageID: source, DestinationID: destination, Glob: "*.jpg"}
+	if _, err := SavePolicy(ctx, d, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SavePolicy(ctx, d, p); err == nil {
+		t.Fatal("accepted exact duplicate policy")
+	}
+}

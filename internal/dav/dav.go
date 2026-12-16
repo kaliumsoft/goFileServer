@@ -212,12 +212,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request, u *users.User, t t
 		http.Error(w, "is a folder", http.StatusMethodNotAllowed)
 		return
 	}
-	be, err := h.Files.Backend(r.Context(), e.StorageID)
-	if err != nil {
-		fail(w, r, err)
-		return
-	}
-	f, err := be.Open(r.Context(), e.Path)
+	f, err := h.Files.Open(r.Context(), e.StorageID, e.Path)
 	if err != nil {
 		fail(w, r, err)
 		return

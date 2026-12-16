@@ -1,7 +1,14 @@
-# Copy to config.yaml and run: ncclone -config config.yaml
+# Copy to config.yaml and run: ncclone -config config.yaml server start
 listen: ":8080"
 # Public URL clients use. Must match what users type into the desktop client.
 base_url: "https://cloud.example.com"
+slm:
+  # Record successful current-file reads for lifecycle observation; does not move bytes.
+  observe: false
+  # Process queued verified-copy jobs; source deletion remains disabled.
+  worker: false
+  # Storage IDs receiving asynchronous verified mirrors; empty disables mirroring.
+  mirror_storages: []
 data_dir: "./data"
 
 # Reverse proxies allowed to set X-Forwarded-For (used for login throttling).

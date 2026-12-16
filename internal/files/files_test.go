@@ -2,10 +2,13 @@ package files
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"ncclone/internal/db"
 	"ncclone/internal/dbtest"
@@ -91,6 +94,171 @@ func TestMoveCopyRejectOverlappingTrees(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestOpenUsesStorageBackend(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(ctx, d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var sid int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		var err error
+		sid, err = s.CreateHome(ctx, tx, "test")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Put(ctx, sid, "note.txt", strings.NewReader("content"), 7, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	f, err := s.Open(ctx, sid, "note.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil || string(b) != "content" {
+		t.Fatalf("content = %q, err = %v", b, err)
+	}
+}
+
+func TestOpenRecordsSLMAccess(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(ctx, d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.Observe = true
+	var sid int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		var err error
+		sid, err = s.CreateHome(ctx, tx, "test")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Put(ctx, sid, "note.txt", strings.NewReader("content"), 7, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		f, err := s.Open(ctx, sid, "note.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+	var reads int
+	if err := d.QueryRow(ctx, `SELECT reads FROM slm_access_buckets WHERE file_id = (SELECT id FROM filecache WHERE storage_id = ? AND path = ?)`, sid, "note.txt").Scan(&reads); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 2 {
+		t.Fatalf("reads = %d, want 2", reads)
+	}
+}
+
+func TestOpenFallsBackToNewestVerifiedReplicaWithoutStaleReads(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(ctx, d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var source, corrupt, destination int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		var err error
+		source, err = s.CreateLocal(ctx, tx, "source")
+		if err != nil {
+			return err
+		}
+		destination, err = s.CreateLocal(ctx, tx, "destination")
+		if err != nil {
+			return err
+		}
+		corrupt, err = s.CreateLocal(ctx, tx, "corrupt")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Put(ctx, source, "note.txt", strings.NewReader("fresh"), 5, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	dst, err := s.Backend(ctx, destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dst.Write(ctx, "slm-mirror-fresh", strings.NewReader("fresh"), 5, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	bad, err := s.Backend(ctx, corrupt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bad.Write(ctx, "slm-mirror-corrupt", strings.NewReader("wrong!"), 6, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte("fresh"))
+	var generation int64
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		if err := tx.QueryRow(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path)
+			VALUES (5, ?, 1, 'ready', ?, 'note.txt') RETURNING id`, hex.EncodeToString(digest[:]), source).Scan(&generation); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO slm_copies (generation_id, storage_id, object_key, object_version, role, state, verified_at, method)
+			VALUES (?, ?, 'slm-mirror-corrupt', '', 'replica', 'verified', 1, 'test')`, generation, corrupt); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO slm_copies (generation_id, storage_id, object_key, object_version, role, state, verified_at, method)
+			VALUES (?, ?, 'slm-mirror-fresh', '', 'replica', 'verified', 1, 'test')`, generation, destination)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	primary, err := s.Backend(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := primary.Remove(ctx, "note.txt"); err != nil {
+		t.Fatal(err)
+	}
+	f, err := s.Open(ctx, source, "note.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := io.ReadAll(f)
+	f.Close()
+	if err != nil || string(content) != "fresh" {
+		t.Fatalf("fallback content = %q, err = %v", content, err)
+	}
+	var corruptState string
+	if err := d.QueryRow(ctx, `SELECT state FROM slm_copies WHERE generation_id = ? AND storage_id = ?`, generation, corrupt).Scan(&corruptState); err != nil || corruptState != "quarantined" {
+		t.Fatalf("corrupt replica state = %q, err=%v", corruptState, err)
+	}
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path)
+			VALUES (5, '', 2, 'ready', ?, 'note.txt')`, source)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Open(ctx, source, "note.txt"); err == nil {
+		t.Fatal("used stale replica after newer generation had no verified copy")
 	}
 }
 

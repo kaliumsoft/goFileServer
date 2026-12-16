@@ -1,0 +1,301 @@
+package slm
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"time"
+
+	"ncclone/internal/db"
+	"ncclone/internal/files"
+	"ncclone/internal/storage"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+)
+
+var (
+	slmJobs  = counter("ncclone.slm.jobs", metric.WithDescription("SLM jobs completed or failed"))
+	slmBytes = counter("ncclone.slm.bytes", metric.WithUnit("By"), metric.WithDescription("bytes copied by SLM jobs"))
+)
+
+func counter(name string, options ...metric.Int64CounterOption) metric.Int64Counter {
+	c, _ := otel.Meter("ncclone/slm").Int64Counter(name, options...)
+	return c
+}
+
+// Worker copies one queued generation and publishes only a fully verified replica.
+type Worker struct {
+	Queue Queue
+	Files *files.Service
+	Lease time.Duration
+}
+
+func (w Worker) Run(ctx context.Context, owner string) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		if err := w.CleanupAbandoned(ctx, 24*time.Hour); err != nil && ctx.Err() == nil {
+			slog.Warn("SLM abandoned upload cleanup", "err", err)
+		}
+		_, err := w.RunOnce(ctx, owner)
+		if err != nil && ctx.Err() == nil {
+			// RunOnce records retryable job errors. Keep the worker alive for later jobs.
+			time.Sleep(time.Second)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// CleanupAbandoned aborts multipart uploads owned by terminal, old jobs.
+func (w Worker) CleanupAbandoned(ctx context.Context, older time.Duration) error {
+	cutoff := time.Now().Add(-older).Unix()
+	rows, err := w.Queue.DB.Query(ctx, `SELECT u.job_id, j.destination_id, j.object_key, u.upload_id
+		FROM slm_job_uploads u JOIN slm_jobs j ON j.id = u.job_id
+		WHERE j.state IN (?, ?) AND u.created_at < ?`, StateDone, StateFailed, cutoff)
+	if err != nil {
+		return err
+	}
+	type abandoned struct {
+		jobID, destinationID int64
+		objectKey, uploadID  string
+	}
+	var jobs []abandoned
+	for rows.Next() {
+		var a abandoned
+		if err := rows.Scan(&a.jobID, &a.destinationID, &a.objectKey, &a.uploadID); err != nil {
+			rows.Close()
+			return err
+		}
+		jobs = append(jobs, a)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, a := range jobs {
+		b, err := w.Files.Backend(ctx, a.destinationID)
+		if err != nil {
+			return err
+		}
+		if multipart, ok := b.(storage.Multipart); ok {
+			if err := multipart.AbortMultipart(ctx, a.objectKey, a.uploadID); err != nil {
+				return err
+			}
+		}
+		if _, err := w.Queue.DB.Exec(ctx, `DELETE FROM slm_job_uploads WHERE job_id = ?`, a.jobID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
+	if err := w.Queue.RepairQuarantined(ctx); err != nil {
+		return false, err
+	}
+	lease := w.Lease
+	if lease <= 0 {
+		lease = 10 * time.Minute
+	}
+	job, err := w.Queue.Claim(ctx, owner, lease)
+	if err != nil || job == nil {
+		return false, err
+	}
+	if job.Action == "delete" {
+		if err := w.delete(ctx, job); err != nil {
+			if failErr := w.Queue.Fail(ctx, job, time.Now().Add(time.Minute), err.Error()); failErr != nil {
+				return true, errors.Join(err, failErr)
+			}
+			return true, err
+		}
+		if err := w.Queue.Complete(ctx, job); err != nil {
+			return true, err
+		}
+		return true, FinishMirrorDeletion(ctx, w.Queue.DB, job.PolicyID)
+	}
+	if job.Action != "copy" && job.Action != "tier" {
+		err := fmt.Errorf("unsupported SLM action %q", job.Action)
+		slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
+		return true, w.Queue.Fail(ctx, job, time.Now().Add(time.Minute), err.Error())
+	}
+	if err := w.copy(ctx, job); err != nil {
+		slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
+		if failErr := w.Queue.Fail(ctx, job, time.Now().Add(time.Minute), err.Error()); failErr != nil {
+			return true, errors.Join(err, failErr)
+		}
+		return true, err
+	}
+	slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "done")))
+	return true, w.Queue.Complete(ctx, job)
+}
+
+func (w Worker) delete(ctx context.Context, job *Job) error {
+	b, err := w.Files.Backend(ctx, job.DestinationID)
+	if err != nil {
+		return err
+	}
+	if err := b.Remove(ctx, job.ObjectKey); err != nil {
+		return err
+	}
+	_, err = w.Queue.DB.Exec(ctx, `DELETE FROM slm_copies WHERE storage_id = ? AND object_key = ?`, job.DestinationID, job.ObjectKey)
+	return err
+}
+
+func (w Worker) copy(ctx context.Context, job *Job) error {
+	var sourceStorage int64
+	var sourcePath, expectedHash string
+	var expectedSize int64
+	if err := w.Queue.DB.QueryRow(ctx, `SELECT COALESCE(source_storage_id, 0), source_path, size, sha256 FROM slm_generations WHERE id = ?`, job.GenerationID).
+		Scan(&sourceStorage, &sourcePath, &expectedSize, &expectedHash); err != nil {
+		return err
+	}
+	if sourceStorage == 0 || sourcePath == "" || job.ObjectKey == "" {
+		return fmt.Errorf("SLM job %d has incomplete source or destination", job.ID)
+	}
+	src, err := w.Files.Open(ctx, sourceStorage, sourcePath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := w.Files.Backend(ctx, job.DestinationID)
+	if err != nil {
+		return err
+	}
+	if multipart, ok := dst.(storage.Multipart); ok && expectedSize >= 16<<20 {
+		digest, err := w.copyMultipart(ctx, job, src, multipart, expectedSize)
+		if err != nil {
+			return err
+		}
+		if expectedHash == "" {
+			expectedHash = digest
+		}
+	} else {
+		hash := sha256.New()
+		if _, err := dst.Write(ctx, job.ObjectKey, io.TeeReader(src, hash), expectedSize, time.Time{}); err != nil {
+			return err
+		}
+		if expectedHash == "" {
+			expectedHash = hex.EncodeToString(hash.Sum(nil))
+		}
+	}
+	if expectedHash != "" {
+		if _, err := w.Queue.DB.Exec(ctx, `UPDATE slm_generations SET sha256 = ? WHERE id = ? AND sha256 = ''`, expectedHash, job.GenerationID); err != nil {
+			return err
+		}
+	}
+	if err := verify(ctx, dst, job.ObjectKey, expectedSize, expectedHash); err != nil {
+		return err
+	}
+	err = w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
+		var copyID int64
+		if err := tx.QueryRow(ctx, `INSERT INTO slm_copies
+			(generation_id, storage_id, object_key, object_version, role, state, verified_at, method)
+			VALUES (?, ?, ?, ?, 'replica', 'verified', ?, 'sha256-readback')
+			ON CONFLICT (storage_id, object_key, object_version) DO UPDATE SET state = excluded.state, verified_at = excluded.verified_at, method = excluded.method
+			RETURNING id`, job.GenerationID, job.DestinationID, job.ObjectKey, "", time.Now().Unix()).Scan(&copyID); err != nil {
+			return err
+		}
+		var revision int64
+		if err := tx.QueryRow(ctx, `UPDATE slm_generations SET manifest_revision = manifest_revision + 1 WHERE id = ? RETURNING manifest_revision`, job.GenerationID).Scan(&revision); err != nil {
+			return err
+		}
+		payload, err := json.Marshal(map[string]any{"copy_id": copyID, "generation_id": job.GenerationID, "storage_id": job.DestinationID, "object_key": job.ObjectKey, "state": "verified"})
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO slm_manifest_events (generation_id, revision, payload, published_at) VALUES (?, ?, ?, ?) ON CONFLICT (generation_id, revision) DO NOTHING`, job.GenerationID, revision, string(payload), time.Now().Unix())
+		return err
+	})
+	if err == nil {
+		slmBytes.Add(ctx, expectedSize, metric.WithAttributes(attribute.String("action", job.Action)))
+	}
+	return err
+}
+
+const multipartPartSize int64 = 16 << 20
+
+func (w Worker) copyMultipart(ctx context.Context, job *Job, src io.ReadSeeker, dst storage.Multipart, size int64) (string, error) {
+	upload, err := w.Queue.Upload(ctx, job.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		uploadID, beginErr := dst.BeginMultipart(ctx, job.ObjectKey)
+		if beginErr != nil {
+			return "", beginErr
+		}
+		upload = Upload{UploadID: uploadID, PartSize: multipartPartSize}
+		if err := w.Queue.SaveUpload(ctx, job.ID, upload); err != nil {
+			return "", err
+		}
+	} else if err != nil {
+		return "", err
+	}
+	parts, err := w.Queue.Parts(ctx, job.ID)
+	if err != nil {
+		return "", err
+	}
+	var complete []storage.MultipartPart
+	fullHash := sha256.New()
+	for number, offset := 1, int64(0); offset < size; number, offset = number+1, offset+upload.PartSize {
+		partSize := upload.PartSize
+		if remaining := size - offset; remaining < partSize {
+			partSize = remaining
+		}
+		if _, err := src.Seek(offset, io.SeekStart); err != nil {
+			return "", err
+		}
+		data, err := io.ReadAll(io.LimitReader(src, partSize))
+		if err != nil || int64(len(data)) != partSize {
+			return "", errors.Join(err, io.ErrUnexpectedEOF)
+		}
+		digest := sha256.Sum256(data)
+		hexDigest := hex.EncodeToString(digest[:])
+		fullHash.Write(data)
+		part, exists := parts[number]
+		if !exists || part.Offset != offset || part.Size != partSize || part.SHA256 != hexDigest {
+			etag, err := dst.UploadPart(ctx, job.ObjectKey, upload.UploadID, number, bytes.NewReader(data), partSize, hexDigest)
+			if err != nil {
+				return "", err
+			}
+			part = Part{Number: number, Offset: offset, Size: partSize, ETag: etag, SHA256: hexDigest}
+			if err := w.Queue.SavePart(ctx, job.ID, part); err != nil {
+				return "", err
+			}
+		}
+		complete = append(complete, storage.MultipartPart{Number: number, ETag: part.ETag})
+	}
+	if err := dst.CompleteMultipart(ctx, job.ObjectKey, upload.UploadID, complete); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(fullHash.Sum(nil)), nil
+}
+
+func verify(ctx context.Context, b interface {
+	Open(context.Context, string) (io.ReadSeekCloser, error)
+}, p string, size int64, expected string) error {
+	f, err := b.Open(ctx, p)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return err
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if n != size || got != expected {
+		return fmt.Errorf("SLM copy verification failed: size %d/%d, sha256 %s/%s", n, size, got, expected)
+	}
+	return nil
+}

@@ -133,11 +133,7 @@ func (s *Service) RestoreVersion(ctx context.Context, fileID, versionID int64) (
 	if err != nil {
 		return nil, err
 	}
-	be, err := s.Backend(ctx, v.StorageID)
-	if err != nil {
-		return nil, err
-	}
-	f, err := be.Open(ctx, v.BlobPath)
+	f, err := s.Open(ctx, v.StorageID, v.BlobPath)
 	if err != nil {
 		return nil, err
 	}

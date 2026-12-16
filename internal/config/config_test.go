@@ -66,3 +66,15 @@ func TestUploadTempDir(t *testing.T) {
 		t.Fatalf("configured temp dir: %s", got)
 	}
 }
+
+func TestSLMObservation(t *testing.T) {
+	if err := load(t, "slm:\n  observe: true\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSLMWorker(t *testing.T) {
+	if err := load(t, "slm:\n  worker: true\n"); err != nil {
+		t.Fatal(err)
+	}
+}

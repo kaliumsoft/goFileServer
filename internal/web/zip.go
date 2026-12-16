@@ -110,11 +110,7 @@ func (z *zipper) tree(rel string) error {
 		}
 		return nil
 	}
-	be, err := z.h.Files.Backend(z.r.Context(), n.Entry.StorageID)
-	if err != nil {
-		return nil
-	}
-	f, err := be.Open(z.r.Context(), n.Entry.Path)
+	f, err := z.h.Files.Open(z.r.Context(), n.Entry.StorageID, n.Entry.Path)
 	if err != nil {
 		return nil
 	}

@@ -259,12 +259,7 @@ func (h *Handler) linkPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !e.IsDir {
-		be, err := h.Files.Backend(r.Context(), e.StorageID)
-		if err != nil {
-			http.Error(w, "unavailable", http.StatusInternalServerError)
-			return
-		}
-		f, err := be.Open(r.Context(), e.Path)
+		f, err := h.Files.Open(r.Context(), e.StorageID, e.Path)
 		if err != nil {
 			http.Error(w, "unavailable", http.StatusInternalServerError)
 			return

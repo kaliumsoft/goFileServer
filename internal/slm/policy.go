@@ -1,0 +1,172 @@
+package slm
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"path"
+	"sort"
+	"strings"
+
+	"ncclone/internal/files"
+)
+
+// Policy describes one deterministic placement rule.
+type Policy struct {
+	ID            int64
+	Revision      int64
+	Enabled       bool
+	SourceScope   string
+	Priority      int
+	StorageID     int64
+	DestinationID int64
+	PathPrefix    string
+	Glob          string
+	Exclude       []string
+	SizeGTE       int64
+	Action        string
+	Selector      Selector
+	MinimumCopies int
+	GraceDays     int
+}
+
+type Selector struct {
+	All     []Selector `json:"all,omitempty"`
+	Any     []Selector `json:"any,omitempty"`
+	Glob    string     `json:"glob,omitempty"`
+	SizeGTE int64      `json:"size_gte,omitempty"`
+}
+
+type Decision struct {
+	EntryID  int64  `json:"entry_id"`
+	Storage  int64  `json:"storage_id"`
+	Path     string `json:"path"`
+	Action   string `json:"action"`
+	Priority int    `json:"priority"`
+}
+
+type Plan struct {
+	ID             int64
+	PolicyID       int64
+	PolicyRevision int64
+	ScopeDigest    string
+	Decisions      []Decision
+}
+
+func Evaluate(entries []files.Entry, policies []Policy) ([]Decision, error) {
+	decisions := make([]Decision, 0, len(entries))
+	for _, entry := range entries {
+		var selected *Policy
+		var mirrorPolicies []int64
+		for i := range policies {
+			p := &policies[i]
+			if !matches(*p, entry) {
+				continue
+			}
+			if p.Action == "mirror" {
+				mirrorPolicies = append(mirrorPolicies, p.ID)
+			}
+			if selected == nil || p.Priority > selected.Priority || (p.Priority == selected.Priority && specificity(*p) > specificity(*selected)) {
+				selected = p
+				continue
+			}
+			if p.Priority == selected.Priority && specificity(*p) == specificity(*selected) && p.Action != selected.Action {
+				return nil, fmt.Errorf("conflicting policies for %s", entry.Path)
+			}
+		}
+		if len(mirrorPolicies) > 1 {
+			return nil, fmt.Errorf("object %s matches mirror policies %d and %d", entry.Path, mirrorPolicies[0], mirrorPolicies[1])
+		}
+		if selected != nil {
+			decisions = append(decisions, Decision{EntryID: entry.ID, Storage: entry.StorageID, Path: entry.Path, Action: selected.Action, Priority: selected.Priority})
+		}
+	}
+	sort.Slice(decisions, func(i, j int) bool { return decisions[i].Path < decisions[j].Path })
+	return decisions, nil
+}
+
+func BuildPlan(policy Policy, entries []files.Entry) (Plan, error) {
+	decisions, err := Evaluate(entries, []Policy{policy})
+	if err != nil {
+		return Plan{}, err
+	}
+	b, err := json.Marshal(decisions)
+	if err != nil {
+		return Plan{}, err
+	}
+	h := sha256.Sum256(b)
+	return Plan{PolicyID: policy.ID, PolicyRevision: policy.Revision, ScopeDigest: hex.EncodeToString(h[:]), Decisions: decisions}, nil
+}
+
+func (p Plan) Approve(policy Policy, entries []files.Entry) error {
+	if policy.ID != p.PolicyID || policy.Revision != p.PolicyRevision {
+		return fmt.Errorf("stale policy plan")
+	}
+	current, err := BuildPlan(policy, entries)
+	if err != nil {
+		return err
+	}
+	if current.ScopeDigest != p.ScopeDigest {
+		return fmt.Errorf("stale policy plan")
+	}
+	return nil
+}
+
+func matches(p Policy, e files.Entry) bool {
+	if e.IsDir || (p.SourceScope == "storage" && p.StorageID != e.StorageID) || (p.SizeGTE > 0 && e.Size < p.SizeGTE) {
+		return false
+	}
+	if p.PathPrefix != "" && (e.Path != p.PathPrefix && !strings.HasPrefix(e.Path, strings.TrimSuffix(p.PathPrefix, "/")+"/")) {
+		return false
+	}
+	if p.Glob != "" {
+		if !matchGlob(p.Glob, e.Path) {
+			return false
+		}
+	}
+	for _, pattern := range p.Exclude {
+		if matchGlob(pattern, e.Path) {
+			return false
+		}
+	}
+	return p.Action != "" && matchesSelector(p.Selector, e)
+}
+
+func matchesSelector(s Selector, e files.Entry) bool {
+	if s.Glob != "" {
+		if !matchGlob(s.Glob, e.Path) {
+			return false
+		}
+	}
+	if s.SizeGTE > 0 && e.Size < s.SizeGTE {
+		return false
+	}
+	for _, child := range s.All {
+		if !matchesSelector(child, e) {
+			return false
+		}
+	}
+	if len(s.Any) > 0 {
+		for _, child := range s.Any {
+			if matchesSelector(child, e) {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+
+func matchGlob(pattern, name string) bool {
+	ok, _ := path.Match(pattern, name)
+	if ok {
+		return true
+	}
+	if !strings.Contains(pattern, "/") {
+		ok, _ = path.Match(pattern, path.Base(name))
+	}
+	return ok
+}
+
+func specificity(p Policy) int { return len(p.PathPrefix) + len(p.Glob) }

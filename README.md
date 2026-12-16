@@ -51,6 +51,10 @@ The copy runs in one PostgreSQL transaction. Row counts and content digests of e
 
 `ncclone -config config.yaml mount list` shows the mounts; `mount rescan [id|all]` reads a mount's whole tree now. Without it, files added or changed directly on disk or in a bucket show up folder by folder as users open them.
 
+## Storage Lifecycle Management
+
+SLM implementation status, phase checklists, operational limits and verification steps are in [`docs/STORAGE-LIFECYCLE.md`](docs/STORAGE-LIFECYCLE.md). The current implementation is on `devel/v1.0.0`; destructive retirement remains explicit and approval-bound.
+
 ## Database tests
 
 `rtk go test -count=1 ./...` uses temporary SQLite databases and file roots. Set `NCCLONE_TEST_PG` to a disposable PostgreSQL DSN to run the shared database fixtures on PostgreSQL instead. Each fixture creates and removes its own schema; the database role needs permission to create schemas. Existing schemas and the checkout's `data/` are not used. CI runs the suite on Linux with PostgreSQL.
@@ -67,6 +71,12 @@ OTEL_SERVICE_NAME=ncclone                           # optional, this is the defa
 ```
 
 You get a span and the standard `http.server.*` metrics (duration, sizes) for every request, a `files.transfer` span for every copy or move (with file count and bytes), and a `ncclone.lock.wait` histogram showing how long requests wait for file locks. Requests that wait for a lock get a `vfs.lock.wait` span; uploads get `vfs.put.body` (or `dav.upload.chunk.body`) spans with the bytes read from the client. Span names hold the method and the kind of endpoint (`GET dav files`, `POST web jobs`), never file paths or user names.
+
+SLM adds `ncclone.slm.jobs` with `action` (`copy` or `tier`) and `result` (`done` or `failed`) attributes, plus `ncclone.slm.bytes` with the action attribute. These attributes are bounded; paths, users, storage IDs and object keys are never metric labels. Alert when failed jobs stay nonzero for 15 minutes, when failures exceed 5 in 10 minutes, or when bytes increase without completed jobs. Use `ncclone.slm.bytes` as the transfer-volume signal for provider cost budgets. OTLP export is the delivery path; alert routing and budget notifications belong in the collector or monitoring system.
+
+## SLM deferred scope
+
+Phase 10 keeps these capabilities out of the default product. Future priority is: encryption and key management; immutability and recovery; credential separation and independent workers; then filesystem integration, audit retention and compression. Each needs a separate design, threat model, migration plan, cost estimate and approval. Operational job records remain required. Deduplication is out of scope. Current placement remains unencrypted and source retirement remains explicit and approval-bound.
 
 ## License
 

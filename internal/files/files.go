@@ -5,6 +5,7 @@ package files
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -64,6 +65,9 @@ type Service struct {
 	DB         *db.DB
 	DataDir    string
 	InstanceID string
+	Observe    bool // Record successful current-file reads for SLM observation.
+	Mirror     func(context.Context, *Entry) error
+	readCache  *readCache
 
 	// Lock, when set, holds one storage's lock; Prune calls it around each removal. Set by vfs.New.
 	Lock func(ctx context.Context, sid int64) (unlock func(), err error)
@@ -85,7 +89,7 @@ func New(ctx context.Context, d *db.DB, dataDir string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{DB: d, DataDir: dataDir, InstanceID: id, backends: map[int64]storage.Backend{}}, nil
+	return &Service{DB: d, DataDir: dataDir, InstanceID: id, backends: map[int64]storage.Backend{}, readCache: newReadCache(64 << 20)}, nil
 }
 
 func randHex(n int) string {
@@ -136,6 +140,106 @@ func (s *Service) Backend(ctx context.Context, sid int64) (storage.Backend, erro
 	}
 	s.backends[sid] = b
 	return b, nil
+}
+
+// Open opens content through the file service, keeping placement resolution in one seam.
+func (s *Service) Open(ctx context.Context, sid int64, p string) (io.ReadSeekCloser, error) {
+	b, err := s.Backend(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	f, err := b.Open(ctx, p)
+	if err != nil {
+		fallback, fallbackErr := s.openVerifiedReplica(ctx, sid, p)
+		if fallbackErr == nil {
+			f = fallback
+			err = nil
+		} else {
+			return nil, err
+		}
+	}
+	if err == nil && s.Observe && !internal(p) {
+		if err := s.recordAccess(ctx, sid, p); err != nil {
+			slog.Warn("record SLM access", "storage", sid, "path", p, "err", err)
+		}
+	}
+	return f, err
+}
+
+func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) (io.ReadSeekCloser, error) {
+	var generation, expectedSize int64
+	var expectedHash string
+	if err := s.DB.QueryRow(ctx, `SELECT id FROM slm_generations
+		WHERE source_storage_id = ? AND source_path = ? ORDER BY id DESC LIMIT 1`, sid, p).Scan(&generation); err != nil {
+		return nil, err
+	}
+	if err := s.DB.QueryRow(ctx, `SELECT size, sha256 FROM slm_generations WHERE id = ?`, generation).Scan(&expectedSize, &expectedHash); err != nil {
+		return nil, err
+	}
+	if data, ok := s.readCache.get(cacheKey{generation: generation, path: p}); ok {
+		return &memoryFile{data: data}, nil
+	}
+	rows, err := s.DB.Query(ctx, `SELECT storage_id, object_key FROM slm_copies
+		WHERE generation_id = ? AND state = 'verified' ORDER BY id`, generation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var replicaStorage int64
+		var objectKey string
+		if err := rows.Scan(&replicaStorage, &objectKey); err != nil {
+			return nil, err
+		}
+		b, err := s.Backend(ctx, replicaStorage)
+		if err != nil {
+			continue
+		}
+		f, err := b.Open(ctx, objectKey)
+		if err == nil {
+			data, readErr := io.ReadAll(f)
+			f.Close()
+			if readErr != nil {
+				_, _ = s.DB.Exec(ctx, `UPDATE slm_copies SET state = 'quarantined' WHERE generation_id = ? AND storage_id = ? AND object_key = ? AND state = 'verified'`, generation, replicaStorage, objectKey)
+				continue
+			}
+			digest := sha256.Sum256(data)
+			if (expectedSize > 0 && int64(len(data)) != expectedSize) || (expectedHash != "" && hex.EncodeToString(digest[:]) != expectedHash) {
+				_, _ = s.DB.Exec(ctx, `UPDATE slm_copies SET state = 'quarantined' WHERE generation_id = ? AND storage_id = ? AND object_key = ? AND state = 'verified'`, generation, replicaStorage, objectKey)
+				continue
+			}
+			s.readCache.put(cacheKey{generation: generation, path: p}, data)
+			return &memoryFile{data: data}, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return nil, fs.ErrNotExist
+}
+
+// PromoteCached writes a cached generation back to its source path. It never runs automatically.
+func (s *Service) PromoteCached(ctx context.Context, sid int64, p string, generation int64) error {
+	data, ok := s.readCache.get(cacheKey{generation: generation, path: p})
+	if !ok {
+		return fs.ErrNotExist
+	}
+	b, err := s.Backend(ctx, sid)
+	if err != nil {
+		return err
+	}
+	_, err = b.Write(ctx, p, strings.NewReader(string(data)), int64(len(data)), time.Time{})
+	return err
+}
+
+func (s *Service) recordAccess(ctx context.Context, sid int64, p string) error {
+	var id int64
+	if err := s.DB.QueryRow(ctx, `SELECT id FROM filecache WHERE storage_id = ? AND path = ? AND is_dir = FALSE`, sid, p).Scan(&id); err != nil {
+		return err
+	}
+	_, err := s.DB.Exec(ctx, `INSERT INTO slm_access_buckets (file_id, day, reads) VALUES (?, ?, 1)
+		ON CONFLICT (file_id, day) DO UPDATE SET reads = slm_access_buckets.reads + 1`, id, time.Now().UTC().Format("2006-01-02"))
+	return err
 }
 
 // CreateHome creates a local home storage for a new user, inside the caller's transaction.
@@ -641,6 +745,11 @@ func (s *Service) Put(ctx context.Context, sid int64, p string, r io.Reader, siz
 		return nil, false, err
 	}
 	e, err := row(ctx, s.DB, sid, p)
+	if err == nil && s.Mirror != nil {
+		if mirrorErr := s.Mirror(context.WithoutCancel(ctx), e); mirrorErr != nil {
+			return e, created, mirrorErr
+		}
+	}
 	return e, created, err
 }
 

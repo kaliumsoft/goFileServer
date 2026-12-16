@@ -1,0 +1,318 @@
+package web
+
+import (
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"ncclone/internal/auth"
+	"ncclone/internal/db"
+	"ncclone/internal/files"
+	"ncclone/internal/slm"
+)
+
+type slmPolicyInput struct {
+	ID            int64  `json:"id"`
+	Action        string `json:"action"`
+	SourceScope   string `json:"source_scope"`
+	Priority      int    `json:"priority"`
+	StorageID     int64  `json:"storage_id"`
+	DestinationID int64  `json:"destination_storage_id"`
+	PathPrefix    string `json:"path_prefix"`
+	Glob          string `json:"glob"`
+	SizeGTE       int64  `json:"size_gte"`
+	MinimumCopies int    `json:"minimum_copies"`
+	GraceDays     int    `json:"grace_days"`
+}
+
+func (h *Handler) registerSLMAdmin(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/admin/slm/policies", h.slmPoliciesAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies", h.slmPolicySaveAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}", h.slmPolicySaveAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}/toggle", h.slmPolicyToggleAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}/delete", h.slmPolicyDeleteAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}/break", h.slmPolicyBreakAPI)
+	mux.HandleFunc("POST /api/admin/slm/plans", h.slmPlanAPI)
+	mux.HandleFunc("POST /api/admin/slm/plans/{id}/approve", h.slmPlanApproveAPI)
+	mux.HandleFunc("POST /api/admin/slm/plans/{id}/delete", h.slmPlanDeleteAPI)
+}
+
+func (h *Handler) slmPolicyBreakAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := r.ParseForm(); err != nil || r.FormValue("confirm") != "break" {
+		http.Error(w, "confirmation required", http.StatusBadRequest)
+		return
+	}
+	if err := slm.BreakMirror(r.Context(), h.Files.DB, h.Files, id, true); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+}
+
+func (h *Handler) slmPolicyToggleAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	var enabled bool
+	if err := h.Files.DB.QueryRow(r.Context(), `SELECT enabled FROM slm_policies WHERE id = ?`, id).Scan(&enabled); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := slm.SetPolicyEnabled(r.Context(), h.Files.DB, id, !enabled); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+}
+
+func (h *Handler) slmPolicyDeleteAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if r.FormValue("delete_mirrors") == "1" {
+		if r.FormValue("confirm") != "delete_mirrors" {
+			http.Error(w, "confirmation required", http.StatusBadRequest)
+			return
+		}
+		if err := slm.QueueMirrorDeletion(r.Context(), h.Files.DB, id, true); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if _, err := h.Files.DB.Exec(r.Context(), `DELETE FROM slm_plans WHERE policy_id = ?`, id); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+		return
+	}
+	if err := slm.DeletePolicy(r.Context(), h.Files.DB, id); err != nil {
+		http.Error(w, "remove this policy's previews first: "+err.Error(), http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+}
+
+func (h *Handler) slmAdmin(w http.ResponseWriter, r *http.Request, write bool) (*auth.Identity, bool) {
+	id := h.session(r)
+	if id == nil || !id.User.IsAdmin || (write && !h.Auth.SameOrigin(r)) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return nil, false
+	}
+	return id, true
+}
+
+func (h *Handler) slmPoliciesAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, false); !ok {
+		return
+	}
+	policies, err := slm.ListPolicies(r.Context(), h.Files.DB)
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, policies)
+}
+
+func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	var in slmPolicyInput
+	if r.PathValue("id") != "" {
+		in.ID, _ = pathID(r)
+	}
+	jsonRequest := strings.HasPrefix(r.Header.Get("Content-Type"), "application/json")
+	if jsonRequest {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+	} else {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		in.Action = r.FormValue("action")
+		in.SourceScope = r.FormValue("source_scope")
+		in.PathPrefix = r.FormValue("path_prefix")
+		in.Glob = r.FormValue("glob")
+		in.StorageID, _ = strconv.ParseInt(r.FormValue("storage_id"), 10, 64)
+		in.DestinationID, _ = strconv.ParseInt(r.FormValue("destination_storage_id"), 10, 64)
+		in.Priority, _ = strconv.Atoi(r.FormValue("priority"))
+		in.SizeGTE, _ = strconv.ParseInt(r.FormValue("size_gte"), 10, 64)
+		in.MinimumCopies, _ = strconv.Atoi(r.FormValue("minimum_copies"))
+		in.GraceDays, _ = strconv.Atoi(r.FormValue("grace_days"))
+	}
+	if in.Action == "" {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if (in.Action == "mirror" || in.Action == "tier") && in.DestinationID == 0 {
+		http.Error(w, "destination storage is required for mirror and tier policies", http.StatusBadRequest)
+		return
+	}
+	p, err := slm.SavePolicy(r.Context(), h.Files.DB, slm.Policy{ID: in.ID, Action: in.Action, SourceScope: in.SourceScope, Priority: in.Priority, StorageID: in.StorageID, DestinationID: in.DestinationID, PathPrefix: in.PathPrefix, Glob: in.Glob, SizeGTE: in.SizeGTE, MinimumCopies: in.MinimumCopies, GraceDays: in.GraceDays})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !jsonRequest {
+		http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+		return
+	}
+	writeJSON(w, p)
+}
+
+func (h *Handler) slmPlanDeleteAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	var approved sql.NullInt64
+	if err := h.Files.DB.QueryRow(r.Context(), `SELECT approved_at FROM slm_plans WHERE id = ?`, id).Scan(&approved); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	_ = approved // Approved previews can be removed when an administrator retires the policy.
+	if _, err := h.Files.DB.Exec(r.Context(), `DELETE FROM slm_plans WHERE id = ?`, id); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+}
+
+func (h *Handler) slmPlanAPI(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.slmAdmin(w, r, true)
+	if !ok {
+		return
+	}
+	var in struct {
+		PolicyID int64 `json:"policy_id"`
+	}
+	jsonRequest := r.Header.Get("Content-Type") == "application/json"
+	if jsonRequest {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+	} else {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		in.PolicyID, _ = strconv.ParseInt(r.FormValue("policy_id"), 10, 64)
+	}
+	if in.PolicyID == 0 {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	p, err := slm.LoadPolicy(r.Context(), h.Files.DB, in.PolicyID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	entries, err := slmAdminEntries(r, h.Files.DB)
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+		return
+	}
+	plan, err := slm.CreatePlan(r.Context(), h.Files.DB, p, entries)
+	if err != nil {
+		if !jsonRequest {
+			h.renderAdmin(w, r, id, err.Error(), http.StatusBadRequest)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !jsonRequest {
+		http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+		return
+	}
+	writeJSON(w, plan)
+}
+
+func (h *Handler) slmPlanApproveAPI(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.slmAdmin(w, r, true)
+	if !ok {
+		return
+	}
+	planID, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	var policyID int64
+	if err := h.Files.DB.QueryRow(r.Context(), `SELECT policy_id FROM slm_plans WHERE id = ?`, planID).Scan(&policyID); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	p, err := slm.LoadPolicy(r.Context(), h.Files.DB, policyID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	entries, err := slmAdminEntries(r, h.Files.DB)
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+		return
+	}
+	if err := slm.ApprovePlan(r.Context(), h.Files.DB, planID, p, entries, id.User.ID); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := slm.EnqueueApprovedPlan(r.Context(), h.Files.DB, planID); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if r.Header.Get("Content-Type") != "application/json" {
+		http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+		return
+	}
+	writeJSON(w, map[string]any{"approved": true, "plan_id": planID})
+}
+
+func slmAdminEntries(r *http.Request, d *db.DB) ([]files.Entry, error) {
+	rows, err := d.Query(r.Context(), `SELECT id, storage_id, path, is_dir, size FROM filecache WHERE is_dir = FALSE ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var entries []files.Entry
+	for rows.Next() {
+		var e files.Entry
+		if err := rows.Scan(&e.ID, &e.StorageID, &e.Path, &e.IsDir, &e.Size); err != nil {
+			return nil, err
+		}
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
+}

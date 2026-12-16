@@ -1,0 +1,343 @@
+package slm
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"ncclone/internal/db"
+	"ncclone/internal/files"
+)
+
+func ListPolicies(ctx context.Context, d *db.DB) ([]Policy, error) {
+	return listPolicies(ctx, d, true)
+}
+
+func ListAllPolicies(ctx context.Context, d *db.DB) ([]Policy, error) {
+	return listPolicies(ctx, d, false)
+}
+
+func listPolicies(ctx context.Context, d *db.DB, enabledOnly bool) ([]Policy, error) {
+	query := `SELECT id FROM slm_policies ORDER BY priority DESC, id`
+	if enabledOnly {
+		query = `SELECT id FROM slm_policies WHERE enabled = TRUE ORDER BY priority DESC, id`
+	}
+	rows, err := d.Query(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	policies := make([]Policy, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		p, err := LoadPolicy(ctx, d, id)
+		if err != nil {
+			return nil, err
+		}
+		policies = append(policies, p)
+	}
+	return policies, rows.Err()
+}
+
+type StoredPlan struct {
+	Plan
+	ApprovedAt    int64 `json:"approved_at"`
+	DecisionCount int   `json:"decision_count"`
+	JobPending    int
+	JobRunning    int
+	JobDone       int
+	JobFailed     int
+	JobSkipped    int
+	JobErrors     []string
+	RunDate       string `json:"run_date"`
+}
+
+func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
+	rows, err := d.Query(ctx, `SELECT id, policy_id, policy_revision, scope_digest, approved_at FROM slm_plans ORDER BY id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	plans := make([]StoredPlan, 0)
+	for rows.Next() {
+		var p StoredPlan
+		var approved sql.NullInt64
+		if err := rows.Scan(&p.ID, &p.PolicyID, &p.PolicyRevision, &p.ScopeDigest, &approved); err != nil {
+			return nil, err
+		}
+		p.ApprovedAt = approved.Int64
+		if approved.Valid {
+			p.RunDate = time.Unix(approved.Int64, 0).UTC().Format("2006-01-02 15:04 UTC")
+		}
+		var summary string
+		if err := d.QueryRow(ctx, `SELECT summary FROM slm_plans WHERE id = ?`, p.ID).Scan(&summary); err != nil {
+			return nil, err
+		}
+		var decisions []Decision
+		if err := json.Unmarshal([]byte(summary), &decisions); err != nil {
+			return nil, err
+		}
+		p.DecisionCount = len(decisions)
+		jobRows, err := d.Query(ctx, `SELECT state, last_error FROM slm_jobs WHERE dedupe_key LIKE ? ORDER BY id`, fmt.Sprintf("slm-plan-%d-%%", p.ID))
+		if err != nil {
+			return nil, err
+		}
+		for jobRows.Next() {
+			var state, lastError string
+			if err := jobRows.Scan(&state, &lastError); err != nil {
+				jobRows.Close()
+				return nil, err
+			}
+			switch state {
+			case StatePending:
+				p.JobPending++
+			case StateRunning:
+				p.JobRunning++
+			case StateDone:
+				p.JobDone++
+			case StateFailed:
+				p.JobFailed++
+			}
+			if lastError != "" && len(p.JobErrors) < 5 {
+				p.JobErrors = append(p.JobErrors, lastError)
+			}
+		}
+		if err := jobRows.Err(); err != nil {
+			jobRows.Close()
+			return nil, err
+		}
+		jobRows.Close()
+		p.JobSkipped = p.DecisionCount - p.JobPending - p.JobRunning - p.JobDone - p.JobFailed
+		if p.JobSkipped < 0 {
+			p.JobSkipped = 0
+		}
+		plans = append(plans, p)
+	}
+	return plans, rows.Err()
+}
+
+func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
+	if p.SourceScope == "" {
+		if p.StorageID != 0 {
+			p.SourceScope = "storage"
+		} else {
+			p.SourceScope = "any"
+		}
+	}
+	if p.SourceScope != "any" && p.SourceScope != "home" && p.SourceScope != "storage" {
+		return Policy{}, fmt.Errorf("invalid source scope")
+	}
+	if p.SourceScope != "storage" {
+		p.StorageID = 0
+	}
+	hasPrefix := strings.TrimSpace(p.PathPrefix) != ""
+	hasGlob := strings.TrimSpace(p.Glob) != ""
+	if hasPrefix && hasGlob {
+		return Policy{}, fmt.Errorf("policy accepts one selector: path prefix or filename glob")
+	}
+	if p.GraceDays <= 0 {
+		p.GraceDays = 14
+	}
+	excludes, err := json.Marshal(p.Exclude)
+	if err != nil {
+		return Policy{}, err
+	}
+	selector, err := json.Marshal(p.Selector)
+	if err != nil {
+		return Policy{}, err
+	}
+	var duplicate int64
+	if err := d.QueryRow(ctx, `SELECT COALESCE(MIN(id), 0) FROM slm_policies
+		WHERE action = ? AND source_scope = ? AND COALESCE(storage_id, 0) = ? AND COALESCE(destination_storage_id, 0) = ?
+		AND path_prefix = ? AND glob = ? AND size_gte = ? AND exclude_json = ? AND selector_json = ? AND id <> ?`,
+		p.Action, p.SourceScope, p.StorageID, p.DestinationID, p.PathPrefix, p.Glob, p.SizeGTE, string(excludes), string(selector), p.ID).Scan(&duplicate); err != nil {
+		return Policy{}, err
+	}
+	if duplicate != 0 {
+		return Policy{}, fmt.Errorf("policy duplicates policy %d: same source, destination, and selectors", duplicate)
+	}
+	if p.ID == 0 {
+		p.Revision = 1
+		err = d.QueryRow(ctx, `INSERT INTO slm_policies
+			(revision, enabled, source_scope, priority, storage_id, destination_storage_id, path_prefix, glob, exclude_json, size_gte, action, selector_json, minimum_copies, grace_days)
+			VALUES (?, TRUE, ?, ?, NULLIF(?, 0), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, p.Revision, p.SourceScope, p.Priority, p.StorageID, p.DestinationID, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies, p.GraceDays).Scan(&p.ID)
+		return p, err
+	}
+	p.Revision++
+	_, err = d.Exec(ctx, `UPDATE slm_policies SET revision = ?, source_scope = ?, priority = ?, storage_id = NULLIF(?, 0), destination_storage_id = NULLIF(?, 0),
+		path_prefix = ?, glob = ?, exclude_json = ?, size_gte = ?, action = ?, selector_json = ?, minimum_copies = ?, grace_days = ? WHERE id = ?`, p.Revision, p.SourceScope, p.Priority, p.StorageID, p.DestinationID, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies, p.GraceDays, p.ID)
+	return p, err
+}
+
+func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
+	var p Policy
+	var storage sql.NullInt64
+	var excludes string
+	var selector string
+	err := d.QueryRow(ctx, `SELECT id, revision, enabled, source_scope, priority, COALESCE(storage_id, 0), COALESCE(destination_storage_id, 0), path_prefix, glob, exclude_json, size_gte, action,
+		selector_json, minimum_copies, grace_days FROM slm_policies WHERE id = ?`, id).Scan(&p.ID, &p.Revision, &p.Enabled, &p.SourceScope, &p.Priority, &storage, &p.DestinationID, &p.PathPrefix, &p.Glob, &excludes, &p.SizeGTE, &p.Action, &selector, &p.MinimumCopies, &p.GraceDays)
+	if err != nil {
+		return Policy{}, err
+	}
+	p.StorageID = storage.Int64
+	if p.SourceScope == "" {
+		p.SourceScope = "any"
+	}
+	if err := json.Unmarshal([]byte(excludes), &p.Exclude); err != nil {
+		return Policy{}, err
+	}
+	if err := json.Unmarshal([]byte(selector), &p.Selector); err != nil {
+		return Policy{}, err
+	}
+	return p, nil
+}
+
+func SetPolicyEnabled(ctx context.Context, d *db.DB, id int64, enabled bool) error {
+	result, err := d.Exec(ctx, `UPDATE slm_policies SET enabled = ? WHERE id = ?`, enabled, id)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		if err != nil {
+			return err
+		}
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func DeletePolicy(ctx context.Context, d *db.DB, id int64) error {
+	var plans int
+	if err := d.QueryRow(ctx, `SELECT COUNT(*) FROM slm_plans WHERE policy_id = ?`, id).Scan(&plans); err != nil {
+		return err
+	}
+	if plans != 0 {
+		return fmt.Errorf("policy has previews; remove them first")
+	}
+	if _, err := d.Exec(ctx, `UPDATE slm_jobs SET policy_id = NULL WHERE policy_id = ?`, id); err != nil {
+		return err
+	}
+	result, err := d.Exec(ctx, `DELETE FROM slm_policies WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		if err != nil {
+			return err
+		}
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func CreatePlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) (Plan, error) {
+	plan, err := BuildPinnedPlan(ctx, d, p, entries)
+	if err != nil {
+		return Plan{}, err
+	}
+	summary, err := json.Marshal(plan.Decisions)
+	if err != nil {
+		return Plan{}, err
+	}
+	if err := d.QueryRow(ctx, `INSERT INTO slm_plans (policy_id, policy_revision, scope_digest, summary)
+		VALUES (?, ?, ?, ?) RETURNING id`, plan.PolicyID, plan.PolicyRevision, plan.ScopeDigest, string(summary)).Scan(&plan.ID); err != nil {
+		return Plan{}, err
+	}
+	return plan, nil
+}
+
+func ApprovePlan(ctx context.Context, d *db.DB, planID int64, p Policy, entries []files.Entry, actor int64) error {
+	var policyID, revision int64
+	var digest string
+	if err := d.QueryRow(ctx, `SELECT policy_id, policy_revision, scope_digest FROM slm_plans WHERE id = ?`, planID).Scan(&policyID, &revision, &digest); err != nil {
+		return err
+	}
+	if policyID != p.ID || revision != p.Revision {
+		return fmt.Errorf("stale policy plan")
+	}
+	current, err := BuildPinnedPlan(ctx, d, p, entries)
+	if err != nil {
+		return err
+	}
+	if current.ScopeDigest != digest {
+		return fmt.Errorf("stale policy plan")
+	}
+	_, err = d.Exec(ctx, `UPDATE slm_plans SET approved_by = ?, approved_at = ? WHERE id = ? AND approved_at IS NULL`, actor, time.Now().Unix(), planID)
+	return err
+}
+
+func BuildPinnedPlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) (Plan, error) {
+	if p.SourceScope == "home" {
+		rows, err := d.Query(ctx, `SELECT DISTINCT home_storage_id FROM users WHERE home_storage_id IS NOT NULL`)
+		if err != nil {
+			return Plan{}, err
+		}
+		home := map[int64]bool{}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return Plan{}, err
+			}
+			home[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return Plan{}, err
+		}
+		rows.Close()
+		filtered := entries[:0]
+		for _, entry := range entries {
+			if home[entry.StorageID] {
+				filtered = append(filtered, entry)
+			}
+		}
+		entries = filtered
+	}
+	plan, err := BuildPlan(p, entries)
+	if err != nil {
+		return Plan{}, err
+	}
+	filtered := plan.Decisions[:0]
+	for _, decision := range plan.Decisions {
+		pinned, err := IsPinned(ctx, d, decision.Storage, decision.Path)
+		if err != nil {
+			return Plan{}, err
+		}
+		if pinned && (decision.Action == "tier" || decision.Action == "retire") {
+			continue
+		}
+		filtered = append(filtered, decision)
+	}
+	plan.Decisions = filtered
+	if p.MinimumCopies > 1 {
+		for _, decision := range plan.Decisions {
+			if decision.Action != "tier" && decision.Action != "retire" {
+				continue
+			}
+			var replicas int
+			if err := d.QueryRow(ctx, `SELECT COUNT(*) FROM slm_copies c JOIN slm_generations g ON g.id = c.generation_id
+				WHERE g.source_storage_id = ? AND g.source_path = ? AND c.state = 'verified'`, decision.Storage, decision.Path).Scan(&replicas); err != nil {
+				return Plan{}, err
+			}
+			if replicas+1 < p.MinimumCopies {
+				return Plan{}, fmt.Errorf("minimum copies unavailable for %s: have %d, need %d", decision.Path, replicas+1, p.MinimumCopies)
+			}
+		}
+	}
+	b, err := json.Marshal(plan.Decisions)
+	if err != nil {
+		return Plan{}, err
+	}
+	h := sha256.Sum256(b)
+	plan.ScopeDigest = hex.EncodeToString(h[:])
+	return plan, nil
+}

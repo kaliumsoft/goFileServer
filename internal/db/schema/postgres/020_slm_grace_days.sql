@@ -1,0 +1,1 @@
+ALTER TABLE slm_policies ADD COLUMN grace_days BIGINT NOT NULL DEFAULT 14;

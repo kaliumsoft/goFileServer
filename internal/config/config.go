@@ -46,7 +46,12 @@ type Config struct {
 	Fsync *bool `yaml:"fsync"`
 	// Activity, when false, stops recording the Activity page events. Existing rows stay.
 	Activity *bool `yaml:"activity"`
-	Uploads  struct {
+	SLM      struct {
+		Observe        bool    `yaml:"observe"`
+		Worker         bool    `yaml:"worker"`
+		MirrorStorages []int64 `yaml:"mirror_storages"`
+	} `yaml:"slm"`
+	Uploads struct {
 		MaxChunkMB  int64  `yaml:"max_chunk_mb"`
 		MaxStagedMB int64  `yaml:"max_staged_mb"`
 		TempDir     string `yaml:"temp_dir"` // chunk staging and upload spooling; default <data_dir>/uploads (see UploadTempDir)
