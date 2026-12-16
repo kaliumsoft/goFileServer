@@ -124,8 +124,10 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 	folders, _ := h.FS.GroupFolders(ctx)
 	saved, _ := h.Auth.Users.OIDCProviders(ctx)
 	var slmPolicies []slm.Policy
+	var slmPlans []slm.StoredPlan
 	if adminTab(r) == "slm" {
 		slmPolicies, _ = slm.ListPolicies(ctx, h.Files.DB)
+		slmPlans, _ = slm.ListPlans(ctx, h.Files.DB)
 	}
 	oidcRows := []oidcRow{}
 	for _, c := range saved {
@@ -153,7 +155,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		}
 		rows = append(rows, row)
 	}
-	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r)})
+	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r)})
 }
 
 func pathID(r *http.Request) (int64, error) {

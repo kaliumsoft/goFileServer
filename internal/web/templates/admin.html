@@ -27,9 +27,12 @@
   <div class="form-actions"><button type="submit">Save policy</button></div>
 </form>
 {{if .SLMPolicies}}<table class="data-table"><caption>Saved SLM policies</caption><thead><tr><th>ID</th><th>Revision</th><th>Action</th><th>Match</th><th>Priority</th><th>Copies</th><th>Controls</th></tr></thead><tbody>
-{{range .SLMPolicies}}<tr><td>{{.ID}}</td><td>{{.Revision}}</td><td>{{.Action}}</td><td>{{.Glob}}</td><td>{{.Priority}}</td><td>{{.MinimumCopies}}</td><td>Use API to create preview</td></tr>{{end}}
+{{range .SLMPolicies}}<tr><td>{{.ID}}</td><td>{{.Revision}}</td><td>{{.Action}}</td><td>{{.Glob}}</td><td>{{.Priority}}</td><td>{{.MinimumCopies}}</td><td><form method="post" action="{{$.BasePath}}/api/admin/slm/plans"><input type="hidden" name="policy_id" value="{{.ID}}"><button type="submit">Create preview</button></form></td></tr>{{end}}
 </tbody></table>{{else}}<p class="muted">No SLM policies yet.</p>{{end}}
-<p class="muted">The JSON API supports policy previews and approvals at <code>/api/admin/slm/</code>.</p>
+{{if .SLMPlans}}<table class="data-table"><caption>Policy previews</caption><thead><tr><th>Plan</th><th>Policy</th><th>Revision</th><th>Digest</th><th>Status</th><th>Controls</th></tr></thead><tbody>
+{{range .SLMPlans}}<tr><td>{{.ID}}</td><td>{{.PolicyID}}</td><td>{{.PolicyRevision}}</td><td><code>{{.ScopeDigest}}</code></td><td>{{if .ApprovedAt}}approved{{else}}pending{{end}}</td><td>{{if not .ApprovedAt}}<form method="post" action="{{$.BasePath}}/api/admin/slm/plans/{{.ID}}/approve"><button type="submit">Approve</button></form>{{end}}</td></tr>{{end}}
+</tbody></table>{{end}}
+<p class="muted">JSON API is available at <code>/api/admin/slm/</code>. All controls require an administrator session.</p>
 </section>
 {{end}}
 

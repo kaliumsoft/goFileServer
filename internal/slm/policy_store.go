@@ -34,6 +34,30 @@ func ListPolicies(ctx context.Context, d *db.DB) ([]Policy, error) {
 	return policies, rows.Err()
 }
 
+type StoredPlan struct {
+	Plan
+	ApprovedAt int64 `json:"approved_at"`
+}
+
+func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
+	rows, err := d.Query(ctx, `SELECT id, policy_id, policy_revision, scope_digest, approved_at FROM slm_plans ORDER BY id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	plans := make([]StoredPlan, 0)
+	for rows.Next() {
+		var p StoredPlan
+		var approved sql.NullInt64
+		if err := rows.Scan(&p.ID, &p.PolicyID, &p.PolicyRevision, &p.ScopeDigest, &approved); err != nil {
+			return nil, err
+		}
+		p.ApprovedAt = approved.Int64
+		plans = append(plans, p)
+	}
+	return plans, rows.Err()
+}
+
 func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
 	excludes, err := json.Marshal(p.Exclude)
 	if err != nil {

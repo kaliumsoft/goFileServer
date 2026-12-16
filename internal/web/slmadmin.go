@@ -88,7 +88,20 @@ func (h *Handler) slmPlanAPI(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		PolicyID int64 `json:"policy_id"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil || in.PolicyID == 0 {
+	jsonRequest := r.Header.Get("Content-Type") == "application/json"
+	if jsonRequest {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+	} else {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		in.PolicyID, _ = strconv.ParseInt(r.FormValue("policy_id"), 10, 64)
+	}
+	if in.PolicyID == 0 {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -105,6 +118,10 @@ func (h *Handler) slmPlanAPI(w http.ResponseWriter, r *http.Request) {
 	plan, err := slm.CreatePlan(r.Context(), h.Files.DB, p, entries)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !jsonRequest {
+		http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
 		return
 	}
 	writeJSON(w, plan)
@@ -137,6 +154,10 @@ func (h *Handler) slmPlanApproveAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := slm.ApprovePlan(r.Context(), h.Files.DB, planID, p, entries, id.User.ID); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if r.Header.Get("Content-Type") != "application/json" {
+		http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
 		return
 	}
 	writeJSON(w, map[string]any{"approved": true, "plan_id": planID})
