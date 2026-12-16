@@ -13,6 +13,27 @@ import (
 	"ncclone/internal/files"
 )
 
+func ListPolicies(ctx context.Context, d *db.DB) ([]Policy, error) {
+	rows, err := d.Query(ctx, `SELECT id FROM slm_policies WHERE enabled = TRUE ORDER BY priority DESC, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	policies := make([]Policy, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		p, err := LoadPolicy(ctx, d, id)
+		if err != nil {
+			return nil, err
+		}
+		policies = append(policies, p)
+	}
+	return policies, rows.Err()
+}
+
 func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
 	excludes, err := json.Marshal(p.Exclude)
 	if err != nil {
