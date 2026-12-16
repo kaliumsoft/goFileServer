@@ -199,6 +199,7 @@
         <div class="field"><label for="en{{.ID}}">User or group name (when not everyone)</label><input id="en{{.ID}}" name="scope_name" value="{{.ScopeName}}"></div>
       </div>
       <label class="check"><input type="checkbox" name="read_only"{{if .ReadOnly}} checked{{end}}> Read-only</label>
+      <label class="check"><input type="checkbox" name="slm_only"{{if .SLMOnly}} checked{{end}}> SLM use only (hide from users)</label>
       <p class="muted">Changing the path shows that location instead. Files that exist only in the old path leave the tree but stay where they are.</p>
       <div class="form-actions"><button type="submit">Save mount</button></div>
     </form>

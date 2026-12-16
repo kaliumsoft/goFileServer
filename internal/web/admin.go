@@ -328,7 +328,7 @@ func (h *Handler) mountUpdate(r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return h.FS.UpdateMount(r.Context(), id, r.FormValue("point"), r.FormValue("path"), r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "")
+	return h.FS.UpdateMount(r.Context(), id, r.FormValue("point"), r.FormValue("path"), r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
 }
 
 // oidcSave creates or updates a provider; an empty client secret keeps the stored one.
