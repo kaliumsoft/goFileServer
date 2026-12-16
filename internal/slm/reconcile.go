@@ -59,17 +59,32 @@ func (w Worker) reconcile(ctx context.Context) {
 }
 
 func mirrorPage(ctx context.Context, d *db.DB, p Policy) (int64, error) {
+	return scanPage(ctx, d, p, nil, p.Cursor)
+}
+
+func scanPage(ctx context.Context, d *db.DB, p Policy, change *files.Change, after int64) (int64, error) {
 	const limit = 1000
 	var cursor int64
 	err := d.InTx(ctx, func(tx *db.Tx) error {
 		if p.Action != "mirror" {
 			return sql.ErrNoRows
 		}
-		if err := lockTarget(ctx, tx, p, true); err != nil {
+		if err := lockTarget(ctx, tx, p, true, change == nil); err != nil {
 			return err
 		}
 		query := candidates + " AND f.id>?"
-		args := []any{p.DestinationID, p.DestinationPrefix, p.ID, p.ID, p.DestinationID, p.DestinationPrefix, p.Cursor}
+		args := []any{p.DestinationID, p.DestinationPrefix, p.ID, p.ID, p.DestinationID, p.DestinationPrefix, after}
+		if change != nil {
+			query += " AND f.storage_id=?"
+			args = append(args, change.StorageID)
+			if change.Directory {
+				query += " AND f.path>=? AND f.path<?"
+				args = append(args, change.Path+"/", change.Path+"0")
+			} else {
+				query += " AND f.path=?"
+				args = append(args, change.Path)
+			}
+		}
 		if p.SourceScope == "home" {
 			query += " AND EXISTS(SELECT 1 FROM users WHERE home_storage_id=f.storage_id)"
 		}
@@ -111,6 +126,15 @@ func mirrorPage(ctx context.Context, d *db.DB, p Policy) (int64, error) {
 			if err := insertCopy(ctx, tx, p, e, key); err != nil {
 				return err
 			}
+		}
+		if change != nil {
+			if conflict != "" {
+				return errors.New(conflict)
+			}
+			if count < limit {
+				cursor = 0
+			}
+			return nil
 		}
 		last := p.LastScan
 		if count < limit {

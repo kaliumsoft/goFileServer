@@ -43,7 +43,7 @@ func EnqueueApprovedPlan(ctx context.Context, d *db.DB, planID int64) error {
 		return fmt.Errorf("stale policy plan")
 	}
 	return d.InTx(ctx, func(tx *db.Tx) error {
-		if err := lockTarget(ctx, tx, policy, false); err != nil {
+		if err := lockTarget(ctx, tx, policy, false, false); err != nil {
 			return err
 		}
 		for _, decision := range decisions {
@@ -72,15 +72,15 @@ func EnqueueApprovedPlan(ctx context.Context, d *db.DB, planID int64) error {
 }
 
 // Serialize ownership decisions across policies sharing a destination.
-func lockTarget(ctx context.Context, tx *db.Tx, p Policy, automatic bool) error {
+func lockTarget(ctx context.Context, tx *db.Tx, p Policy, automatic, checkCursor bool) error {
 	if err := tx.Lock(ctx, p.DestinationID); err != nil {
 		return err
 	}
 	var id int64
 	return tx.QueryRow(ctx, `UPDATE slm_policies SET enabled=enabled WHERE id=? AND revision=? AND enabled
  AND EXISTS(SELECT 1 FROM storages WHERE id=destination_storage_id AND slm_only)
- AND (? OR (approved_revision=revision AND action='mirror' AND scan_cursor=?))
- RETURNING id`, p.ID, p.Revision, !automatic, p.Cursor).Scan(&id)
+ AND (? OR (approved_revision=revision AND action='mirror' AND (? OR scan_cursor=?)))
+ RETURNING id`, p.ID, p.Revision, !automatic, !checkCursor, p.Cursor).Scan(&id)
 }
 
 const activeCopies = ` FROM slm_generations g JOIN slm_jobs j ON j.generation_id=g.id

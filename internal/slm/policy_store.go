@@ -305,7 +305,7 @@ func ApprovePlan(ctx context.Context, d *db.DB, planID int64, p Policy, entries 
 	}
 	return d.InTx(ctx, func(tx *db.Tx) error {
 		if p.Action == "mirror" {
-			if err := lockTarget(ctx, tx, p, false); err != nil {
+			if err := lockTarget(ctx, tx, p, false, false); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, "UPDATE slm_policies SET approved_revision=revision WHERE id=?", p.ID); err != nil {
