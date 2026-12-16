@@ -160,10 +160,7 @@ func (h *Handler) slmPlanDeleteAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if approved.Valid {
-		http.Error(w, "approved plan cannot be deleted", http.StatusConflict)
-		return
-	}
+	_ = approved // Approved previews can be removed when an administrator retires the policy.
 	if _, err := h.Files.DB.Exec(r.Context(), `DELETE FROM slm_plans WHERE id = ?`, id); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

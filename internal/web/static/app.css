@@ -242,6 +242,8 @@ details[open] > summary .chev { transform: rotate(90deg); }
 .slm-controls details[open] > summary { margin: calc(var(--space-5) * -1) calc(var(--space-5) * -1) var(--space-4); padding: var(--space-4) var(--space-5); border-bottom: 1px solid var(--color-divider); background: var(--color-surface-subtle); }
 .slm-controls details[open] > form { display: grid; gap: var(--space-3); }
 .badge-safe, .badge-approved { background: var(--color-success-bg); color: var(--color-text); }
+.badge-approved::before { content: "✓"; margin-right: .3rem; font-weight: 800; }
+.badge-pending::before { content: "•"; margin-right: .3rem; }
 .badge-action { text-transform: capitalize; }
 .badge-pending { background: var(--color-warn-bg); color: var(--color-warn); }
 .slm-empty { display: grid; gap: .25rem; margin-bottom: var(--space-6); padding: var(--space-5); border: 1px dashed var(--color-border-strong); border-radius: var(--panel-radius); }
