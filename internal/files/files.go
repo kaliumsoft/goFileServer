@@ -67,6 +67,7 @@ type Service struct {
 	InstanceID string
 	Observe    bool // Record successful current-file reads for SLM observation.
 	Mirror     func(context.Context, *Entry) error
+	Changes    chan Change
 	readCache  *readCache
 
 	// Lock, when set, holds one storage's lock; Prune calls it around each removal. Set by vfs.New.
@@ -745,6 +746,9 @@ func (s *Service) Put(ctx context.Context, sid int64, p string, r io.Reader, siz
 		return nil, false, err
 	}
 	e, err := row(ctx, s.DB, sid, p)
+	if err == nil {
+		s.changed(sid, p, false)
+	}
 	if err == nil && s.Mirror != nil {
 		if mirrorErr := s.Mirror(context.WithoutCancel(ctx), e); mirrorErr != nil {
 			return e, created, mirrorErr
