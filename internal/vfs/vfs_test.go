@@ -212,7 +212,7 @@ func TestAdminMounts(t *testing.T) {
 	f := newFixture(t)
 	dir := t.TempDir()
 	f.must(os.WriteFile(filepath.Join(dir, "hello.txt"), []byte("hi"), 0o640))
-	f.must(f.s.AddMount(f.ctx, "Team", dir, "user", "bob", true))
+	f.must(f.s.AddMount(f.ctx, "Team", dir, "user", "bob", true, false))
 	if !f.visible(f.b, "Team/hello.txt") {
 		t.Fatal("mounted file not visible to its user")
 	}
@@ -223,11 +223,11 @@ func TestAdminMounts(t *testing.T) {
 		t.Fatalf("read-only mount accepted a write: %v", err)
 	}
 	for _, bad := range []string{"", "..", ".ncc", "a/../b"} {
-		if err := f.s.AddMount(f.ctx, bad, dir, "all", "", false); !errors.Is(err, ErrInvalidMount) {
+		if err := f.s.AddMount(f.ctx, bad, dir, "all", "", false, false); !errors.Is(err, ErrInvalidMount) {
 			t.Fatalf("mount point %q accepted", bad)
 		}
 	}
-	if err := f.s.AddMount(f.ctx, "Rel", "relative/dir", "all", "", false); !errors.Is(err, ErrInvalidMount) {
+	if err := f.s.AddMount(f.ctx, "Rel", "relative/dir", "all", "", false, false); !errors.Is(err, ErrInvalidMount) {
 		t.Fatal("relative root accepted")
 	}
 	ms, err := f.s.Mounts(f.ctx)
@@ -244,11 +244,11 @@ func TestAdminMounts(t *testing.T) {
 func TestAddS3MountValidation(t *testing.T) {
 	f := newFixture(t)
 	for _, bad := range []S3Mount{{}, {Endpoint: "https://s3.example.com", Bucket: "b"}, {Endpoint: "s3.example.com"}, {Endpoint: "a b", Bucket: "b"}} {
-		if err := f.s.AddS3Mount(f.ctx, "Cloud", bad, "all", "", false); !errors.Is(err, ErrInvalidMount) {
+		if err := f.s.AddS3Mount(f.ctx, "Cloud", bad, "all", "", false, false); !errors.Is(err, ErrInvalidMount) {
 			t.Fatalf("accepted %+v", bad)
 		}
 	}
-	f.must(f.s.AddS3Mount(f.ctx, "Cloud", S3Mount{Endpoint: "minio.lan:9000", Bucket: "b", Prefix: "x", SecretKey: "topsecret"}, "all", "", true))
+	f.must(f.s.AddS3Mount(f.ctx, "Cloud", S3Mount{Endpoint: "minio.lan:9000", Bucket: "b", Prefix: "x", SecretKey: "topsecret"}, "all", "", true, false))
 	ms, err := f.s.Mounts(f.ctx)
 	f.must(err)
 	if len(ms) != 1 || ms[0].Kind != "s3" || strings.Contains(ms[0].Where, "topsecret") || !strings.Contains(ms[0].Where, "s3://b/x") {
@@ -311,7 +311,7 @@ func TestUpdateMountPath(t *testing.T) {
 	oldDir, newDir := t.TempDir(), t.TempDir()
 	f.must(os.WriteFile(filepath.Join(oldDir, "old.txt"), []byte("1"), 0o640))
 	f.must(os.WriteFile(filepath.Join(newDir, "new.txt"), []byte("2"), 0o640))
-	f.must(f.s.AddMount(f.ctx, "Team", oldDir, "all", "", false))
+	f.must(f.s.AddMount(f.ctx, "Team", oldDir, "all", "", false, false))
 	if !f.visible(f.b, "Team/old.txt") { // warms the cached backend and filecache
 		t.Fatal("old path not served")
 	}
@@ -327,7 +327,7 @@ func TestUpdateMountPath(t *testing.T) {
 		t.Fatalf("unknown mount: %v", err)
 	}
 	// S3: the prefix changes, the endpoint and keys stay.
-	f.must(f.s.AddS3Mount(f.ctx, "Bucket", S3Mount{Endpoint: "minio.lan:9000", Bucket: "b", Prefix: "a", AccessKey: "ak", SecretKey: "sk"}, "all", "", false))
+	f.must(f.s.AddS3Mount(f.ctx, "Bucket", S3Mount{Endpoint: "minio.lan:9000", Bucket: "b", Prefix: "a", AccessKey: "ak", SecretKey: "sk"}, "all", "", false, false))
 	ms, _ = f.s.Mounts(f.ctx)
 	var s3 Mount
 	for _, m := range ms {
@@ -355,7 +355,7 @@ func TestRescanMount(t *testing.T) {
 	f := newFixture(t)
 	dir := t.TempDir()
 	f.must(os.MkdirAll(filepath.Join(dir, "a", "b"), 0o750))
-	f.must(f.s.AddMount(f.ctx, "Team", dir, "all", "", false))
+	f.must(f.s.AddMount(f.ctx, "Team", dir, "all", "", false, false))
 	if !f.visible(f.b, "Team/a/b") { // fills the cache
 		t.Fatal("mount not served")
 	}

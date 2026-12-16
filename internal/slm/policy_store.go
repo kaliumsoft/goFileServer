@@ -125,6 +125,15 @@ func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
 }
 
 func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
+	if p.DestinationID != 0 {
+		var slmOnly bool
+		if err := d.QueryRow(ctx, `SELECT slm_only FROM storages WHERE id = ?`, p.DestinationID).Scan(&slmOnly); err != nil {
+			return Policy{}, err
+		}
+		if !slmOnly {
+			return Policy{}, fmt.Errorf("destination storage is not marked for SLM use")
+		}
+	}
 	if p.SourceScope == "" {
 		if p.StorageID != 0 {
 			p.SourceScope = "storage"

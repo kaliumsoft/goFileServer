@@ -24,16 +24,17 @@ type Mount struct {
 	Scope     string // everyone | user:<name> | group:<name>
 	ReadOnly  bool
 	StorageID int64
+	SLMOnly   bool
 }
 
 // AddMount creates an admin-defined mount of a local directory at view path point.
 // scopeKind is "all", "user" or "group"; scopeName names the user or group.
 // shortcut: local directories only; S3 mounts arrive with the S3 backend (same table, kind s3).
-func (s *Service) AddMount(ctx context.Context, point, root, scopeKind, scopeName string, readOnly bool) error {
+func (s *Service) AddMount(ctx context.Context, point, root, scopeKind, scopeName string, readOnly, slmOnly bool) error {
 	if !filepath.IsAbs(root) {
 		return ErrInvalidMount
 	}
-	return s.addMount(ctx, point, "local", map[string]string{"Root": filepath.Clean(root)}, scopeKind, scopeName, readOnly)
+	return s.addMount(ctx, point, "local", map[string]string{"Root": filepath.Clean(root)}, scopeKind, scopeName, readOnly, slmOnly)
 }
 
 // S3Mount holds an S3-compatible bucket (AWS, MinIO, Ceph...). SecretKey is stored in the DB as-is
@@ -43,14 +44,14 @@ type S3Mount struct {
 	UseSSL, PathStyle                                      bool
 }
 
-func (s *Service) AddS3Mount(ctx context.Context, point string, m S3Mount, scopeKind, scopeName string, readOnly bool) error {
+func (s *Service) AddS3Mount(ctx context.Context, point string, m S3Mount, scopeKind, scopeName string, readOnly, slmOnly bool) error {
 	if strings.TrimSpace(m.Endpoint) == "" || strings.TrimSpace(m.Bucket) == "" || strings.ContainsAny(m.Endpoint, "/ ") {
 		return ErrInvalidMount // endpoint is host[:port], no scheme or path
 	}
-	return s.addMount(ctx, point, "s3", m, scopeKind, scopeName, readOnly)
+	return s.addMount(ctx, point, "s3", m, scopeKind, scopeName, readOnly, slmOnly)
 }
 
-func (s *Service) addMount(ctx context.Context, point, kind string, config any, scopeKind, scopeName string, readOnly bool) error {
+func (s *Service) addMount(ctx context.Context, point, kind string, config any, scopeKind, scopeName string, readOnly, slmOnly bool) error {
 	unlock, lerr := s.lock(ctx, metaLock)
 	if lerr != nil {
 		return lerr
@@ -67,7 +68,7 @@ func (s *Service) addMount(ctx context.Context, point, kind string, config any, 
 	cfg, _ := json.Marshal(config)
 	return s.Files.DB.InTx(ctx, func(tx *db.Tx) error {
 		var sid int64
-		if err := tx.QueryRow(ctx, `INSERT INTO storages (kind, config) VALUES (?, ?) RETURNING id`, kind, string(cfg)).Scan(&sid); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO storages (kind, config, slm_only) VALUES (?, ?, ?) RETURNING id`, kind, string(cfg), slmOnly).Scan(&sid); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO mounts (storage_id, mount_point, user_id, group_id, read_only) VALUES (?, ?, ?, ?, ?)`, sid, point, uid, gid, readOnly)
@@ -160,7 +161,7 @@ func (m Mount) ScopeKind() string {
 func (m Mount) ScopeName() string { _, n, _ := strings.Cut(m.Scope, ":"); return n }
 
 func (s *Service) Mounts(ctx context.Context) ([]Mount, error) {
-	rows, err := s.Files.DB.Query(ctx, `SELECT m.id, m.mount_point, st.kind, st.config, COALESCE('user:' || u.username, 'group:' || g.name, 'everyone'), m.read_only, m.storage_id
+	rows, err := s.Files.DB.Query(ctx, `SELECT m.id, m.mount_point, st.kind, st.config, COALESCE('user:' || u.username, 'group:' || g.name, 'everyone'), m.read_only, m.storage_id, st.slm_only
 		FROM mounts m JOIN storages st ON st.id = m.storage_id
 		LEFT JOIN users u ON u.id = m.user_id LEFT JOIN groups g ON g.id = m.group_id WHERE m.folder_id IS NULL ORDER BY m.mount_point`)
 	if err != nil {
@@ -171,7 +172,7 @@ func (s *Service) Mounts(ctx context.Context) ([]Mount, error) {
 	for rows.Next() {
 		var m Mount
 		var cfg string
-		if err := rows.Scan(&m.ID, &m.Point, &m.Kind, &cfg, &m.Scope, &m.ReadOnly, &m.StorageID); err != nil {
+		if err := rows.Scan(&m.ID, &m.Point, &m.Kind, &cfg, &m.Scope, &m.ReadOnly, &m.StorageID, &m.SLMOnly); err != nil {
 			return nil, err
 		}
 		var c struct{ Root, Endpoint, Bucket, Prefix string }

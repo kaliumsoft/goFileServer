@@ -205,6 +205,7 @@ SLM phases 1–8 are implemented on `devel/v1.0.0`. Policy previews and approval
 - Form POST handlers must redirect back to their page. JSON remains for API requests.
 
 ## Conventions
+- Mounts may be marked SLM-only. Non-admin VFS views hide them; SLM policies can target only marked storages, while admins retain debug access.
 - Paths are slash-separated and relative, `""` is root. `.ncc/` is reserved per storage for tmp, versions and trash.
 - Every write gives the item and all ancestors new ETags. `files.bump` does this.
 - Known limits are marked `// shortcut: <limit>, <when to upgrade>`.
