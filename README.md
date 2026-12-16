@@ -51,6 +51,10 @@ The copy runs in one PostgreSQL transaction. Row counts and content digests of e
 
 `ncclone -config config.yaml mount list` shows the mounts; `mount rescan [id|all]` reads a mount's whole tree now. Without it, files added or changed directly on disk or in a bucket show up folder by folder as users open them.
 
+## Storage Lifecycle Management
+
+SLM implementation status, phase checklists, operational limits and verification steps are in [`docs/STORAGE-LIFECYCLE.md`](docs/STORAGE-LIFECYCLE.md). The current implementation is on `devel/v1.0.0`; destructive retirement remains explicit and approval-bound.
+
 ## Database tests
 
 `rtk go test -count=1 ./...` uses temporary SQLite databases and file roots. Set `NCCLONE_TEST_PG` to a disposable PostgreSQL DSN to run the shared database fixtures on PostgreSQL instead. Each fixture creates and removes its own schema; the database role needs permission to create schemas. Existing schemas and the checkout's `data/` are not used. CI runs the suite on Linux with PostgreSQL.
