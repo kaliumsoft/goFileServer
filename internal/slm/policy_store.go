@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
+
 	"strings"
 	"time"
 
@@ -45,21 +45,15 @@ func listPolicies(ctx context.Context, d *db.DB, enabledOnly bool) ([]Policy, er
 			return nil, err
 		}
 		if !enabledOnly && p.Action == "mirror" {
-			var queued, running, failed, last, copies, bytes int64
-			if err := d.QueryRow(ctx, `SELECT COUNT(CASE WHEN j.state='pending' THEN 1 END),COUNT(CASE WHEN j.state='running' THEN 1 END),
- COUNT(CASE WHEN j.last_error<>'' AND j.last_error<>'source superseded' THEN 1 END),
- COALESCE(MAX(CASE WHEN j.state='done' THEN j.finished_at END),0),COUNT(c.id),COALESCE(SUM(CASE WHEN c.id IS NOT NULL THEN g.size ELSE 0 END),0)
- FROM slm_jobs j JOIN slm_generations g ON g.id=j.generation_id LEFT JOIN slm_copies c ON c.generation_id=g.id AND c.storage_id=j.destination_id AND c.object_key=j.object_key
- WHERE j.policy_id=? AND j.action='copy'`, p.ID).Scan(&queued, &running, &failed, &last, &copies, &bytes); err != nil {
+			if err := populateMirrorHealth(ctx, d, &p); err != nil {
 				return nil, err
 			}
-			stamp := func(v int64) string {
-				if v == 0 {
-					return "never"
-				}
-				return time.Unix(v, 0).UTC().Format(time.RFC3339)
+			var copies, bytes int64
+			if err := d.QueryRow(ctx, `SELECT COUNT(*),COALESCE(SUM(g.size),0) FROM slm_copies c JOIN slm_generations g ON g.id=c.generation_id
+ WHERE EXISTS(SELECT 1 FROM slm_jobs j WHERE j.policy_id=? AND j.action='copy' AND j.generation_id=g.id AND j.destination_id=c.storage_id AND j.object_key=c.object_key)`, p.ID).Scan(&copies, &bytes); err != nil {
+				return nil, err
 			}
-			p.Health = fmt.Sprintf("Last scan %s · last copy %s · %d queued · %d running · %d errors · %d retained replicas (%d bytes)", stamp(p.LastScan), stamp(last), queued, running, failed, copies, bytes)
+			p.Health += fmt.Sprintf(" · %d retained replicas (%d bytes)", copies, bytes)
 		}
 		policies = append(policies, p)
 	}
@@ -144,18 +138,8 @@ func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
 }
 
 func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
-	p.DestinationPrefix = strings.Trim(strings.TrimSpace(p.DestinationPrefix), "/")
-	if p.DestinationPrefix != "" && (!fs.ValidPath(p.DestinationPrefix) || strings.ContainsAny(p.DestinationPrefix, "\\:\x00") || strings.Contains("/"+p.DestinationPrefix+"/", "/.ncc/") || p.DestinationPrefix == ".") {
-		return Policy{}, fmt.Errorf("invalid destination prefix")
-	}
-	if p.DestinationID != 0 {
-		var slmOnly bool
-		if err := d.QueryRow(ctx, `SELECT slm_only FROM storages WHERE id = ?`, p.DestinationID).Scan(&slmOnly); err != nil {
-			return Policy{}, err
-		}
-		if !slmOnly {
-			return Policy{}, fmt.Errorf("destination storage is not marked for SLM use")
-		}
+	if err := p.normalizeTargets(); err != nil {
+		return Policy{}, err
 	}
 	if p.SourceScope == "" {
 		if p.StorageID != 0 {
@@ -186,26 +170,62 @@ func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
 	if err != nil {
 		return Policy{}, err
 	}
-	var duplicate int64
-	if err := d.QueryRow(ctx, `SELECT COALESCE(MIN(id), 0) FROM slm_policies
-		WHERE action = ? AND source_scope = ? AND COALESCE(storage_id, 0) = ? AND COALESCE(destination_storage_id, 0) = ?
-		AND destination_prefix = ? AND path_prefix = ? AND glob = ? AND size_gte = ? AND exclude_json = ? AND selector_json = ? AND id <> ?`,
-		p.Action, p.SourceScope, p.StorageID, p.DestinationID, p.DestinationPrefix, p.PathPrefix, p.Glob, p.SizeGTE, string(excludes), string(selector), p.ID).Scan(&duplicate); err != nil {
-		return Policy{}, err
-	}
-	if duplicate != 0 {
-		return Policy{}, fmt.Errorf("policy duplicates policy %d: same source, destination, and selectors", duplicate)
-	}
-	if p.ID == 0 {
-		p.Revision = 1
-		err = d.QueryRow(ctx, `INSERT INTO slm_policies
+	targets := p.targets()
+	err = d.InTx(ctx, func(tx *db.Tx) error {
+		if p.Action == "mirror" {
+			if err := lockDestinations(ctx, tx, p); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return fmt.Errorf("destination storage is not marked for SLM use")
+				}
+				return err
+			}
+		}
+		for i := range targets {
+			t := &targets[i]
+			if err := validateTarget(ctx, tx, t); err != nil {
+				return err
+			}
+			var duplicate int64
+			if err := tx.QueryRow(ctx, `SELECT COALESCE(MIN(id), 0) FROM slm_policies
+		WHERE action = ? AND source_scope = ? AND COALESCE(storage_id, 0) = ? AND ((COALESCE(destination_storage_id, 0) = ? AND destination_prefix = ?) OR EXISTS(
+ SELECT 1 FROM slm_policy_destinations t WHERE t.policy_id=slm_policies.id AND t.storage_id=? AND t.prefix=?)) AND path_prefix = ? AND glob = ? AND size_gte = ? AND exclude_json = ? AND selector_json = ? AND id <> ?`,
+				p.Action, p.SourceScope, p.StorageID, t.StorageID, t.Prefix, t.StorageID, t.Prefix, p.PathPrefix, p.Glob, p.SizeGTE, string(excludes), string(selector), p.ID).Scan(&duplicate); err != nil {
+				return err
+			}
+			if duplicate != 0 {
+				return fmt.Errorf("policy duplicates policy %d: same source, destination, and selectors", duplicate)
+			}
+		}
+		p.DestinationID, p.DestinationPrefix = targets[0].StorageID, targets[0].Prefix
+		if p.ID == 0 {
+			p.Revision = 1
+			err = tx.QueryRow(ctx, `INSERT INTO slm_policies
 			(revision, enabled, source_scope, priority, storage_id, destination_storage_id, destination_prefix, path_prefix, glob, exclude_json, size_gte, action, selector_json, minimum_copies, grace_days, auto_recover)
 			VALUES (?, TRUE, ?, ?, NULLIF(?, 0), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, p.Revision, p.SourceScope, p.Priority, p.StorageID, p.DestinationID, p.DestinationPrefix, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies, p.GraceDays, p.AutoRecover).Scan(&p.ID)
-		return p, err
-	}
-	err = d.QueryRow(ctx, `UPDATE slm_policies SET revision = revision + 1, scan_cursor = 0, last_scan=0, scan_error='', source_scope = ?, priority = ?, storage_id = NULLIF(?, 0), destination_storage_id = NULLIF(?, 0),
+		} else {
+			err = tx.QueryRow(ctx, `UPDATE slm_policies SET revision = revision + 1, scan_cursor = 0, last_scan=0, scan_error='', source_scope = ?, priority = ?, storage_id = NULLIF(?, 0), destination_storage_id = NULLIF(?, 0),
 		destination_prefix = ?, path_prefix = ?, glob = ?, exclude_json = ?, size_gte = ?, action = ?, selector_json = ?, minimum_copies = ?, grace_days = ?, auto_recover = ? WHERE id = ? AND NOT deleting RETURNING revision`, p.SourceScope, p.Priority, p.StorageID, p.DestinationID, p.DestinationPrefix, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies, p.GraceDays, p.AutoRecover, p.ID).Scan(&p.Revision)
-	return p, err
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM slm_policy_destinations WHERE policy_id=?", p.ID); err != nil {
+			return err
+		}
+		for _, t := range p.Destinations {
+			if err := checkDestinationCleanup(ctx, tx, p.ID, t); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "INSERT INTO slm_policy_destinations(policy_id,storage_id,prefix,priority,role) VALUES(?,?,?,?,?)", p.ID, t.StorageID, t.Prefix, t.Priority, t.Role); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return Policy{}, err
+	}
+	return p, nil
 }
 
 func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
@@ -227,6 +247,11 @@ func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
 	}
 	if err := json.Unmarshal([]byte(selector), &p.Selector); err != nil {
 		return Policy{}, err
+	}
+	if p.Action == "mirror" {
+		if err := p.loadTargets(ctx, d); err != nil {
+			return Policy{}, err
+		}
 	}
 	return p, nil
 }
@@ -388,13 +413,16 @@ func BuildPinnedPlan(ctx context.Context, d *db.DB, p Policy, entries []files.En
 	}
 	plan.Decisions = filtered
 	if p.Action == "mirror" {
-		for _, decision := range plan.Decisions {
-			owner, err := mirrorOwner(ctx, d, p, decision.Storage, decision.Path)
-			if err != nil {
-				return Plan{}, err
-			}
-			if owner != 0 {
-				return Plan{}, fmt.Errorf("%s already mirrored to storage %d by policy %d; one mirror policy per file and destination", decision.Path, p.DestinationID, owner)
+		for _, dst := range p.targets() {
+			p.DestinationID, p.DestinationPrefix = dst.StorageID, dst.Prefix
+			for _, decision := range plan.Decisions {
+				owner, err := mirrorOwner(ctx, d, p, decision.Storage, decision.Path)
+				if err != nil {
+					return Plan{}, err
+				}
+				if owner != 0 {
+					return Plan{}, fmt.Errorf("%s already mirrored to storage %d by policy %d; one mirror policy per file and destination", decision.Path, p.DestinationID, owner)
+				}
 			}
 		}
 	}

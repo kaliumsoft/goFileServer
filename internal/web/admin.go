@@ -134,15 +134,16 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 	var slmPolicies []slm.Policy
 	var slmPlans []slm.StoredPlan
 	var slmStorages []slmStorageRow
+	slmNames := make(map[int64]string)
 	if adminTab(r) == "slm" {
 		slmPolicies, _ = slm.ListAllPolicies(ctx, h.Files.DB)
 		slmPlans, _ = slm.ListPlans(ctx, h.Files.DB)
-		if rows, err := h.Files.DB.Query(ctx, `SELECT id, kind, config FROM storages WHERE slm_only ORDER BY id`); err == nil {
+		if rows, err := h.Files.DB.Query(ctx, `SELECT s.id, s.kind, s.config, COALESCE((SELECT MIN(m.mount_point) FROM mounts m WHERE m.storage_id=s.id), '') FROM storages s WHERE s.slm_only ORDER BY s.id`); err == nil {
 			defer rows.Close()
 			for rows.Next() {
 				var id int64
-				var kind, raw string
-				if rows.Scan(&id, &kind, &raw) != nil {
+				var kind, raw, mount string
+				if rows.Scan(&id, &kind, &raw, &mount) != nil {
 					continue
 				}
 				var c struct{ Root, Bucket, Endpoint string }
@@ -154,10 +155,14 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 						name += " @ " + c.Endpoint
 					}
 				}
-				if name == "" {
-					name = "unnamed"
+				if mount != "" {
+					name = mount
 				}
-				slmStorages = append(slmStorages, slmStorageRow{ID: id, Label: kind + " · " + name + " · storage #" + strconv.FormatInt(id, 10)})
+				if name == "" {
+					name = "Storage #" + strconv.FormatInt(id, 10)
+				}
+				slmNames[id] = name
+				slmStorages = append(slmStorages, slmStorageRow{ID: id, Label: name + " · " + kind + " · storage #" + strconv.FormatInt(id, 10)})
 			}
 		}
 	}
@@ -187,7 +192,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		}
 		rows = append(rows, row)
 	}
-	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r)})
+	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "SLMNames": slmNames, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r)})
 }
 
 func pathID(r *http.Request) (int64, error) {

@@ -90,3 +90,45 @@ func TestSLMAdminEditsPolicyAndRemovesPendingPreview(t *testing.T) {
 		t.Fatalf("delete preview: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestSLMAdminMirrorDestinations(t *testing.T) {
+	e := browserServer(t, "")
+	if err := e.users.Update(t.Context(), e.user.ID, "Alice", "", true, false, -1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.files.DB.Exec(t.Context(), `INSERT INTO storages (id,kind,config,slm_only) VALUES (91,'local','{}',TRUE),(92,'local','{}',TRUE)`); err != nil {
+		t.Fatal(err)
+	}
+	post := func(path, content, body string, want int) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "http://example.test/api/admin/slm/policies"+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", content)
+		r.Header.Set("Origin", "http://example.test")
+		r.AddCookie(e.cookie)
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("save: %d %s", w.Code, w.Body)
+		}
+	}
+	post("", "application/json", `{"action":"mirror","minimum_copies":1,"destinations":[{"storage_id":92,"prefix":"two","priority":2,"role":"optional"},{"storage_id":91,"prefix":"one","priority":1,"role":"required"}]}`, 200)
+	var id int64
+	if err := e.files.DB.QueryRow(t.Context(), `SELECT policy_id FROM slm_policy_destinations WHERE priority=1 AND storage_id=91 AND prefix='one'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	page := e.request("GET", "/admin?tab=slm", nil, true)
+	for _, part := range []string{`value="two"`, `value="optional" selected`, `/cleanup`, `Add destination`} {
+		if !strings.Contains(page.Body.String(), part) {
+			t.Errorf("missing %s", part)
+		}
+	}
+	path := "/" + strconv.FormatInt(id, 10)
+	body := "action=mirror&destination_storage_id=92&destination_prefix=two&destination_role=required&destination_storage_id=91&destination_prefix=one&destination_role=required&minimum_copies="
+	post(path, "application/x-www-form-urlencoded", body+"1", 400)
+	post(path, "application/x-www-form-urlencoded", body+"3", 400)
+	post(path, "application/x-www-form-urlencoded", body+"2", 303)
+	var count int
+	if err := e.files.DB.QueryRow(t.Context(), `SELECT COUNT(*) FROM slm_policy_destinations WHERE policy_id=? AND role='required' AND ((priority=1 AND storage_id=92) OR (priority=2 AND storage_id=91))`, id).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("reordered destinations: %d %v", count, err)
+	}
+}

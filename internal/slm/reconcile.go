@@ -72,59 +72,63 @@ func scanPage(ctx context.Context, d *db.DB, p Policy, change *files.Change, aft
 		if err := lockTarget(ctx, tx, p, true, change == nil); err != nil {
 			return err
 		}
-		query := candidates + " AND f.id>?"
-		args := []any{p.DestinationID, p.DestinationPrefix, p.ID, p.ID, p.DestinationID, p.DestinationPrefix, after}
-		if change != nil {
-			query += " AND f.storage_id=?"
-			args = append(args, change.StorageID)
-			if change.Directory {
-				query += " AND f.path>=? AND f.path<?"
-				args = append(args, change.Path+"/", change.Path+"0")
-			} else {
-				query += " AND f.path=?"
-				args = append(args, change.Path)
-			}
-		}
-		if p.SourceScope == "home" {
-			query += " AND EXISTS(SELECT 1 FROM users WHERE home_storage_id=f.storage_id)"
-		}
-		if p.SourceScope == "storage" {
-			query += " AND f.storage_id=?"
-			args = append(args, p.StorageID)
-		}
-		rows, err := tx.Query(ctx, query+" ORDER BY f.id LIMIT ?", append(args, limit)...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		var pending []files.Entry
-		count := 0
 		var conflict string
-		for rows.Next() {
-			var e files.Entry
-			var owner int64
-			var covered bool
-			if err := rows.Scan(&e.ID, &e.StorageID, &e.Path, &e.Size, &e.MTime, &e.ETag, &owner, &covered); err != nil {
+		var count int
+		for _, dst := range p.targets() {
+			p.DestinationID, p.DestinationPrefix = dst.StorageID, dst.Prefix
+			query := candidates + " AND f.id>?"
+			args := []any{p.DestinationID, p.DestinationPrefix, p.ID, p.ID, p.DestinationID, p.DestinationPrefix, after}
+			if change != nil {
+				query += " AND f.storage_id=?"
+				args = append(args, change.StorageID)
+				if change.Directory {
+					query += " AND f.path>=? AND f.path<?"
+					args = append(args, change.Path+"/", change.Path+"0")
+				} else {
+					query += " AND f.path=?"
+					args = append(args, change.Path)
+				}
+			}
+			if p.SourceScope == "home" {
+				query += " AND EXISTS(SELECT 1 FROM users WHERE home_storage_id=f.storage_id)"
+			}
+			if p.SourceScope == "storage" {
+				query += " AND f.storage_id=?"
+				args = append(args, p.StorageID)
+			}
+			rows, err := tx.Query(ctx, query+" ORDER BY f.id LIMIT ?", append(args, limit)...)
+			if err != nil {
 				return err
 			}
-			count++
-			cursor = e.ID
-			if !matches(p, e) || covered {
-				continue
+			defer rows.Close()
+			var pending []files.Entry
+			count = 0
+			for rows.Next() {
+				var e files.Entry
+				var owner int64
+				var covered bool
+				if err := rows.Scan(&e.ID, &e.StorageID, &e.Path, &e.Size, &e.MTime, &e.ETag, &owner, &covered); err != nil {
+					return err
+				}
+				count++
+				cursor = e.ID
+				if !matches(p, e) || covered {
+					continue
+				}
+				if owner != 0 {
+					conflict = fmt.Sprintf("%s already mirrored by policy %d", e.Path, owner)
+					continue
+				}
+				pending = append(pending, e)
 			}
-			if owner != 0 {
-				conflict = fmt.Sprintf("%s already mirrored by policy %d", e.Path, owner)
-				continue
-			}
-			pending = append(pending, e)
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		for _, e := range pending {
-			key := fmt.Sprintf("mirror:%d:%d:%d:%s:%s", p.ID, p.Revision, e.ID, e.ETag, e.Path)
-			if err := insertCopy(ctx, tx, p, e, key); err != nil {
+			if err := rows.Err(); err != nil {
 				return err
+			}
+			for _, e := range pending {
+				key := fmt.Sprintf("mirror:%d:%d:%d:%s:%s", p.ID, p.Revision, e.ID, e.ETag, e.Path)
+				if err := insertCopy(ctx, tx, p, e, key); err != nil {
+					return err
+				}
 			}
 		}
 		if change != nil {
@@ -141,7 +145,7 @@ func scanPage(ctx context.Context, d *db.DB, p Policy, change *files.Change, aft
 			cursor = 0
 			last = time.Now().Unix()
 		}
-		_, err = tx.Exec(ctx, `UPDATE slm_policies SET scan_cursor=?,last_scan=?,scan_error=CASE WHEN scan_cursor=0 OR ?<>'' THEN ? ELSE scan_error END WHERE id=?`, cursor, last, conflict, conflict, p.ID)
+		_, err := tx.Exec(ctx, `UPDATE slm_policies SET scan_cursor=?,last_scan=?,scan_error=CASE WHEN scan_cursor=0 OR ?<>'' THEN ? ELSE scan_error END WHERE id=?`, cursor, last, conflict, conflict, p.ID)
 		return err
 	})
 	return cursor, err

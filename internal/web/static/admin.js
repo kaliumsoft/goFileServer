@@ -89,15 +89,11 @@
 })();
 
 (function () {
-  document.querySelectorAll(".slm-table code").forEach(function (match) {
-    if (match.textContent.trim() === "prefix:") match.textContent = "All";
-  });
-
   var labels = {
     action: "Action",
     source_scope: "Source scope",
     storage_id: "Source storage ID",
-    destination_storage_id: "Destination storage ID",
+    destination_storage_id: "Destination storage",
     destination_prefix: "Destination prefix",
     glob: "Filename glob",
     path_prefix: "Path prefix",
@@ -105,7 +101,7 @@
     minimum_copies: "Minimum verified copies",
     grace_days: "Retirement grace days"
   };
-  document.querySelectorAll(".slm-controls details form").forEach(function (form) {
+  document.querySelectorAll(".slm-controls details form:has(.slm-targets)").forEach(function (form) {
     var source = form.querySelector("[name='source_scope']");
     if (source && source.tagName !== "SELECT") {
       var select = document.createElement("select");
@@ -118,7 +114,7 @@
     }
     form.querySelectorAll("select, input").forEach(function (field) {
       var name = field.name;
-      if (!labels[name] || field.previousElementSibling && field.previousElementSibling.tagName === "LABEL") return;
+      if (field.closest("label") || !labels[name] || field.previousElementSibling && field.previousElementSibling.tagName === "LABEL") return;
       var label = document.createElement("label");
       label.textContent = labels[name];
       label.htmlFor = field.id || (field.id = "slm-edit-" + name + "-" + Math.random().toString(36).slice(2));
@@ -126,3 +122,55 @@
     });
   });
 })();
+
+document.querySelectorAll(".slm-targets").forEach(function (list) {
+  const form = list.closest("form");
+  const action = form.elements.namedItem("action");
+  const copies = form.elements.namedItem("minimum_copies");
+  const add = list.querySelector(".slm-add");
+
+  function refresh() {
+    const mirror = action.value === "mirror";
+    const rows = list.querySelectorAll(".slm-target");
+    let required = 0;
+    add.hidden = !mirror;
+    rows.forEach(function (row, i) {
+      row.hidden = row.disabled = !mirror && i > 0;
+      row.querySelector("legend").textContent = mirror ? "Destination " + (i + 1) : "Destination (unused for retire)";
+      row.querySelector("[name=destination_storage_id]").required = action.value !== "retire";
+      row.querySelector(".slm-role").hidden = row.querySelector(".slm-order").hidden = !mirror;
+      if (row.querySelector("[name=destination_role]").value === "required") required++;
+      row.querySelector("[data-move=up]").disabled = i === 0;
+      row.querySelector("[data-move=down]").disabled = i === rows.length - 1;
+      row.querySelector("[data-move=remove]").disabled = rows.length === 1;
+    });
+    copies.required = mirror;
+    copies.min = mirror ? Math.max(1, required) : 1;
+    copies.max = mirror ? rows.length : "";
+    if (mirror) copies.value = Math.max(+copies.min, Math.min(+copies.max, +copies.value));
+  }
+
+  action.addEventListener("change", refresh);
+  list.addEventListener("change", refresh);
+  add.querySelector("button").addEventListener("click", function () {
+    const row = list.querySelector(".slm-target").cloneNode(true);
+    row.querySelector("select").value = "";
+    row.querySelector("input").value = "";
+    row.querySelector("[name=destination_role]").value = "secondary";
+    add.before(row);
+    refresh();
+    row.querySelector("select").focus();
+  });
+  list.addEventListener("click", function (event) {
+    const button = event.target.closest("[data-move]");
+    if (!button) return;
+    const row = button.closest("fieldset");
+    switch (button.dataset.move) {
+      case "up": row.previousElementSibling.before(row); break;
+      case "down": row.nextElementSibling.after(row); break;
+      case "remove": row.remove(); break;
+    }
+    refresh();
+  });
+  refresh();
+});
