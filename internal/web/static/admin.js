@@ -147,13 +147,63 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
     copies.required = mirror;
     copies.min = mirror ? Math.max(1, required) : 1;
     copies.max = mirror ? rows.length : "";
-    if (mirror) copies.value = Math.max(+copies.min, Math.min(+copies.max, +copies.value));
+    // No silent clamp: removing a destination must not lower minimum copies. The browser reports an out-of-range value on submit.
   }
 
   action.addEventListener("change", refresh);
   list.addEventListener("change", refresh);
+  // Destinations saved with the policy keep their values here, so removing one can offer to delete its retained copies.
+  list.querySelectorAll(".slm-target").forEach(function (row) {
+    row.dataset.savedStorage = row.querySelector("[name=destination_storage_id]").value;
+    row.dataset.savedPrefix = row.querySelector("[name=destination_prefix]").value;
+  });
+
+  function removeRow(row) {
+    const mirror = action.value === "mirror";
+    row.querySelectorAll(".slm-delete-choice").forEach(function (node) { node.remove(); });
+    if (!mirror || !row.dataset.savedStorage) {
+      row.remove();
+      refresh();
+      return;
+    }
+    const choice = document.createElement("div");
+    choice.className = "slm-delete-choice";
+    const text = document.createElement("p");
+    text.className = "muted";
+    text.textContent = "Remove this destination? Its retained copies can stay or be deleted.";
+    choice.append(text);
+    const keep = document.createElement("button");
+    keep.type = "button";
+    keep.textContent = "Remove and keep retained copies";
+    keep.addEventListener("click", function () { row.remove(); refresh(); });
+    const drop = document.createElement("button");
+    drop.type = "button";
+    drop.className = "danger";
+    drop.textContent = "Remove and delete retained copies";
+    drop.addEventListener("click", function () {
+      [["cleanup_storage_id", row.dataset.savedStorage], ["cleanup_prefix", row.dataset.savedPrefix]].forEach(function (item) {
+        const field = document.createElement("input");
+        field.type = "hidden";
+        field.name = item[0];
+        field.value = item[1];
+        form.append(field);
+      });
+      row.remove();
+      refresh();
+    });
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "quiet";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", function () { choice.remove(); });
+    choice.append(keep, drop, cancel);
+    row.querySelector(".slm-order").after(choice);
+  }
+
   add.querySelector("button").addEventListener("click", function () {
     const row = list.querySelector(".slm-target").cloneNode(true);
+    delete row.dataset.savedStorage;
+    delete row.dataset.savedPrefix;
     row.querySelector("select").value = "";
     row.querySelector("input").value = "";
     row.querySelector("[name=destination_role]").value = "secondary";
@@ -168,9 +218,81 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
     switch (button.dataset.move) {
       case "up": row.previousElementSibling.before(row); break;
       case "down": row.nextElementSibling.after(row); break;
-      case "remove": row.remove(); break;
+      case "remove": removeRow(row); return;
     }
     refresh();
   });
   refresh();
 });
+
+// Policy edit forms post in place: a refused save keeps the fields and shows the reason, instead of a bare error page.
+(function () {
+  let dirty = false;
+  document.querySelectorAll(".slm-controls details form:has(.slm-targets)").forEach(function (form) {
+    const submit = form.querySelector("button[type=submit]");
+    const notice = document.createElement("p");
+    notice.className = "error slm-save-error";
+    notice.setAttribute("role", "alert");
+    notice.hidden = true;
+    form.prepend(notice);
+    form.addEventListener("input", function () { dirty = true; });
+    form.addEventListener("change", function () { dirty = true; });
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      if (submit) { submit.disabled = true; submit.textContent = "Saving…"; }
+      notice.hidden = true;
+      fetch(form.action, {
+        method: "POST",
+        body: new URLSearchParams(new FormData(form)),
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" }
+      }).then(function (response) {
+        if (response.ok) {
+          dirty = false;
+          window.location.href = response.url;
+          return;
+        }
+        return response.text().then(function (text) { throw new Error(text.trim() || "Save failed"); });
+      }).catch(function (error) {
+        notice.textContent = "Not saved: " + error.message + ". Your edits are still here.";
+        notice.hidden = false;
+        if (submit) { submit.disabled = false; submit.textContent = "Save changes"; }
+      });
+    });
+  });
+  window.addEventListener("beforeunload", function (event) {
+    if (!dirty) return;
+    event.preventDefault();
+    event.returnValue = "";
+  });
+})();
+
+// Run job posts in place: the button shows progress, and a refusal shows its reason in the row.
+(function () {
+  document.querySelectorAll("form[action$='/approve']").forEach(function (form) {
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      const button = form.querySelector("button[type=submit]");
+      if (button) { button.disabled = true; button.textContent = "Starting…"; }
+      fetch(form.action, {
+        method: "POST",
+        body: new URLSearchParams(),
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" }
+      }).then(function (response) {
+        if (response.ok) { window.location.href = response.url; return; }
+        return response.text().then(function (text) { throw new Error(text.trim() || "Run failed"); });
+      }).catch(function (error) {
+        if (button) { button.disabled = false; button.textContent = "Run job"; }
+        let note = form.parentElement.querySelector(".slm-run-error");
+        if (!note) {
+          note = document.createElement("p");
+          note.className = "error slm-run-error";
+          note.setAttribute("role", "alert");
+          form.before(note);
+        }
+        note.textContent = "Not started: " + error.message;
+      });
+    });
+  });
+})();

@@ -17,6 +17,9 @@ func BreakMirror(ctx context.Context, d *db.DB, policyID int64, confirmed bool) 
 		return fmt.Errorf("destructive mirror break requires confirmation")
 	}
 	return d.InTx(ctx, func(tx *db.Tx) error {
+		if err := requireUnprotected(ctx, tx, policyID); err != nil {
+			return err
+		}
 		if err := disableMirror(ctx, tx, policyID, false); err != nil {
 			return err
 		}
@@ -38,11 +41,32 @@ func QueueMirrorDeletion(ctx context.Context, d *db.DB, policyID int64, confirme
 		return fmt.Errorf("destructive mirror break requires confirmation")
 	}
 	return d.InTx(ctx, func(tx *db.Tx) error {
+		if err := requireUnprotected(ctx, tx, policyID); err != nil {
+			return err
+		}
 		if err := disableMirror(ctx, tx, policyID, true); err != nil {
 			return err
 		}
 		return finishDeletion(ctx, tx, policyID)
 	})
+}
+
+// requireUnprotected refuses to break or delete a mirror policy that still has more than one destination or requires
+// more than one copy. The admin lowers minimum copies to 1, removes the extra destinations and saves first.
+func requireUnprotected(ctx context.Context, tx *db.Tx, id int64) error {
+	var action string
+	var minimum, destinations int64
+	if err := tx.QueryRow(ctx, `SELECT p.action, p.minimum_copies, (SELECT COUNT(*) FROM slm_policy_destinations d WHERE d.policy_id = p.id)
+		FROM slm_policies p WHERE p.id=?`, id).Scan(&action, &minimum, &destinations); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrPolicyNotFound
+		}
+		return err
+	}
+	if action == "mirror" && (minimum > 1 || destinations > 1) {
+		return fmt.Errorf("mirror policy has %d destinations and minimum copies %d: set minimum copies to 1 and keep one destination, save, then break or delete it", destinations, minimum)
+	}
+	return nil
 }
 
 func disableMirror(ctx context.Context, tx *db.Tx, id int64, deleting bool) error {

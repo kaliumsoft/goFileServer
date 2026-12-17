@@ -15,6 +15,12 @@ import (
 	"ncclone/internal/slm"
 )
 
+// slmCleanup names a destination removed by a policy save whose retained copies the admin chose to delete.
+type slmCleanup struct {
+	storageID int64
+	prefix    string
+}
+
 type slmPolicyInput struct {
 	Destinations      []slm.Destination `json:"destinations"`
 	ID                int64             `json:"id"`
@@ -174,6 +180,7 @@ func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in slmPolicyInput
+	var cleanup []slmCleanup
 	if r.PathValue("id") != "" {
 		in.ID, _ = pathID(r)
 	}
@@ -215,6 +222,25 @@ func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		in.AutoRecover = r.FormValue("auto_recover") != ""
+		cleanupIDs, cleanupPrefixes := r.PostForm["cleanup_storage_id"], r.PostForm["cleanup_prefix"]
+		if len(cleanupIDs) != len(cleanupPrefixes) {
+			http.Error(w, "incomplete cleanup", http.StatusBadRequest)
+			return
+		}
+		for i, raw := range cleanupIDs {
+			sid, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || sid <= 0 {
+				http.Error(w, "invalid cleanup storage", http.StatusBadRequest)
+				return
+			}
+			for _, kept := range in.Destinations {
+				if kept.StorageID == sid && kept.Prefix == cleanupPrefixes[i] {
+					http.Error(w, "destination is still configured", http.StatusBadRequest)
+					return
+				}
+			}
+			cleanup = append(cleanup, slmCleanup{storageID: sid, prefix: cleanupPrefixes[i]})
+		}
 	}
 	if in.Action == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
@@ -232,6 +258,12 @@ func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	for _, c := range cleanup {
+		if err := slm.CleanupDestination(r.Context(), h.Files.DB, p.ID, c.storageID, c.prefix); err != nil {
+			http.Error(w, "policy saved; cleanup refused: "+err.Error(), http.StatusConflict)
+			return
+		}
 	}
 	if !jsonRequest {
 		http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)

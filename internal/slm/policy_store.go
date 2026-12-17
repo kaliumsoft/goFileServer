@@ -49,8 +49,9 @@ func listPolicies(ctx context.Context, d *db.DB, enabledOnly bool) ([]Policy, er
 				return nil, err
 			}
 			var copies, bytes int64
-			if err := d.QueryRow(ctx, `SELECT COUNT(*),COALESCE(SUM(g.size),0) FROM slm_copies c JOIN slm_generations g ON g.id=c.generation_id
- WHERE EXISTS(SELECT 1 FROM slm_jobs j WHERE j.policy_id=? AND j.action='copy' AND j.generation_id=g.id AND j.destination_id=c.storage_id AND j.object_key=c.object_key)`, p.ID).Scan(&copies, &bytes); err != nil {
+			if err := d.QueryRow(ctx, `SELECT COUNT(*),COALESCE(SUM(g.size),0) FROM (SELECT DISTINCT j.generation_id,j.destination_id,j.object_key FROM slm_jobs j WHERE j.policy_id=? AND j.action='copy') k
+ JOIN slm_copies c ON c.generation_id=k.generation_id AND c.storage_id=k.destination_id AND c.object_key=k.object_key
+ JOIN slm_generations g ON g.id=c.generation_id`, p.ID).Scan(&copies, &bytes); err != nil {
 				return nil, err
 			}
 			p.Health += fmt.Sprintf(" · %d retained replicas (%d bytes)", copies, bytes)
@@ -63,6 +64,7 @@ func listPolicies(ctx context.Context, d *db.DB, enabledOnly bool) ([]Policy, er
 type StoredPlan struct {
 	Plan
 	ApprovedAt    int64 `json:"approved_at"`
+	Obsolete      bool  `json:"obsolete"`
 	DecisionCount int   `json:"decision_count"`
 	JobPending    int
 	JobRunning    int
@@ -74,7 +76,7 @@ type StoredPlan struct {
 }
 
 func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
-	rows, err := d.Query(ctx, `SELECT id, policy_id, policy_revision, scope_digest, approved_at FROM slm_plans ORDER BY id DESC`)
+	rows, err := d.Query(ctx, `SELECT id, policy_id, policy_revision, scope_digest, approved_at, obsolete_at FROM slm_plans ORDER BY id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -83,10 +85,12 @@ func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
 	for rows.Next() {
 		var p StoredPlan
 		var approved sql.NullInt64
-		if err := rows.Scan(&p.ID, &p.PolicyID, &p.PolicyRevision, &p.ScopeDigest, &approved); err != nil {
+		var obsolete int64
+		if err := rows.Scan(&p.ID, &p.PolicyID, &p.PolicyRevision, &p.ScopeDigest, &approved, &obsolete); err != nil {
 			return nil, err
 		}
 		p.ApprovedAt = approved.Int64
+		p.Obsolete = obsolete != 0
 		if approved.Valid {
 			p.RunDate = time.Unix(approved.Int64, 0).UTC().Format("2006-01-02 15:04 UTC")
 		}
@@ -282,6 +286,9 @@ func DeletePolicy(ctx context.Context, d *db.DB, id int64) error {
 			}
 			return err
 		}
+		if err := requireUnprotected(ctx, tx, id); err != nil {
+			return err
+		}
 		if err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM slm_plans WHERE policy_id=?", id).Scan(&plans); err != nil {
 			return err
 		}
@@ -305,18 +312,35 @@ func CreatePlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) 
 	if err != nil {
 		return Plan{}, err
 	}
-	if err := d.QueryRow(ctx, `INSERT INTO slm_plans (policy_id, policy_revision, scope_digest, summary)
+	err = d.InTx(ctx, func(tx *db.Tx) error {
+		if err := tx.QueryRow(ctx, `INSERT INTO slm_plans (policy_id, policy_revision, scope_digest, summary)
 		VALUES (?, ?, ?, ?) RETURNING id`, plan.PolicyID, plan.PolicyRevision, plan.ScopeDigest, string(summary)).Scan(&plan.ID); err != nil {
+			return err
+		}
+		// A newer plan replaces every older plan of this policy: mark them obsolete and fail their queued copies.
+		now := time.Now().Unix()
+		if _, err := tx.Exec(ctx, `UPDATE slm_plans SET obsolete_at=? WHERE policy_id=? AND id<>? AND obsolete_at=0`, now, plan.PolicyID, plan.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE slm_jobs SET state='failed', finished_at=?, last_error=?, lease_owner='', lease_until=0
+		WHERE policy_id=? AND action='copy' AND state='pending' AND dedupe_key LIKE ? AND dedupe_key NOT LIKE ?`,
+			now, fmt.Sprintf("superseded by plan %d", plan.ID), plan.PolicyID, "slm-plan-%", fmt.Sprintf("slm-plan-%d-%%", plan.ID))
+		return err
+	})
+	if err != nil {
 		return Plan{}, err
 	}
 	return plan, nil
 }
 
 func ApprovePlan(ctx context.Context, d *db.DB, planID int64, p Policy, entries []files.Entry, actor int64) error {
-	var policyID, revision int64
+	var policyID, revision, obsolete int64
 	var digest string
-	if err := d.QueryRow(ctx, `SELECT policy_id, policy_revision, scope_digest FROM slm_plans WHERE id = ?`, planID).Scan(&policyID, &revision, &digest); err != nil {
+	if err := d.QueryRow(ctx, `SELECT policy_id, policy_revision, scope_digest, obsolete_at FROM slm_plans WHERE id = ?`, planID).Scan(&policyID, &revision, &digest, &obsolete); err != nil {
 		return err
+	}
+	if obsolete != 0 {
+		return fmt.Errorf("plan is obsolete: a newer plan exists for this policy")
 	}
 	if policyID != p.ID || revision != p.Revision {
 		return fmt.Errorf("stale policy plan")

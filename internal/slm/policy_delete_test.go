@@ -80,3 +80,58 @@ func TestCleanupDestinationSharedGeneration(t *testing.T) {
 		t.Fatalf("remaining replica %q: %v", key, err)
 	}
 }
+
+func TestProtectedMirrorCannotBeBrokenOrDeleted(t *testing.T) {
+	f := newMirrorFixture(t)
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", SourceScope: "any", PathPrefix: "docs", MinimumCopies: 2,
+		Destinations: []Destination{{StorageID: f.destA, Priority: 1, Role: "required"}, {StorageID: f.destB, Priority: 2, Role: "secondary"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := DeletePolicy(f.ctx, f.d, p.ID); err == nil {
+		t.Fatal("delete kept mirrors of a policy with minimum copies 2")
+	}
+	if err := BreakMirror(f.ctx, f.d, p.ID, true); err == nil {
+		t.Fatal("break of a policy with minimum copies 2 was accepted")
+	}
+	if err := QueueMirrorDeletion(f.ctx, f.d, p.ID, true); err == nil {
+		t.Fatal("delete with mirrors of a policy with minimum copies 2 was accepted")
+	}
+	// Still enabled and present: the refusals rolled back.
+	var enabled bool
+	if err := f.d.QueryRow(f.ctx, "SELECT enabled FROM slm_policies WHERE id=?", p.ID).Scan(&enabled); err != nil || !enabled {
+		t.Fatalf("policy changed by refused request: enabled=%v err=%v", enabled, err)
+	}
+	// Minimum 1 alone is not enough: the mirror must also be down to one destination.
+	p.MinimumCopies = 1
+	if _, err := SavePolicy(f.ctx, f.d, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeletePolicy(f.ctx, f.d, p.ID); err == nil {
+		t.Fatal("delete accepted with two destinations")
+	}
+	p.Destinations = p.Destinations[:1]
+	if _, err := SavePolicy(f.ctx, f.d, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeletePolicy(f.ctx, f.d, p.ID); err != nil {
+		t.Fatalf("delete after minimum 1 and one destination: %v", err)
+	}
+}
+
+func TestRemovingDestinationBelowMinimumIsRefused(t *testing.T) {
+	f := newMirrorFixture(t)
+	both := []Destination{{StorageID: f.destA, Priority: 1, Role: "required"}, {StorageID: f.destB, Priority: 2, Role: "optional"}}
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", SourceScope: "any", PathPrefix: "docs", MinimumCopies: 2, Destinations: both})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Destinations = both[:1]
+	if _, err := SavePolicy(f.ctx, f.d, p); err == nil {
+		t.Fatal("removing the optional destination kept minimum copies 2 without an error")
+	}
+	var minimum int64
+	if err := f.d.QueryRow(f.ctx, "SELECT minimum_copies FROM slm_policies WHERE id=?", p.ID).Scan(&minimum); err != nil || minimum != 2 {
+		t.Fatalf("minimum changed by refused save: %d err=%v", minimum, err)
+	}
+}

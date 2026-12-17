@@ -1,0 +1,1 @@
+ALTER TABLE slm_plans ADD COLUMN obsolete_at INTEGER NOT NULL DEFAULT 0;

@@ -36,7 +36,10 @@ func populateMirrorHealth(ctx context.Context, d *db.DB, p *Policy) error {
 	}
 	defer rows.Close()
 
-	type stats struct{ files, bytes, pending, failures, last, retry int64 }
+	type stats struct {
+		files, bytes, pending, failures, last, retry int64
+		due                                          bool
+	}
 	totals := map[int64]*stats{}
 	targets := map[int64]Destination{}
 	required := 0
@@ -48,6 +51,7 @@ func populateMirrorHealth(ctx context.Context, d *db.DB, p *Policy) error {
 		}
 	}
 	seen := map[int64]bool{}
+	now := time.Now().Unix()
 	var current int64
 	var matched, protected, missing, mandatory int
 	var requiredMissing bool
@@ -101,11 +105,15 @@ func populateMirrorHealth(ctx context.Context, d *db.DB, p *Policy) error {
 		if state == "pending" || state == "running" {
 			t.pending++
 		}
-		if message != "source superseded" && (message != "" || state == "failed") {
-			t.failures++
-			if state == "pending" && next > 0 && (t.retry == 0 || next < t.retry) {
+		if message != "source superseded" && state == "pending" {
+			if next <= now {
+				t.due = true
+			} else if t.retry == 0 || next < t.retry {
 				t.retry = next
 			}
+		}
+		if message != "source superseded" && (message != "" || state == "failed") {
+			t.failures++
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -118,6 +126,17 @@ func populateMirrorHealth(ctx context.Context, d *db.DB, p *Policy) error {
 		}
 		return time.Unix(v, 0).UTC().Format(time.RFC3339)
 	}
+	nextRetry := func(t *stats) string {
+		switch {
+		case t.pending == 0:
+			return "none"
+		case t.due:
+			return "due now"
+		case t.retry > 0:
+			return stamp(t.retry)
+		}
+		return "running"
+	}
 	status := "healthy"
 	for i, dst := range p.Destinations {
 		t := totals[dst.StorageID]
@@ -126,7 +145,7 @@ func populateMirrorHealth(ctx context.Context, d *db.DB, p *Policy) error {
 		} else if int(t.files) < matched && status == "healthy" {
 			status = "protected"
 		}
-		p.Destinations[i].Health = fmt.Sprintf("%d files (%d bytes) · %d pending · %d failures · last copy %s · next retry %s", t.files, t.bytes, t.pending, t.failures, stamp(t.last), stamp(t.retry))
+		p.Destinations[i].Health = fmt.Sprintf("%d files (%d bytes) · %d pending · %d failures · last copy %s · next retry %s", t.files, t.bytes, t.pending, t.failures, stamp(t.last), nextRetry(t))
 	}
 	switch {
 	case !p.Enabled:

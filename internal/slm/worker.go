@@ -72,15 +72,30 @@ func (w Worker) Run(ctx context.Context, owner string) {
 	}
 }
 
-// drain runs ready jobs back to back. It stops at the first job error (RunOnce already records it with a retry time)
-// or when nothing is ready, so a backlog does not wait one tick per job.
+// drain runs ready jobs back to back. Copies are staged under one deferred-fsync batch and committed after the
+// batch is flushed. It stops at the first job error (the failed job already records its retry time) or when nothing is ready.
 func (w Worker) drain(ctx context.Context, owner string) {
 	for ctx.Err() == nil {
-		ok, err := w.RunOnce(ctx, owner)
-		if err != nil || !ok {
+		batch := w.newCopyBatch(ctx)
+		more, err := w.fill(ctx, owner, batch)
+		if cerr := w.commitBatch(ctx, batch); err == nil {
+			err = cerr
+		}
+		if err != nil || !more {
 			return
 		}
 	}
+}
+
+// fill runs jobs into batch until nothing is ready (false), the batch is full (true) or a job errors.
+func (w Worker) fill(ctx context.Context, owner string, batch *copyBatch) (bool, error) {
+	for len(batch.items) < copyBatchSize {
+		ok, err := w.runNext(ctx, owner, batch)
+		if err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // CleanupAbandoned aborts multipart uploads owned by terminal, old jobs.
@@ -125,7 +140,18 @@ func (w Worker) CleanupAbandoned(ctx context.Context, older time.Duration) error
 	return nil
 }
 
+// RunOnce runs one ready job and commits it before it returns.
 func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
+	batch := w.newCopyBatch(ctx)
+	ok, err := w.runNext(ctx, owner, batch)
+	if cerr := w.commitBatch(ctx, batch); err == nil {
+		err = cerr
+	}
+	return ok, err
+}
+
+// runNext claims one ready job. Copies are staged into batch and committed later; other actions finish here.
+func (w Worker) runNext(ctx context.Context, owner string, batch *copyBatch) (bool, error) {
 	if err := w.Queue.RepairQuarantined(ctx); err != nil {
 		return false, err
 	}
@@ -158,18 +184,7 @@ func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
 		slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
 		return true, w.Queue.Fail(ctx, job, retryAt(), err.Error())
 	}
-	if err := w.copy(ctx, job); err != nil {
-		if errors.Is(err, errSuperseded) {
-			return true, w.Queue.updateClaim(ctx, job, StateFailed, err.Error())
-		}
-		slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
-		if failErr := w.Queue.Fail(ctx, job, retryAt(), err.Error()); failErr != nil {
-			return true, errors.Join(err, failErr)
-		}
-		return true, err
-	}
-	slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "done")))
-	return true, w.Queue.Complete(ctx, job)
+	return true, w.stage(ctx, job, batch)
 }
 
 func (w Worker) delete(ctx context.Context, job *Job) error {
@@ -186,16 +201,93 @@ func (w Worker) delete(ctx context.Context, job *Job) error {
 
 var errSuperseded = errors.New("source superseded")
 
-func (w Worker) copy(ctx context.Context, job *Job) error {
+// copyBatchSize is how many staged copies share one fsync flush.
+const copyBatchSize = 64
+
+// copyBatch holds copies written with deferred fsync until commitBatch flushes them.
+type copyBatch struct {
+	ctx   context.Context
+	sync  *storage.SyncBatch
+	items []batchItem
+}
+
+type batchItem struct {
+	job *Job
+	st  copyState
+}
+
+// copyState is a copy that is written and read back, waiting for its commit.
+type copyState struct {
+	sourceStorage int64
+	sourcePath    string
+	expectedHash  string
+	tag           string
+	expectedSize  int64
+	dst           storage.Backend
+}
+
+func (w Worker) newCopyBatch(ctx context.Context) *copyBatch {
+	bctx, sb := storage.WithSyncBatch(ctx)
+	return &copyBatch{ctx: bctx, sync: sb}
+}
+
+// stage writes a copy with its fsync deferred into batch. commitBatch records it once the batch is flushed.
+func (w Worker) stage(ctx context.Context, job *Job, batch *copyBatch) error {
+	st, err := w.copyStage(batch.ctx, job)
+	if err != nil {
+		return w.failCopy(ctx, job, err)
+	}
+	batch.items = append(batch.items, batchItem{job: job, st: st})
+	return nil
+}
+
+// commitBatch fsyncs every staged file, then records each job as verified and done. A flush error fails every staged job.
+func (w Worker) commitBatch(ctx context.Context, batch *copyBatch) error {
+	flushErr := batch.sync.Flush()
+	var first error
+	for _, it := range batch.items {
+		err := flushErr
+		if err == nil {
+			err = w.commit(ctx, it.job, it.st)
+		}
+		if err == nil {
+			slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", it.job.Action), attribute.String("result", "done")))
+			if err = w.Queue.Complete(ctx, it.job); err != nil {
+				first = errors.Join(first, err)
+			}
+			continue
+		}
+		if err = w.failCopy(ctx, it.job, err); err != nil {
+			first = errors.Join(first, err)
+		}
+	}
+	batch.items = nil
+	return first
+}
+
+// failCopy records a failed copy. A superseded source ends the job without a retry.
+func (w Worker) failCopy(ctx context.Context, job *Job, err error) error {
+	if errors.Is(err, errSuperseded) {
+		return w.Queue.updateClaim(ctx, job, StateFailed, err.Error())
+	}
+	slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
+	if failErr := w.Queue.Fail(ctx, job, time.Now().Add(time.Minute<<min(job.Attempts-1, 6)), err.Error()); failErr != nil {
+		return errors.Join(err, failErr)
+	}
+	return err
+}
+
+// copyStage writes the job's object and reads it back to verify it. It does not fsync or record the copy.
+func (w Worker) copyStage(ctx context.Context, job *Job) (copyState, error) {
 	var sourceStorage int64
 	var sourcePath, expectedHash, tag string
 	var expectedSize int64
 	if err := w.Queue.DB.QueryRow(ctx, `SELECT COALESCE(source_storage_id, 0), source_path, size, sha256,source_etag FROM slm_generations WHERE id = ?`, job.GenerationID).
 		Scan(&sourceStorage, &sourcePath, &expectedSize, &expectedHash, &tag); err != nil {
-		return err
+		return copyState{}, err
 	}
 	if job.ObjectKey == "" {
-		return fmt.Errorf("SLM job %d has no destination", job.ID)
+		return copyState{}, fmt.Errorf("SLM job %d has no destination", job.ID)
 	}
 	var src io.ReadSeekCloser
 	var err error
@@ -205,7 +297,7 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 		if errors.Is(err, sql.ErrNoRows) || err == nil && current != tag {
 			err = errSuperseded
 		} else if err != nil {
-			return err
+			return copyState{}, err
 		}
 	}
 	if err == nil {
@@ -221,32 +313,32 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 	}
 	if err != nil {
 		if expectedHash == "" {
-			return err
+			return copyState{}, err
 		}
 		src, err = w.replicaSource(ctx, job, expectedSize, expectedHash, err)
 		if err != nil {
-			return err
+			return copyState{}, err
 		}
 		tag = "" // The replica is bound to the generation even if the primary has changed.
 	}
 	defer src.Close()
 	dst, err := w.Files.Backend(ctx, job.DestinationID)
 	if err != nil {
-		return err
+		return copyState{}, err
 	}
 	if _, local := dst.(*storage.Local); local && path.Dir(job.ObjectKey) != "." {
 		var dir string
 		for _, part := range strings.Split(path.Dir(job.ObjectKey), "/") {
 			dir = path.Join(dir, part)
 			if err := dst.Mkdir(ctx, dir); err != nil && !errors.Is(err, fs.ErrExist) {
-				return err
+				return copyState{}, err
 			}
 		}
 	}
 	if multipart, ok := dst.(storage.Multipart); ok && expectedSize >= 16<<20 {
 		digest, err := w.copyMultipart(ctx, job, src, multipart, expectedSize)
 		if err != nil {
-			return err
+			return copyState{}, err
 		}
 		if expectedHash == "" {
 			expectedHash = digest
@@ -254,16 +346,22 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 	} else {
 		hash := sha256.New()
 		if _, err := dst.Write(ctx, job.ObjectKey, io.TeeReader(src, hash), expectedSize, time.Time{}); err != nil {
-			return err
+			return copyState{}, err
 		}
 		if expectedHash == "" {
 			expectedHash = hex.EncodeToString(hash.Sum(nil))
 		}
 	}
 	if err := verify(ctx, dst, job.ObjectKey, expectedSize, expectedHash); err != nil {
-		return err
+		return copyState{}, err
 	}
-	err = w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
+	return copyState{sourceStorage: sourceStorage, sourcePath: sourcePath, expectedHash: expectedHash, tag: tag, expectedSize: expectedSize, dst: dst}, nil
+}
+
+// commit records a staged copy as verified in the database. Its file must already be flushed.
+func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
+	sourceStorage, sourcePath, expectedHash, tag := st.sourceStorage, st.sourcePath, st.expectedHash, st.tag
+	err := w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
 		if tag != "" {
 			if err := tx.Lock(ctx, sourceStorage); err != nil {
 				return err
@@ -316,12 +414,12 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 		return err
 	})
 	if errors.Is(err, errSuperseded) {
-		if cleanupErr := dst.Remove(ctx, job.ObjectKey); cleanupErr != nil {
+		if cleanupErr := st.dst.Remove(ctx, job.ObjectKey); cleanupErr != nil {
 			return cleanupErr
 		}
 	}
 	if err == nil {
-		slmBytes.Add(ctx, expectedSize, metric.WithAttributes(attribute.String("action", job.Action)))
+		slmBytes.Add(ctx, st.expectedSize, metric.WithAttributes(attribute.String("action", job.Action)))
 	}
 	return err
 }

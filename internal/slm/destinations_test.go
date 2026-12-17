@@ -12,7 +12,7 @@ func TestMirrorDestinationMigration(t *testing.T) {
 	if err = f.runMirror(t, p); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{"DROP TABLE slm_policy_destinations", "UPDATE slm_policies SET minimum_copies=3", "UPDATE meta SET v='27' WHERE k='schema_version'"} {
+	for _, q := range []string{"DROP TABLE slm_policy_destinations", "ALTER TABLE slm_plans DROP COLUMN obsolete_at", "UPDATE slm_policies SET minimum_copies=3", "UPDATE meta SET v='27' WHERE k='schema_version'"} {
 		if _, err = f.d.Exec(f.ctx, q); err != nil {
 			t.Fatal(err)
 		}

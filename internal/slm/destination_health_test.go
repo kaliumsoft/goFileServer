@@ -45,7 +45,14 @@ func TestPopulateMirrorHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("degraded")
-	if h := p.Destinations[0].Health; !strings.Contains(h, "1 pending · 1 failures") || !strings.Contains(h, "next retry 1970-01-01T00:01:40Z") {
+	if h := p.Destinations[0].Health; !strings.Contains(h, "1 pending · 1 failures") || !strings.Contains(h, "next retry due now") {
+		t.Fatal(h)
+	}
+	if _, err := f.d.Exec(f.ctx, `UPDATE slm_jobs SET last_error='',next_run=0 WHERE policy_id=?`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("healthy")
+	if h := p.Destinations[0].Health; !strings.Contains(h, "next retry due now") {
 		t.Fatal(h)
 	}
 	f.put(t, "a.txt", "changed", 20)

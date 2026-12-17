@@ -5,6 +5,15 @@ Last updated: 2026-12-16.
 
 ## Current state
 
+- SLM copies batch fsync: the worker stages up to 64 copies with deferred fsync (`copyBatch`, `drain`/`fill`/`commitBatch` in `internal/slm/worker.go`), flushes once, then records each job verified and done. A job is never marked done before its batch flush; a crash before commit leaves it running for lease reclaim. The batch limit is `storage.BatchMax` (50 MiB, was 1 MiB `SmallFile`); file copies in `internal/files` use the same limit. Shortcut: a batch holds its jobs for the whole staging time, so long batches can outlive the 10 min lease (fencing still blocks stale commits); unmeasured on the VM.
+- Plan obsolescence: migration 030 adds `slm_plans.obsolete_at`. `CreatePlan` marks older plans of the policy obsolete and fails their pending copy jobs (`superseded by plan N`). `ApprovePlan` refuses obsolete plans. The admin page shows an `Obsolete` badge and hides `Run job`. Not deployed.
+- Run job feedback: the button shows `Starting…` and disables on click; a refusal shows its reason in the row (`admin.js`, in-place fetch).
+- Destination removal: removing a saved destination asks whether to keep or delete its retained copies. Delete posts `cleanup_storage_id`/`cleanup_prefix`; `slmPolicySaveAPI` refuses pairs still configured, then runs `CleanupDestination` after save. Min-copies validation stays server-side (`SavePolicy`), no front-end check. Not deployed.
+- Policy edit forms post in place: a refused save keeps the fields and shows the reason inline; `beforeunload` warns while edits are unsaved. Not deployed.
+- Policy page speed: migration 029 adds `slm_copies (generation_id, storage_id, object_key, state)` (both dialects). Retained-replica count uses a join over distinct policy jobs. On a copy of the VM DB, the health query went from 1.66 s to 14 ms and the count from 3.36 s to 8 ms. Deployed to VM 2026-12-17 (build 3dcef74 + uncommitted changes): server restarted with OTEL env, migration 029 index present in `ncclone.db`.
+- Protected mirrors: `slm.requireUnprotected` refuses break, delete-with-mirrors and delete-keep-mirrors unless the mirror policy has `minimum_copies` 1 and one destination, in every entry point (API, CLI, UI). The admin lowers minimum copies to 1, removes extra destinations and saves first. Save refuses removing a destination that leaves fewer destinations than minimum copies. Admin JS no longer clamps minimum copies silently. Test: `TestProtectedMirrorCannotBeBrokenOrDeleted`. Not checked in a browser.
+- Mirror health: `next retry` shows `due now` for pending jobs that are overdue or have `next_run=0`, `none` with no pending jobs, and `running` while a job runs. It was `never` for pending jobs without a failure.
+
 - Migration 028 adds ordered mirror destinations with independent prefixes, roles and retries. Existing mirrors keep approval and move to one required destination. File protection counts distinct verified targets for the current ETag. Priority edits and backfills reuse the generation. Removed copies stay until confirmed cleanup. A bounded metadata scan checks 64 replicas per minute. Firefox verified adding, ordering and saving two named targets.
 
 - The SLM admin page reminds administrators to check storage failure domains manually. Both destination selectors reference the note.
@@ -207,7 +216,7 @@ SLM phases 1–8 are implemented on `devel/v1.0.0`. Policy previews and approval
 ## Next steps
 1. Decide on the security review scope and run it before exposing the server.
 2. Verify S3 against MinIO and OIDC against Authentik.
-3. Full SQLite and PostgreSQL matrices currently pass 289 tests on SQLite and 295 on PostgreSQL; rerun them before release sign-off.
+3. Full SQLite and PostgreSQL matrices pass 289 tests on SQLite and 295 on PostgreSQL (rerun on `devel/v1.0.0` at 3dcef74; `go vet` and `gofmt` clean). Rerun before release sign-off.
 4. R1 migration from a remote server, then R2 Storage Lifecycle Management.
 5. Later: persist jobs, parallel S3 copies, worker and fsync settings, job metrics, Prometheus endpoint.
 

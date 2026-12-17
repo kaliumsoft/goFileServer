@@ -72,3 +72,41 @@ func TestSavePolicyRejectsExactDuplicate(t *testing.T) {
 		t.Fatal("accepted exact duplicate policy")
 	}
 }
+
+func TestNewerPlanMarksOlderPlanObsolete(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p, err := SavePolicy(ctx, d, Policy{Action: "tier", Glob: "*.jpg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := []files.Entry{{ID: 1, Path: "a.jpg", Size: 1}}
+	older, err := CreatePlan(ctx, d, p, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer, err := CreatePlan(ctx, d, p, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ApprovePlan(ctx, d, older.ID, p, entries, 7); err == nil {
+		t.Fatal("approved obsolete plan")
+	}
+	if err := ApprovePlan(ctx, d, newer.ID, p, entries, 7); err != nil {
+		t.Fatalf("newer plan refused: %v", err)
+	}
+	plans, err := ListPlans(ctx, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obsolete := map[int64]bool{}
+	for _, pl := range plans {
+		obsolete[pl.ID] = pl.Obsolete
+	}
+	if !obsolete[older.ID] || obsolete[newer.ID] {
+		t.Fatalf("obsolete flags wrong: %v", obsolete)
+	}
+}

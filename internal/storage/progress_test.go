@@ -23,7 +23,7 @@ func TestSyncBatchDefersSmallFilesOnly(t *testing.T) {
 	if len(b.items) != 3 { // 64 were flushed automatically, 3 wait
 		t.Fatalf("queued %d, want 3", len(b.items))
 	}
-	big := strings.Repeat("y", SmallFile+1)
+	big := strings.Repeat("y", BatchMax+1)
 	if _, err := l.Write(ctx, "big", strings.NewReader(big), int64(len(big)), time.Time{}); err != nil {
 		t.Fatal(err)
 	}
