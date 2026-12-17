@@ -3,6 +3,7 @@ package slm
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -20,7 +21,7 @@ const recoverPageLimit = 500
 
 type recoverCandidate struct {
 	generationID, sourceID, size, copyID, replicaID int64
-	sourcePath, sha256, objectKey                   string
+	sourcePath, sha256, objectKey, state            string
 }
 
 // recoverMissing restores mirrored files that are gone from their source storage. Each restore reads a
@@ -38,7 +39,7 @@ func recoverMissing(ctx context.Context, w Worker, p Policy) error {
 		}
 		for _, c := range page {
 			cursor = c.generationID
-			if !matches(p, files.Entry{Path: c.sourcePath, Size: c.size}) {
+			if !matches(p, files.Entry{StorageID: c.sourceID, Path: c.sourcePath, Size: c.size}) {
 				continue
 			}
 			if err := restoreOne(ctx, w, p, c); err != nil {
@@ -50,11 +51,12 @@ func recoverMissing(ctx context.Context, w Worker, p Policy) error {
 
 // recoverPage returns the next page of replicated generations, unfiltered by selector, so the cursor always advances.
 func recoverPage(ctx context.Context, w Worker, p Policy, after int64) ([]recoverCandidate, error) {
-	query := `SELECT g.id, g.source_storage_id, g.source_path, g.size, g.sha256, c.id, c.storage_id, c.object_key
-		FROM slm_generations g JOIN slm_copies c ON c.generation_id = g.id AND c.state = 'verified' AND c.storage_id = ?
+	query := `SELECT g.id, g.source_storage_id, g.source_path, g.size, g.sha256, c.id, c.storage_id, c.object_key, c.state
+		FROM slm_generations g JOIN slm_copies c ON c.generation_id = g.id AND c.state IN ('verified','quarantined') AND c.storage_id = ?
 		WHERE g.source_storage_id IS NOT NULL AND g.sha256 <> '' AND g.id > ?
-		AND g.id = (SELECT MAX(x.id) FROM slm_generations x WHERE x.source_storage_id = g.source_storage_id AND x.source_path = g.source_path)`
-	args := []any{p.DestinationID, after}
+		AND g.id = (SELECT MAX(x.id) FROM slm_generations x WHERE x.source_storage_id = g.source_storage_id AND x.source_path = g.source_path)
+		AND EXISTS (SELECT 1 FROM slm_jobs j WHERE j.generation_id=g.id AND j.policy_id=? AND j.destination_prefix=? AND j.object_key=c.object_key AND j.action='copy')`
+	args := []any{p.DestinationID, after, p.ID, p.DestinationPrefix}
 	switch p.SourceScope {
 	case "storage":
 		query += " AND g.source_storage_id = ?"
@@ -70,7 +72,7 @@ func recoverPage(ctx context.Context, w Worker, p Policy, after int64) ([]recove
 	var out []recoverCandidate
 	for rows.Next() {
 		var c recoverCandidate
-		if err := rows.Scan(&c.generationID, &c.sourceID, &c.sourcePath, &c.size, &c.sha256, &c.copyID, &c.replicaID, &c.objectKey); err != nil {
+		if err := rows.Scan(&c.generationID, &c.sourceID, &c.sourcePath, &c.size, &c.sha256, &c.copyID, &c.replicaID, &c.objectKey, &c.state); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -96,12 +98,38 @@ func restoreOne(ctx context.Context, w Worker, p Policy, c recoverCandidate) err
 	if err != nil {
 		return err
 	}
-	if err := verifyReplica(ctx, replica, c); err != nil {
-		slog.Warn("auto-recover skipped: replica failed checksum", "policy", p.ID, "path", c.sourcePath, "copy", c.copyID, "err", err)
-		if _, qErr := w.Queue.DB.Exec(ctx, `UPDATE slm_copies SET state = 'quarantined' WHERE id = ? AND state = 'verified'`, c.copyID); qErr != nil {
-			return qErr
+	for {
+		if c.state == "verified" {
+			err := verifyReplica(ctx, replica, c)
+			if err == nil {
+				break
+			}
+			slog.Warn("auto-recover verification failed", "policy", p.ID, "path", c.sourcePath, "copy", c.copyID, "err", err)
+			if !errors.Is(err, errReplicaMismatch) && !errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if _, err := w.Queue.DB.Exec(ctx, `UPDATE slm_copies SET state = 'quarantined' WHERE id = ? AND state = 'verified'`, c.copyID); err != nil {
+				return err
+			}
 		}
-		return nil
+		// Only search history after a proven bad or missing replica.
+		err := w.Queue.DB.QueryRow(ctx, `SELECT g.id,g.size,g.sha256,b.id,b.object_key
+			FROM slm_generations g JOIN slm_copies b ON b.generation_id=g.id
+			JOIN slm_jobs j ON j.generation_id=g.id AND j.object_key=b.object_key
+			WHERE g.source_storage_id=? AND g.source_path=? AND g.id<? AND g.sha256<>''
+			AND b.storage_id=? AND b.state='verified' AND j.policy_id=? AND j.destination_prefix=? AND j.action='copy'
+			ORDER BY g.id DESC LIMIT 1`, c.sourceID, c.sourcePath, c.generationID, p.DestinationID, p.ID, p.DestinationPrefix).
+			Scan(&c.generationID, &c.size, &c.sha256, &c.copyID, &c.objectKey)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		c.state = "verified"
+		if !matches(p, files.Entry{StorageID: c.sourceID, Path: c.sourcePath, Size: c.size}) {
+			return nil
+		}
 	}
 	body, err := replica.Open(ctx, c.objectKey)
 	if err != nil {
@@ -125,6 +153,8 @@ func restoreOne(ctx context.Context, w Worker, p Policy, c recoverCandidate) err
 	return nil
 }
 
+var errReplicaMismatch = errors.New("replica mismatch")
+
 // verifyReplica reads the whole replica and compares its size and SHA-256 with the generation.
 func verifyReplica(ctx context.Context, replica storage.Backend, c recoverCandidate) error {
 	body, err := replica.Open(ctx, c.objectKey)
@@ -138,10 +168,10 @@ func verifyReplica(ctx context.Context, replica storage.Backend, c recoverCandid
 		return err
 	}
 	if n != c.size {
-		return fmt.Errorf("replica size %d, want %d", n, c.size)
+		return fmt.Errorf("%w: size %d, want %d", errReplicaMismatch, n, c.size)
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != c.sha256 {
-		return fmt.Errorf("replica sha256 %s, want %s", got, c.sha256)
+		return fmt.Errorf("%w: sha256 %s, want %s", errReplicaMismatch, got, c.sha256)
 	}
 	return nil
 }

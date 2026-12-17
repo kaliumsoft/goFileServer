@@ -29,6 +29,13 @@ func mirrorAndDropSource(t *testing.T) (mirrorFixture, Policy) {
 	if err := src.Remove(f.ctx, "docs/a.txt"); err != nil {
 		t.Fatal(err)
 	}
+	dir, err := f.fs.Get(f.ctx, f.source, "docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if children, err := f.fs.Children(f.ctx, dir); err != nil || len(children) != 0 {
+		t.Fatalf("source still listed after removal: %+v, %v", children, err)
+	}
 	return f, p
 }
 
@@ -55,12 +62,56 @@ func TestAutoRecoverRestoresMissingFile(t *testing.T) {
 	if got, ok := f.readSource(t, "docs/a.txt"); !ok || got != "hello" {
 		t.Fatalf("restored file = %q (exists %v), want \"hello\"", got, ok)
 	}
+	dir, err := f.fs.Get(f.ctx, f.source, "docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	children, err := f.fs.CachedChildren(f.ctx, dir)
+	if err != nil || len(children) != 1 || children[0].Path != "docs/a.txt" {
+		t.Fatalf("restored file missing from cached listing: %+v, %v", children, err)
+	}
 	var events int
 	if err := f.d.QueryRow(f.ctx, `SELECT COUNT(*) FROM slm_recovery_events WHERE policy_id = ? AND path = ?`, p.ID, "docs/a.txt").Scan(&events); err != nil {
 		t.Fatal(err)
 	}
 	if events != 1 {
 		t.Fatalf("recovery events = %d, want 1", events)
+	}
+}
+
+func TestAutoRecoverFallsBackToOlderVerifiedGeneration(t *testing.T) {
+	f, p := mirrorAndDropSource(t)
+	f.put(t, "docs/a.txt", "newer", 20)
+	if err := f.runMirror(t, p); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.verifiedCopies(t, f.destA); got != 2 {
+		t.Fatalf("verified copies = %d, want 2", got)
+	}
+	src, err := f.fs.Backend(f.ctx, f.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Remove(f.ctx, "docs/a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	var key string
+	if err := f.d.QueryRow(f.ctx, `SELECT c.object_key FROM slm_copies c JOIN slm_generations g ON g.id=c.generation_id WHERE c.storage_id=? AND c.state='verified' AND g.source_path=? ORDER BY g.id DESC LIMIT 1`, f.destA, "docs/a.txt").Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	replica, err := f.fs.Backend(f.ctx, f.destA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := replica.Write(f.ctx, key, strings.NewReader("corrupt"), 7, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
+	if err := recoverMissing(f.ctx, w, p); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := f.readSource(t, "docs/a.txt"); !ok || got != "hello" {
+		t.Fatalf("fallback restored = %q exists=%v, want older verified bytes", got, ok)
 	}
 }
 
