@@ -2,17 +2,24 @@ package slm
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"time"
 )
 
+// checkPageSize sets the stat pass: 1000 replicas a minute covers 14k replicas in about 15 minutes.
+const checkPageSize = 1000
+
 // Bound remote metadata requests independently of the source scan.
 func (w Worker) checkReplicas(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
-	var cursor int64
+	var cursor, sampleCursor int64
 	for {
 		select {
 		case <-ctx.Done():
@@ -23,6 +30,11 @@ func (w Worker) checkReplicas(ctx context.Context) {
 				slog.Warn("mirror replica scan", "err", err)
 			}
 			cursor = next
+			// One full read-back a minute catches same-size corruption that a stat cannot see.
+			sampleCursor, err = w.sampleReplica(ctx, sampleCursor)
+			if err != nil {
+				slog.Warn("mirror replica sample", "err", err)
+			}
 		}
 	}
 }
@@ -35,7 +47,7 @@ func (w Worker) checkReplicaPage(ctx context.Context, after int64) (int64, error
  JOIN slm_policy_destinations d ON d.policy_id=j.policy_id AND d.storage_id=b.storage_id AND d.prefix=j.destination_prefix
  JOIN slm_policies p ON p.id=j.policy_id
  WHERE b.id>? AND b.state='verified' AND j.action='copy' AND p.enabled AND p.action='mirror'
- AND p.revision=p.approved_revision ORDER BY b.id LIMIT 64`, after)
+ AND p.revision=p.approved_revision ORDER BY b.id LIMIT ?`, after, checkPageSize)
 	if err != nil {
 		return after, err
 	}
@@ -74,4 +86,46 @@ func (w Worker) checkReplicaPage(ctx context.Context, after int64) (int64, error
 		}
 	}
 	return page[len(page)-1].id, nil
+}
+
+// sampleReplica reads one verified replica in full and quarantines it when its size or sha256 differ from the generation.
+func (w Worker) sampleReplica(ctx context.Context, after int64) (int64, error) {
+	var id, sid, size int64
+	var key, want string
+	err := w.Queue.DB.QueryRow(ctx, `SELECT b.id,b.storage_id,b.object_key,g.size,g.sha256
+ FROM slm_copies b JOIN slm_generations g ON g.id=b.generation_id
+ WHERE b.id>? AND b.state='verified' AND g.sha256<>'' ORDER BY b.id LIMIT 1`, after).Scan(&id, &sid, &key, &size, &want)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return after, err
+	}
+	backend, err := w.Files.Backend(ctx, sid)
+	if err != nil {
+		return id, nil
+	}
+	f, err := backend.Open(ctx, key)
+	if errors.Is(err, fs.ErrNotExist) {
+		return id, w.quarantine(ctx, id, sid, key, "missing")
+	}
+	if err != nil {
+		return id, nil // transient: leave the copy verified and try again on a later pass
+	}
+	h := sha256.New()
+	n, copyErr := io.Copy(h, f)
+	f.Close()
+	if copyErr != nil {
+		return id, nil
+	}
+	if n != size || hex.EncodeToString(h.Sum(nil)) != want {
+		return id, w.quarantine(ctx, id, sid, key, "checksum mismatch")
+	}
+	return id, nil
+}
+
+func (w Worker) quarantine(ctx context.Context, id, sid int64, key, reason string) error {
+	slog.Warn("mirror replica quarantined", "copy", id, "storage", sid, "object", key, "reason", reason)
+	_, err := w.Queue.DB.Exec(ctx, "UPDATE slm_copies SET state='quarantined' WHERE id=? AND state='verified'", id)
+	return err
 }
