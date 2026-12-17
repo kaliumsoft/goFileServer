@@ -14,6 +14,7 @@ import (
 
 // Policy describes one deterministic placement rule.
 type Policy struct {
+	Destinations                       []Destination `json:"destinations,omitempty"`
 	ID                                 int64
 	Revision                           int64
 	Enabled                            bool
@@ -74,10 +75,12 @@ func Evaluate(entries []files.Entry, policies []Policy) ([]Decision, error) {
 				continue
 			}
 			if p.Action == "mirror" {
-				if other, ok := mirrorByDestination[target{p.DestinationID, p.DestinationPrefix}]; ok {
-					return nil, fmt.Errorf("object %s matches mirror policies %d and %d for destination %d", entry.Path, other, p.ID, p.DestinationID)
+				for _, dst := range p.targets() {
+					if other, ok := mirrorByDestination[target{dst.StorageID, dst.Prefix}]; ok {
+						return nil, fmt.Errorf("object %s matches mirror policies %d and %d for destination %d", entry.Path, other, p.ID, dst.StorageID)
+					}
+					mirrorByDestination[target{dst.StorageID, dst.Prefix}] = p.ID
 				}
-				mirrorByDestination[target{p.DestinationID, p.DestinationPrefix}] = p.ID
 			}
 			if selected == nil || p.Priority > selected.Priority || (p.Priority == selected.Priority && specificity(*p) > specificity(*selected)) {
 				selected = p

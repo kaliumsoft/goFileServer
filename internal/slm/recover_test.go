@@ -10,12 +10,24 @@ import (
 // mirrorAndDropSource mirrors docs/a.txt with auto-recover on, then removes the source bytes outside ncclone.
 func mirrorAndDropSource(t *testing.T) (mirrorFixture, Policy) {
 	t.Helper()
+	return dropMirroredSource(t, false)
+}
+
+func dropMirroredSource(t *testing.T, multi bool) (mirrorFixture, Policy) {
+	t.Helper()
 	f := newMirrorFixture(t)
 	if _, err := f.fs.Mkdir(f.ctx, f.source, "docs"); err != nil {
 		t.Fatal(err)
 	}
 	f.put(t, "docs/a.txt", "hello", 10)
-	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", SourceScope: "any", DestinationID: f.destA, PathPrefix: "docs", AutoRecover: true})
+	policy := Policy{Action: "mirror", SourceScope: "any", DestinationID: f.destA, PathPrefix: "docs", AutoRecover: true}
+	if multi {
+		policy.Destinations = []Destination{
+			{StorageID: f.destA, Priority: 1, Role: "required"},
+			{StorageID: f.destB, Priority: 2, Role: "secondary", Prefix: "backup"},
+		}
+	}
+	p, err := SavePolicy(f.ctx, f.d, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,5 +228,72 @@ func TestAutoRecoverKeepsFileThatReappeared(t *testing.T) {
 	}
 	if got, _ := f.readSource(t, "docs/a.txt"); got != "new" {
 		t.Fatalf("file = %q, want the reappeared \"new\"", got)
+	}
+}
+
+func TestAutoRecoverReapprovedPriorities(t *testing.T) {
+	for _, mode := range []string{"read", "restore", "removed"} {
+		t.Run(mode, func(t *testing.T) {
+			f, p := dropMirroredSource(t, true)
+			exec := func(query string, args ...any) {
+				t.Helper()
+				if _, err := f.d.Exec(f.ctx, query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec("UPDATE slm_policy_destinations SET priority=3 WHERE priority=1")
+			exec("UPDATE slm_policy_destinations SET priority=1 WHERE priority=2")
+			exec("UPDATE slm_policy_destinations SET priority=2 WHERE priority=3")
+			exec("UPDATE slm_policies SET revision=revision+1,approved_revision=revision+1,destination_storage_id=?,destination_prefix='backup'", f.destB)
+			dir, err := f.fs.Get(f.ctx, f.source, "docs")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if children, err := f.fs.Children(f.ctx, dir); err != nil || len(children) != 1 {
+				t.Fatalf("reapproved listing = %v, %v", children, err)
+			}
+			if mode == "removed" {
+				if _, err := f.d.Exec(f.ctx, "DELETE FROM slm_policy_destinations WHERE storage_id=?", f.destA); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var key string
+			if err := f.d.QueryRow(f.ctx, "SELECT object_key FROM slm_copies WHERE storage_id=?", f.destB).Scan(&key); err != nil {
+				t.Fatal(err)
+			}
+			b, err := f.fs.Backend(f.ctx, f.destB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := b.Write(f.ctx, key, strings.NewReader("evil!"), 5, time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "read" {
+				body, err := f.fs.Open(f.ctx, f.source, "docs/a.txt")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer body.Close()
+				if data, err := io.ReadAll(body); err != nil || string(data) != "hello" {
+					t.Fatalf("read %q, %v", data, err)
+				}
+			} else {
+				if err := recoverMissing(f.ctx, Worker{Queue: Queue{DB: f.d}, Files: f.fs}, p); err != nil {
+					t.Fatal(err)
+				}
+				got, ok := f.readSource(t, "docs/a.txt")
+				if mode == "removed" {
+					if ok {
+						t.Fatal("restored removed replica")
+					}
+					requireMissingFromListing(t, f)
+				} else if got != "hello" {
+					t.Fatalf("restored %q", got)
+				}
+			}
+			if f.verifiedCopies(t, f.destB) != 0 {
+				t.Fatal("preferred corrupt copy skipped")
+			}
+		})
 	}
 }

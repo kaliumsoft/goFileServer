@@ -46,6 +46,7 @@ type Worker struct {
 func (w Worker) Run(ctx context.Context, owner string) {
 	var background sync.WaitGroup
 	background.Go(func() { w.reconcile(ctx) })
+	background.Go(func() { w.checkReplicas(ctx) })
 	wake := make(chan struct{}, 1)
 	if w.Files.Changes != nil {
 		background.Go(func() { w.watchLocal(ctx) })
@@ -193,22 +194,40 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 		Scan(&sourceStorage, &sourcePath, &expectedSize, &expectedHash, &tag); err != nil {
 		return err
 	}
-	if sourceStorage == 0 || sourcePath == "" || job.ObjectKey == "" {
-		return fmt.Errorf("SLM job %d has incomplete source or destination", job.ID)
+	if job.ObjectKey == "" {
+		return fmt.Errorf("SLM job %d has no destination", job.ID)
 	}
+	var src io.ReadSeekCloser
+	var err error
 	if tag != "" {
 		var current string
-		err := w.Queue.DB.QueryRow(ctx, "SELECT etag FROM filecache WHERE storage_id=? AND path=?", sourceStorage, sourcePath).Scan(&current)
+		err = w.Queue.DB.QueryRow(ctx, "SELECT etag FROM filecache WHERE storage_id=? AND path=?", sourceStorage, sourcePath).Scan(&current)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && current != tag {
-			return errSuperseded
-		}
-		if err != nil {
+			err = errSuperseded
+		} else if err != nil {
 			return err
 		}
 	}
-	src, err := w.Files.Open(ctx, sourceStorage, sourcePath)
+	if err == nil {
+		if sourceStorage == 0 || sourcePath == "" {
+			err = fs.ErrNotExist
+		} else {
+			backend, openErr := w.Files.Backend(ctx, sourceStorage)
+			err = openErr
+			if err == nil {
+				src, err = backend.Open(ctx, sourcePath)
+			}
+		}
+	}
 	if err != nil {
-		return err
+		if expectedHash == "" {
+			return err
+		}
+		src, err = w.replicaSource(ctx, job, expectedSize, expectedHash, err)
+		if err != nil {
+			return err
+		}
+		tag = "" // The replica is bound to the generation even if the primary has changed.
 	}
 	defer src.Close()
 	dst, err := w.Files.Backend(ctx, job.DestinationID)
@@ -241,11 +260,6 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 			expectedHash = hex.EncodeToString(hash.Sum(nil))
 		}
 	}
-	if expectedHash != "" {
-		if _, err := w.Queue.DB.Exec(ctx, `UPDATE slm_generations SET sha256 = ? WHERE id = ? AND sha256 = ''`, expectedHash, job.GenerationID); err != nil {
-			return err
-		}
-	}
 	if err := verify(ctx, dst, job.ObjectKey, expectedSize, expectedHash); err != nil {
 		return err
 	}
@@ -270,16 +284,28 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 				return errSuperseded
 			}
 		}
+		if job.PolicyID != 0 && job.Action == "copy" {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1`+mirrorTarget+`
+				WHERE j.id=? AND p.enabled AND `+currentTarget+`)`, job.ID).Scan(&valid); err != nil {
+				return err
+			}
+			if !valid {
+				return ErrStaleJob
+			}
+		}
+		// The first verified writer fixes the hash for every destination.
+		var revision int64
+		if err := tx.QueryRow(ctx, `UPDATE slm_generations SET sha256=?,manifest_revision=manifest_revision+1
+			WHERE id=? AND (sha256='' OR sha256=?) AND state<>'retired' RETURNING manifest_revision`,
+			expectedHash, job.GenerationID, expectedHash).Scan(&revision); err != nil {
+			return err
+		}
 		var copyID int64
 		if err := tx.QueryRow(ctx, `INSERT INTO slm_copies
 			(generation_id, storage_id, object_key, object_version, role, state, verified_at, method)
 			VALUES (?, ?, ?, ?, 'replica', 'verified', ?, 'sha256-readback')
 			ON CONFLICT (storage_id, object_key, object_version) DO UPDATE SET state = excluded.state, verified_at = excluded.verified_at, method = excluded.method
 			RETURNING id`, job.GenerationID, job.DestinationID, job.ObjectKey, "", time.Now().Unix()).Scan(&copyID); err != nil {
-			return err
-		}
-		var revision int64
-		if err := tx.QueryRow(ctx, `UPDATE slm_generations SET manifest_revision = manifest_revision + 1 WHERE id = ? RETURNING manifest_revision`, job.GenerationID).Scan(&revision); err != nil {
 			return err
 		}
 		payload, err := json.Marshal(map[string]any{"copy_id": copyID, "generation_id": job.GenerationID, "storage_id": job.DestinationID, "object_key": job.ObjectKey, "state": "verified"})
@@ -298,6 +324,44 @@ func (w Worker) copy(ctx context.Context, job *Job) error {
 		slmBytes.Add(ctx, expectedSize, metric.WithAttributes(attribute.String("action", job.Action)))
 	}
 	return err
+}
+
+func (w Worker) replicaSource(ctx context.Context, job *Job, size int64, digest string, sourceErr error) (io.ReadSeekCloser, error) {
+	rows, err := w.Queue.DB.Query(ctx, `SELECT c.storage_id,c.object_key FROM slm_copies c
+ LEFT JOIN slm_policy_destinations d ON d.storage_id=c.storage_id AND d.policy_id=?
+ WHERE c.generation_id=? AND c.storage_id<>? AND c.role='replica' AND c.state='verified'
+ AND (?=0 OR EXISTS(SELECT 1 FROM slm_jobs j WHERE j.policy_id=d.policy_id AND j.generation_id=c.generation_id
+ AND j.destination_id=d.storage_id AND j.destination_prefix=d.prefix AND j.object_key=c.object_key AND j.action='copy'))
+ ORDER BY d.priority,c.id`, job.PolicyID, job.GenerationID, job.DestinationID, job.PolicyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var key string
+		if err := rows.Scan(&id, &key); err != nil {
+			return nil, err
+		}
+		b, err := w.Files.Backend(ctx, id)
+		if err != nil {
+			continue
+		}
+		f, err := b.Open(ctx, key)
+		if err != nil {
+			continue
+		}
+		if err = verifyBytes(f, size, digest); err == nil {
+			if _, err = f.Seek(0, io.SeekStart); err == nil {
+				return f, nil
+			}
+		}
+		f.Close()
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return nil, sourceErr
 }
 
 const multipartPartSize int64 = 16 << 20
@@ -353,7 +417,15 @@ func (w Worker) copyMultipart(ctx context.Context, job *Job, src io.ReadSeeker, 
 	if err := dst.CompleteMultipart(ctx, job.ObjectKey, upload.UploadID, complete); err != nil {
 		return "", err
 	}
-	return hex.EncodeToString(fullHash.Sum(nil)), nil
+	// A completed upload ID cannot be resumed on a later repair or verification retry.
+	err = w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
+		if _, err := tx.Exec(ctx, "DELETE FROM slm_job_parts WHERE job_id=?", job.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "DELETE FROM slm_job_uploads WHERE job_id=?", job.ID)
+		return err
+	})
+	return hex.EncodeToString(fullHash.Sum(nil)), err
 }
 
 func verify(ctx context.Context, b interface {
@@ -364,6 +436,10 @@ func verify(ctx context.Context, b interface {
 		return err
 	}
 	defer f.Close()
+	return verifyBytes(f, size, expected)
+}
+
+func verifyBytes(f io.Reader, size int64, expected string) error {
 	h := sha256.New()
 	n, err := io.Copy(h, f)
 	if err != nil {

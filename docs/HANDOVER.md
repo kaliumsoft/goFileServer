@@ -5,6 +5,12 @@ Last updated: 2026-12-16.
 
 ## Current state
 
+- Migration 028 adds ordered mirror destinations with independent prefixes, roles and retries. Existing mirrors keep approval and move to one required destination. File protection counts distinct verified targets for the current ETag. Priority edits and backfills reuse the generation. Removed copies stay until confirmed cleanup. A bounded metadata scan checks 64 replicas per minute. Firefox verified adding, ordering and saving two named targets.
+
+- The SLM admin page reminds administrators to check storage failure domains manually. Both destination selectors reference the note.
+
+- The SLM admin page shows the mount name and destination prefix in each policy. For multiple mount names the first alphabetically is shown. Unnamed targets fall back to the bucket or local root, then the storage ID. Policy status and auto-recovery appear together. Job counts sit alongside the run controls. Firefox verified a local mount with a prefix, the edit form, job preview and narrow layout.
+
 - Browser uploads prompt once per batch on the first existing file. Skip existing checks remaining paths with HEAD and keeps conditional PUT protection. Overwrite replaces matching files across the batch. Cancel stops further uploads and keeps completed files. Firefox verified all three choices against a local server.
 
 - Continuous mirrors now process committed file and subtree changes through the existing approved copy queue. Local sources use recursive fsnotify watches with a 400 ms debounce. Source selection refreshes every five seconds. Event processing leaves the periodic scan cursor alone.
@@ -44,7 +50,7 @@ Last updated: 2026-12-16.
 - Security audit run-1 (`/home/mbartsch/security-audit-skill/goFileServer/run-1/FINAL-REPORT.md`): all high, medium and low findings are fixed on branch `audit-run-1-fixes` (PR #3), not yet merged. Regression tests are in `audit_fixes_test.go` files (auth, users, vfs, storage, cmd/ncclone) and the existing web/dav tests were updated where behaviour changed.
 - Migration `010_identity_admin_expiry` (both dialects) adds `identities.admin_until`.
 - Cross-storage moves lock both storages in id order before the commit (`files/lifecycle.go` `commitTransfer`); this fixed a Postgres deadlock seen in CI.
-- Verification at handover: `go test -count=1 ./...` passes 276 tests on SQLite and 282 on PostgreSQL; `go vet ./...` passes. Crash-recovery tests cover claim, multipart checkpoints, lease reclaim, stale fencing, terminal completion, idempotent manifest restore, atomic rollback of failed restore and replacement of orphaned destination bytes. Replica corruption is quarantined, healthy-replica fallback works, and workers automatically enqueue repair jobs. Live S3 tests `TestWorkerMultipartLive` and `TestExecuteReversePlanLiveS3` pass. CI passes `go test -race -count=1 ./...` on Linux for the merged Phase 7/8 PRs. Power-loss fault injection remains a release gate. One disposable PostgreSQL attempt hit container storage exhaustion; rerun against the existing PostgreSQL service passed.
+- Verification at handover: `go test -count=1 ./...` passes 289 tests on SQLite and 295 on PostgreSQL; `go vet ./...` passes. Crash-recovery tests cover claim, multipart checkpoints, lease reclaim, stale fencing, terminal completion, idempotent manifest restore, atomic rollback of failed restore and replacement of orphaned destination bytes. Replica corruption is quarantined, healthy-replica fallback works, and workers automatically enqueue repair jobs. Live S3 tests `TestWorkerMultipartLive` and `TestExecuteReversePlanLiveS3` pass. CI passes `go test -race -count=1 ./...` on Linux for the merged Phase 7/8 PRs. Power-loss fault injection remains a release gate. One disposable PostgreSQL attempt hit container storage exhaustion; rerun against the existing PostgreSQL service passed.
 - Review fixes applied (last review of the working tree): `CheckWritable` and writes skip the path lookup when no WebDAV lock exists (`LockTable.Empty`, `keyIfLocked`); `Delete` and `Move` return lookup errors instead of ignoring them; chunk staging totals are cached and walked at most once a second, PUTs add their own chunks (`stagedUsage`, `noteStaged`, test `staged_usage_test.go`); login attempt locks widened to 1024 buckets, with a shortcut note that bcrypt runs under the lock.
 - Admin Storage Lifecycle UI polish: grouped policy creation, explicit approval/safety messaging, readable status badges, action hierarchy, and mobile-safe policy table scrolling. Browser visual verification remains pending.
 - SLM policies now persist source scope (`any`, `home`, or `storage`) and one destination storage ID; previews filter `home` against user home storages and the Admin form displays both scopes. Approved plans use the persisted destination.
@@ -201,7 +207,7 @@ SLM phases 1–8 are implemented on `devel/v1.0.0`. Policy previews and approval
 ## Next steps
 1. Decide on the security review scope and run it before exposing the server.
 2. Verify S3 against MinIO and OIDC against Authentik.
-3. Full SQLite and PostgreSQL matrices currently pass 276 tests on SQLite and 282 on PostgreSQL; rerun them before release sign-off.
+3. Full SQLite and PostgreSQL matrices currently pass 289 tests on SQLite and 295 on PostgreSQL; rerun them before release sign-off.
 4. R1 migration from a remote server, then R2 Storage Lifecycle Management.
 5. Later: persist jobs, parallel S3 copies, worker and fsync settings, job metrics, Prometheus endpoint.
 

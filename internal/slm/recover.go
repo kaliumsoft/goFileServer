@@ -51,12 +51,13 @@ func recoverMissing(ctx context.Context, w Worker, p Policy) error {
 
 // recoverPage returns the next page of replicated generations, unfiltered by selector, so the cursor always advances.
 func recoverPage(ctx context.Context, w Worker, p Policy, after int64) ([]recoverCandidate, error) {
-	query := `SELECT g.id, g.source_storage_id, g.source_path, g.size, g.sha256, c.id, c.storage_id, c.object_key, c.state
-		FROM slm_generations g JOIN slm_copies c ON c.generation_id = g.id AND c.state IN ('verified','quarantined') AND c.storage_id = ?
+	query := `SELECT DISTINCT g.id, g.source_storage_id, g.source_path, g.size
+		FROM slm_generations g JOIN slm_copies c ON c.generation_id = g.id AND c.state IN ('verified','quarantined')
 		WHERE g.source_storage_id IS NOT NULL AND g.sha256 <> '' AND g.id > ?
 		AND g.id = (SELECT MAX(x.id) FROM slm_generations x WHERE x.source_storage_id = g.source_storage_id AND x.source_path = g.source_path)
-		AND EXISTS (SELECT 1 FROM slm_jobs j WHERE j.generation_id=g.id AND j.policy_id=? AND j.destination_prefix=? AND j.object_key=c.object_key AND j.action='copy')`
-	args := []any{p.DestinationID, after, p.ID, p.DestinationPrefix}
+		AND EXISTS (SELECT 1 FROM slm_jobs j JOIN slm_policy_destinations d ON d.policy_id=j.policy_id AND d.storage_id=j.destination_id AND d.prefix=j.destination_prefix
+			WHERE j.generation_id=g.id AND j.policy_id=? AND j.destination_id=c.storage_id AND j.object_key=c.object_key AND j.action='copy')`
+	args := []any{after, p.ID}
 	switch p.SourceScope {
 	case "storage":
 		query += " AND g.source_storage_id = ?"
@@ -72,7 +73,7 @@ func recoverPage(ctx context.Context, w Worker, p Policy, after int64) ([]recove
 	var out []recoverCandidate
 	for rows.Next() {
 		var c recoverCandidate
-		if err := rows.Scan(&c.generationID, &c.sourceID, &c.sourcePath, &c.size, &c.sha256, &c.copyID, &c.replicaID, &c.objectKey, &c.state); err != nil {
+		if err := rows.Scan(&c.generationID, &c.sourceID, &c.sourcePath, &c.size); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -94,47 +95,54 @@ func restoreOne(ctx context.Context, w Worker, p Policy, c recoverCandidate) err
 		slog.Warn("auto-recover stat", "storage", c.sourceID, "path", c.sourcePath, "err", err)
 		return nil
 	}
-	replica, err := w.Files.Backend(ctx, p.DestinationID)
-	if err != nil {
-		return err
-	}
+	var body io.ReadCloser
+	priority := 0
+	transient := false
 	for {
-		if c.state == "verified" {
-			err := verifyReplica(ctx, replica, c)
-			if err == nil {
-				break
-			}
-			slog.Warn("auto-recover verification failed", "policy", p.ID, "path", c.sourcePath, "copy", c.copyID, "err", err)
-			if !errors.Is(err, errReplicaMismatch) && !errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			if _, err := w.Queue.DB.Exec(ctx, `UPDATE slm_copies SET state = 'quarantined' WHERE id = ? AND state = 'verified'`, c.copyID); err != nil {
-				return err
-			}
-		}
 		// Only search history after a proven bad or missing replica.
-		err := w.Queue.DB.QueryRow(ctx, `SELECT g.id,g.size,g.sha256,b.id,b.object_key
+		var next int64
+		err := w.Queue.DB.QueryRow(ctx, `SELECT g.id,g.size,g.sha256,b.id,b.storage_id,b.object_key,b.state,d.priority
 			FROM slm_generations g JOIN slm_copies b ON b.generation_id=g.id
-			JOIN slm_jobs j ON j.generation_id=g.id AND j.object_key=b.object_key
-			WHERE g.source_storage_id=? AND g.source_path=? AND g.id<? AND g.sha256<>''
-			AND b.storage_id=? AND b.state='verified' AND j.policy_id=? AND j.destination_prefix=? AND j.action='copy'
-			ORDER BY g.id DESC LIMIT 1`, c.sourceID, c.sourcePath, c.generationID, p.DestinationID, p.ID, p.DestinationPrefix).
-			Scan(&c.generationID, &c.size, &c.sha256, &c.copyID, &c.objectKey)
+			JOIN slm_jobs j ON j.generation_id=g.id AND j.object_key=b.object_key AND j.destination_id=b.storage_id
+			JOIN slm_policy_destinations d ON d.policy_id=j.policy_id AND d.storage_id=b.storage_id AND d.prefix=j.destination_prefix
+			WHERE g.source_storage_id=? AND g.source_path=? AND g.sha256<>''
+			AND ((g.id=? AND d.priority>?) OR (g.id<? AND ?))
+			AND b.state IN ('verified','quarantined') AND j.policy_id=? AND j.action='copy'
+			ORDER BY g.id DESC,d.priority LIMIT 1`, c.sourceID, c.sourcePath, c.generationID, priority, c.generationID, priority > 0 && !transient, p.ID).
+			Scan(&next, &c.size, &c.sha256, &c.copyID, &c.replicaID, &c.objectKey, &c.state, &priority)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		c.state = "verified"
+		c.generationID = next
 		if !matches(p, files.Entry{StorageID: c.sourceID, Path: c.sourcePath, Size: c.size}) {
 			return nil
 		}
-	}
-	body, err := replica.Open(ctx, c.objectKey)
-	if err != nil {
-		slog.Warn("auto-recover open replica", "policy", p.ID, "path", c.sourcePath, "err", err)
-		return nil
+		if c.state == "quarantined" {
+			continue
+		}
+		replica, err := w.Files.Backend(ctx, c.replicaID)
+		if err != nil {
+			transient = true
+			continue
+		}
+		err = verifyReplica(ctx, replica, c)
+		if err == nil {
+			body, err = replica.Open(ctx, c.objectKey)
+			if err == nil {
+				break
+			}
+		}
+		slog.Warn("auto-recover verification failed", "policy", p.ID, "path", c.sourcePath, "copy", c.copyID, "err", err)
+		if !errors.Is(err, errReplicaMismatch) && !errors.Is(err, fs.ErrNotExist) {
+			transient = true
+			continue
+		}
+		if _, err := w.Queue.DB.Exec(ctx, `UPDATE slm_copies SET state = 'quarantined' WHERE id = ? AND state = 'verified'`, c.copyID); err != nil {
+			return err
+		}
 	}
 	defer body.Close()
 	if _, err := w.Files.RestoreMissing(ctx, c.sourceID, c.sourcePath, body, c.size, 0, c.sha256); err != nil {

@@ -173,10 +173,11 @@ func (s *Service) recoveryGeneration(ctx context.Context, e *Entry) (int64, erro
 	err := s.DB.QueryRow(ctx, `SELECT g.id
 		FROM slm_generations g JOIN slm_copies b ON b.generation_id=g.id
 		JOIN slm_jobs j ON j.generation_id=g.id AND j.object_key=b.object_key AND j.destination_id=b.storage_id
-		JOIN slm_policies p ON p.id=j.policy_id AND p.destination_storage_id=b.storage_id AND p.destination_prefix=j.destination_prefix
+		JOIN slm_policies p ON p.id=j.policy_id
+		JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=b.storage_id AND d.prefix=j.destination_prefix
 		WHERE g.source_storage_id=? AND g.source_path=? AND g.source_etag=? AND g.size=? AND g.sha256<>''
 		AND b.state='verified' AND j.action='copy' AND p.enabled AND p.auto_recover AND p.action='mirror'
-		AND p.approved_revision=p.revision AND j.policy_revision=p.revision ORDER BY g.id DESC LIMIT 1`, e.StorageID, e.Path, e.ETag, e.Size).Scan(&id)
+		AND p.approved_revision=p.revision ORDER BY g.id DESC LIMIT 1`, e.StorageID, e.Path, e.ETag, e.Size).Scan(&id)
 	return id, err
 }
 
@@ -198,45 +199,50 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 	if err := s.DB.QueryRow(ctx, `SELECT size, sha256 FROM slm_generations WHERE id = ?`, generation).Scan(&expectedSize, &expectedHash); err != nil {
 		return nil, err
 	}
-	if data, ok := s.readCache.get(cacheKey{generation: generation, path: p}); ok {
-		return &memoryFile{data: data}, nil
-	}
-	rows, err := s.DB.Query(ctx, `SELECT c.storage_id, c.object_key FROM slm_copies c
+	rows, err := s.DB.Query(ctx, `SELECT c.id, c.storage_id, c.object_key FROM slm_copies c
 		JOIN slm_generations g ON g.id=c.generation_id JOIN slm_generations latest ON latest.id=?
-		WHERE c.state='verified' AND (g.id=latest.id OR
+		LEFT JOIN slm_jobs j ON j.generation_id=g.id AND j.destination_id=c.storage_id
+			AND j.object_key=c.object_key AND j.action='copy' AND j.policy_id IS NOT NULL
+		LEFT JOIN slm_policies p ON p.id=j.policy_id AND p.enabled AND p.approved_revision=p.revision
+		LEFT JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=c.storage_id AND d.prefix=j.destination_prefix
+		WHERE c.state='verified' AND (j.policy_id IS NULL OR d.policy_id IS NOT NULL) AND (g.id=latest.id OR
 			(latest.source_etag<>'' AND g.source_etag=latest.source_etag AND g.source_storage_id=latest.source_storage_id
 			AND g.source_path=latest.source_path AND g.sha256=latest.sha256 AND g.size=latest.size))
-		ORDER BY g.id DESC,c.id`, generation)
+		GROUP BY g.id,c.id,c.storage_id,c.object_key ORDER BY g.id DESC,MIN(d.priority) NULLS LAST,c.id`, generation)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var replicaStorage int64
+		var copyID, replicaStorage int64
 		var objectKey string
-		if err := rows.Scan(&replicaStorage, &objectKey); err != nil {
+		if err := rows.Scan(&copyID, &replicaStorage, &objectKey); err != nil {
 			return nil, err
+		}
+		if data, ok := s.readCache.get(cacheKey{generation: generation, path: p}); ok {
+			return &memoryFile{data: data}, nil
 		}
 		b, err := s.Backend(ctx, replicaStorage)
 		if err != nil {
 			continue
 		}
 		f, err := b.Open(ctx, objectKey)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err == nil {
 			data, readErr := io.ReadAll(f)
 			f.Close()
 			if readErr != nil {
-				_, _ = s.DB.Exec(ctx, `UPDATE slm_copies SET state = 'quarantined' WHERE generation_id = ? AND storage_id = ? AND object_key = ? AND state = 'verified'`, generation, replicaStorage, objectKey)
 				continue
 			}
 			digest := sha256.Sum256(data)
-			if (expectedSize > 0 && int64(len(data)) != expectedSize) || (expectedHash != "" && hex.EncodeToString(digest[:]) != expectedHash) {
-				_, _ = s.DB.Exec(ctx, `UPDATE slm_copies SET state = 'quarantined' WHERE generation_id = ? AND storage_id = ? AND object_key = ? AND state = 'verified'`, generation, replicaStorage, objectKey)
-				continue
+			if (expectedSize == 0 && expectedHash == "" || int64(len(data)) == expectedSize) && (expectedHash == "" || hex.EncodeToString(digest[:]) == expectedHash) {
+				s.readCache.put(cacheKey{generation: generation, path: p}, data)
+				return &memoryFile{data: data}, nil
 			}
-			s.readCache.put(cacheKey{generation: generation, path: p}, data)
-			return &memoryFile{data: data}, nil
 		}
+		_, _ = s.DB.Exec(ctx, `UPDATE slm_copies SET state='quarantined' WHERE id=? AND state='verified'`, copyID)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

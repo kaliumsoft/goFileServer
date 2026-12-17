@@ -232,11 +232,25 @@ details[open] > summary .chev { transform: rotate(90deg); }
 .section-heading { margin-bottom: var(--space-3); }
 .field-help { align-self: center; margin: 1.6rem 0 0; }
 .table-wrap.slm-table { margin-bottom: var(--space-6); }
-.slm-table .data-table { min-width: 760px; }
+.slm-table .data-table { background: var(--color-surface); }
+.slm-jobs table { min-width: 58rem; }
+.slm-table small, .slm-jobs small { display: block; margin-top: .35rem; color: var(--color-text-muted); }
+.slm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.slm-actions button { padding: .55rem .75rem; }
+.slm-actions summary { cursor: pointer; }
+.slm-new select, .slm-new input, .slm-new .field { min-width: 0; max-width: 100%; }
+@media (max-width: 960px) {
+  .slm-table :is(table, tbody, tr) { display: block; }
+  .slm-table thead { position: absolute; clip-path: inset(50%); }
+  .slm-table tr + tr { border-top: 2px solid var(--panel-border); }
+  .slm-table .data-table td { display: grid; grid-template-columns: 30% minmax(0, 1fr); gap: .25rem .75rem; min-width: 0; padding: .75rem; align-items: start; }
+  .slm-table td::before { content: attr(data-label); color: var(--color-text-muted); font-weight: 600; grid-row: 1 / span 5; }
+  .slm-table td > * { grid-column: 2; justify-self: start; max-width: 100%; }
+}
 .slm-table td { vertical-align: top; }
-.slm-controls { min-width: 13rem; }
-.slm-controls small { display: block; margin-top: .35rem; color: var(--color-text-muted); }
-.slm-policy-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
+.slm-controls { min-width: 15rem; width: 27%; }
+@media (max-width: 960px) { .slm-controls { width: auto; } }
+.slm-policy-actions { display: contents; }
 .slm-controls details[open] { position: fixed; z-index: 20; inset: 50% auto auto 50%; width: min(42rem, calc(100vw - 2rem)); max-height: min(90vh, 42rem); overflow: auto; transform: translate(-50%, -50%); padding: var(--space-5); border: 1px solid var(--color-border-strong); border-radius: var(--panel-radius); background: var(--color-surface); box-shadow: var(--shadow-overlay); }
 .slm-controls details[open]::backdrop { background: var(--color-backdrop); }
 .slm-controls details[open] > summary { margin: calc(var(--space-5) * -1) calc(var(--space-5) * -1) var(--space-4); padding: var(--space-4) var(--space-5); border-bottom: 1px solid var(--color-divider); background: var(--color-surface-subtle); }
@@ -249,9 +263,6 @@ details[open] > summary .chev { transform: rotate(90deg); }
 .badge-pending { background: var(--color-warn-bg); color: var(--color-warn); }
 .slm-empty { display: grid; gap: .25rem; margin-bottom: var(--space-6); padding: var(--space-5); border: 1px dashed var(--color-border-strong); border-radius: var(--panel-radius); }
 .slm-api-note { margin-top: var(--space-5); }
-.slm-job-summary { display: grid; gap: .3rem; margin-top: .5rem; color: var(--color-text-muted); font-size: var(--text-xs); }
-.slm-job-summary strong { color: var(--color-text); }
-.slm-job-summary ul { margin: 0; padding-left: 1.2rem; }
 @media (max-width: 560px) {
   .slm-intro { flex-direction: column; }
   .slm-policy-form { padding: var(--space-4); }
@@ -365,3 +376,8 @@ tr.pending { color: var(--color-text-muted); font-style: italic; }
 .table-wrap .file-table th:first-child { width: auto; }
 .account-section .file-table td, .account-section .file-table th { padding-block: .75rem; }
 .account-section .row-actions { justify-content: flex-end; }
+
+.slm-targets { grid-column: 1 / -1; min-width: 0; }
+.slm-target:not([hidden]) { display: grid; gap: var(--space-3); min-width: 0; margin: 0 0 var(--space-3); border: 1px solid var(--color-divider); }
+.slm-target :is(select, input) { display: block; width: 100%; min-width: 0; }
+.slm-order:not([hidden]) { display: flex; flex-wrap: wrap; gap: var(--space-2); }

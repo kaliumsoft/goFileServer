@@ -16,25 +16,27 @@ import (
 )
 
 type slmPolicyInput struct {
-	ID                int64  `json:"id"`
-	Action            string `json:"action"`
-	SourceScope       string `json:"source_scope"`
-	Priority          int    `json:"priority"`
-	StorageID         int64  `json:"storage_id"`
-	DestinationPrefix string `json:"destination_prefix"`
-	DestinationID     int64  `json:"destination_storage_id"`
-	PathPrefix        string `json:"path_prefix"`
-	Glob              string `json:"glob"`
-	SizeGTE           int64  `json:"size_gte"`
-	MinimumCopies     int    `json:"minimum_copies"`
-	GraceDays         int    `json:"grace_days"`
-	AutoRecover       bool   `json:"auto_recover"`
+	Destinations      []slm.Destination `json:"destinations"`
+	ID                int64             `json:"id"`
+	Action            string            `json:"action"`
+	SourceScope       string            `json:"source_scope"`
+	Priority          int               `json:"priority"`
+	StorageID         int64             `json:"storage_id"`
+	DestinationPrefix string            `json:"destination_prefix"`
+	DestinationID     int64             `json:"destination_storage_id"`
+	PathPrefix        string            `json:"path_prefix"`
+	Glob              string            `json:"glob"`
+	SizeGTE           int64             `json:"size_gte"`
+	MinimumCopies     int               `json:"minimum_copies"`
+	GraceDays         int               `json:"grace_days"`
+	AutoRecover       bool              `json:"auto_recover"`
 }
 
 func (h *Handler) registerSLMAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/slm/policies", h.slmPoliciesAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies", h.slmPolicySaveAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}", h.slmPolicySaveAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}/cleanup", h.slmDestinationCleanup)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/toggle", h.slmPolicyToggleAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/delete", h.slmPolicyDeleteAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/break", h.slmPolicyBreakAPI)
@@ -42,6 +44,27 @@ func (h *Handler) registerSLMAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/admin/slm/plans", h.slmPlanAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans/{id}/approve", h.slmPlanApproveAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans/{id}/delete", h.slmPlanDeleteAPI)
+}
+
+func (h *Handler) slmDestinationCleanup(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil || r.ParseForm() != nil || r.PostForm.Get("confirm") != "cleanup" || !r.PostForm.Has("prefix") {
+		http.Error(w, "destination and confirmation required", http.StatusBadRequest)
+		return
+	}
+	sid, err := strconv.ParseInt(r.PostForm.Get("storage_id"), 10, 64)
+	if err != nil || sid <= 0 {
+		http.Error(w, "invalid storage", http.StatusBadRequest)
+		return
+	}
+	if err := slm.CleanupDestination(r.Context(), h.Files.DB, id, sid, r.PostForm.Get("prefix")); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
 }
 
 func (h *Handler) slmPolicyBreakAPI(w http.ResponseWriter, r *http.Request) {
@@ -176,17 +199,36 @@ func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
 		in.SizeGTE, _ = strconv.ParseInt(r.FormValue("size_gte"), 10, 64)
 		in.MinimumCopies, _ = strconv.Atoi(r.FormValue("minimum_copies"))
 		in.GraceDays, _ = strconv.Atoi(r.FormValue("grace_days"))
+		if in.Action == "mirror" && (r.PostForm.Has("destination_role") || len(r.PostForm["destination_storage_id"]) > 1) {
+			ids, prefixes, roles := r.PostForm["destination_storage_id"], r.PostForm["destination_prefix"], r.PostForm["destination_role"]
+			if len(ids) != len(prefixes) || len(ids) != len(roles) {
+				http.Error(w, "incomplete destinations", http.StatusBadRequest)
+				return
+			}
+			for i, raw := range ids {
+				id, err := strconv.ParseInt(raw, 10, 64)
+				if err != nil {
+					http.Error(w, "invalid destination storage", http.StatusBadRequest)
+					return
+				}
+				in.Destinations = append(in.Destinations, slm.Destination{StorageID: id, Prefix: prefixes[i], Priority: i + 1, Role: roles[i]})
+			}
+		}
 		in.AutoRecover = r.FormValue("auto_recover") != ""
 	}
 	if in.Action == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if (in.Action == "mirror" || in.Action == "tier") && in.DestinationID == 0 {
+	if in.Destinations != nil && (in.Action != "mirror" || len(in.Destinations) == 0) {
+		http.Error(w, "expected mirror destinations", http.StatusBadRequest)
+		return
+	}
+	if (in.Action == "mirror" || in.Action == "tier") && in.DestinationID == 0 && len(in.Destinations) == 0 {
 		http.Error(w, "destination storage is required for mirror and tier policies", http.StatusBadRequest)
 		return
 	}
-	p, err := slm.SavePolicy(r.Context(), h.Files.DB, slm.Policy{ID: in.ID, Action: in.Action, SourceScope: in.SourceScope, Priority: in.Priority, StorageID: in.StorageID, DestinationID: in.DestinationID, DestinationPrefix: in.DestinationPrefix, PathPrefix: in.PathPrefix, Glob: in.Glob, SizeGTE: in.SizeGTE, MinimumCopies: in.MinimumCopies, GraceDays: in.GraceDays, AutoRecover: in.AutoRecover})
+	p, err := slm.SavePolicy(r.Context(), h.Files.DB, slm.Policy{Destinations: in.Destinations, ID: in.ID, Action: in.Action, SourceScope: in.SourceScope, Priority: in.Priority, StorageID: in.StorageID, DestinationID: in.DestinationID, DestinationPrefix: in.DestinationPrefix, PathPrefix: in.PathPrefix, Glob: in.Glob, SizeGTE: in.SizeGTE, MinimumCopies: in.MinimumCopies, GraceDays: in.GraceDays, AutoRecover: in.AutoRecover})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
