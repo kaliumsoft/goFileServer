@@ -30,18 +30,23 @@ func BreakMirror(ctx context.Context, d *db.DB, policyID int64, confirmed bool) 
 		if active > 0 {
 			return fmt.Errorf("mirror policy has %d active copy jobs", active)
 		}
-		return queueReplicaDeletes(ctx, tx, policyID, "break")
+		if err := queueReplicaDeletes(ctx, tx, policyID, "break"); err != nil {
+			return err
+		}
+		// No destination left: the policy is no longer a mirror and can be deleted.
+		_, err := tx.Exec(ctx, "DELETE FROM slm_policy_destinations WHERE policy_id=?", policyID)
+		return err
 	})
 }
 
 // QueueMirrorDeletion disables a mirror policy and queues one durable delete per replica. The policy row goes away
-// once every delete has finished (FinishMirrorDeletion).
+// once every delete has finished (FinishMirrorDeletion). The record stays until PurgePolicy.
 func QueueMirrorDeletion(ctx context.Context, d *db.DB, policyID int64, confirmed bool) error {
 	if !confirmed {
 		return fmt.Errorf("destructive mirror break requires confirmation")
 	}
 	return d.InTx(ctx, func(tx *db.Tx) error {
-		if err := requireUnprotected(ctx, tx, policyID); err != nil {
+		if err := detachMirror(ctx, tx, policyID); err != nil {
 			return err
 		}
 		if err := disableMirror(ctx, tx, policyID, true); err != nil {
@@ -51,8 +56,18 @@ func QueueMirrorDeletion(ctx context.Context, d *db.DB, policyID int64, confirme
 	})
 }
 
-// requireUnprotected refuses to break or delete a mirror policy that still has more than one destination or requires
-// more than one copy. The admin lowers minimum copies to 1, removes the extra destinations and saves first.
+// detachMirror drops minimum copies to 1 and removes the destinations. Queued replica deletes do not read destinations,
+// so the replicas can still be removed afterwards.
+func detachMirror(ctx context.Context, tx *db.Tx, id int64) error {
+	if _, err := tx.Exec(ctx, "UPDATE slm_policies SET minimum_copies=1 WHERE id=?", id); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, "DELETE FROM slm_policy_destinations WHERE policy_id=?", id)
+	return err
+}
+
+// requireUnprotected refuses to break a mirror policy that still has more than one destination or requires more than
+// one copy. The admin lowers minimum copies to 1, removes the extra destinations and saves first.
 func requireUnprotected(ctx context.Context, tx *db.Tx, id int64) error {
 	var action string
 	var minimum, destinations int64
@@ -88,31 +103,18 @@ func FinishMirrorDeletion(ctx context.Context, d *db.DB, id int64) error {
 }
 
 func finishDeletion(ctx context.Context, tx *db.Tx, id int64) error {
-	err := tx.QueryRow(ctx, `UPDATE slm_policies SET enabled=FALSE WHERE id=? AND deleting RETURNING id`, id).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
+	var one int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM slm_policies WHERE id=? AND deleting`, id).Scan(&one); errors.Is(err, sql.ErrNoRows) {
 		return nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return err
 	}
 	var active bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM slm_jobs WHERE policy_id=? AND state IN ('pending','running'))`, id).Scan(&active); err != nil || active {
 		return err
 	}
-	if err := queueReplicaDeletes(ctx, tx, id, "delete"); err != nil {
-		return err
-	}
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM slm_jobs WHERE policy_id=? AND action='delete' AND state<>'done')`, id).Scan(&active); err != nil || active {
-		return err
-	}
-	if _, err := tx.Exec(ctx, "DELETE FROM slm_plans WHERE policy_id=?", id); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, "UPDATE slm_jobs SET policy_id=NULL WHERE policy_id=?", id); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, "DELETE FROM slm_policies WHERE id=?", id)
-	return err
+	// The record stays listed as Deleted until PurgePolicy.
+	return queueReplicaDeletes(ctx, tx, id, "delete")
 }
 
 func resumeDeletions(ctx context.Context, d *db.DB) error {

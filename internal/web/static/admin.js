@@ -13,14 +13,19 @@
     return b;
   }
   document.querySelectorAll(".slm-delete-policy").forEach(function (form) {
-    var action = form.closest("tr").querySelector('[data-label="Action"]');
-    if (!action || action.textContent.trim() !== "mirror") return;
+    // The policy cell reads "mirror #<id>"; there is no Action cell. Unknown cell: ask.
+    var cell = form.closest("tr").querySelector('[data-label="Policy"] .badge-action');
+    if (cell && cell.textContent.trim().indexOf("mirror") !== 0) return;
     form.addEventListener("submit", function (event) {
       event.preventDefault();
       if (form.nextElementSibling && form.nextElementSibling.classList.contains("slm-delete-choice")) return;
       var choice = el("div", "", "slm-delete-choice");
-      choice.append(el("p", "Break this mirror policy? Existing mirrored files can stay or be deleted.", "muted"));
-      choice.append(btn("Break and keep mirrored files", "secondary", function () { form.submit(); }));
+      choice.append(el("p", "Delete this mirror policy? Keep its mirrored files as retained copies, or delete them first.", "muted"));
+      choice.append(btn("Break and keep mirrored files", "secondary", function () {
+        // Same form, other endpoint: /delete becomes /keep-files. The server removes the destinations and the policy.
+        form.setAttribute("action", form.getAttribute("action").replace(/\/delete$/, "/keep-files"));
+        form.submit();
+      }));
       choice.append(btn("Break and delete mirrored files", "danger", function () {
         [ ["delete_mirrors", "1"], ["confirm", "delete_mirrors"] ].forEach(function (item) {
           var field = document.createElement("input"); field.type = "hidden"; field.name = item[0]; field.value = item[1]; form.append(field);
@@ -132,22 +137,18 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
   function refresh() {
     const mirror = action.value === "mirror";
     const rows = list.querySelectorAll(".slm-target");
-    let required = 0;
     add.hidden = !mirror;
     rows.forEach(function (row, i) {
       row.hidden = row.disabled = !mirror && i > 0;
       row.querySelector("legend").textContent = mirror ? "Destination " + (i + 1) : "Destination (unused for retire)";
       row.querySelector("[name=destination_storage_id]").required = action.value !== "retire";
       row.querySelector(".slm-role").hidden = row.querySelector(".slm-order").hidden = !mirror;
-      if (row.querySelector("[name=destination_role]").value === "required") required++;
       row.querySelector("[data-move=up]").disabled = i === 0;
       row.querySelector("[data-move=down]").disabled = i === rows.length - 1;
       row.querySelector("[data-move=remove]").disabled = rows.length === 1;
     });
     copies.required = mirror;
-    copies.min = mirror ? Math.max(1, required) : 1;
-    copies.max = mirror ? rows.length : "";
-    // No silent clamp: removing a destination must not lower minimum copies. The browser reports an out-of-range value on submit.
+    // No min/max here: a range derived from destinations collapses the spinner (min = max) and the server validates the value.
   }
 
   action.addEventListener("change", refresh);
@@ -241,7 +242,8 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
       event.preventDefault();
       if (submit) { submit.disabled = true; submit.textContent = "Saving…"; }
       notice.hidden = true;
-      fetch(form.action, {
+      // form.action is shadowed by the policy's <select name="action">: read the attribute.
+      fetch(form.getAttribute("action"), {
         method: "POST",
         body: new URLSearchParams(new FormData(form)),
         credentials: "same-origin",
@@ -274,7 +276,7 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
       event.preventDefault();
       const button = form.querySelector("button[type=submit]");
       if (button) { button.disabled = true; button.textContent = "Starting…"; }
-      fetch(form.action, {
+      fetch(form.getAttribute("action"), {
         method: "POST",
         body: new URLSearchParams(),
         credentials: "same-origin",
@@ -293,6 +295,60 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
         }
         note.textContent = "Not started: " + error.message;
       });
+    });
+  });
+})();
+
+// Break and delete progress: refresh the counts while any policy is still deleting copies. Text only, so edits stay.
+(function () {
+  const cells = document.querySelectorAll(".slm-breaking");
+  if (!cells.length) return;
+  const api = cells[0].dataset.api;
+  function tick() {
+    fetch(api, { credentials: "same-origin" }).then(function (response) {
+      return response.ok ? response.json() : null;
+    }).then(function (list) {
+      if (!list) return setTimeout(tick, 5000);
+      let active = false;
+      cells.forEach(function (cell) {
+        const policy = list.find(function (p) { return String(p.ID) === cell.dataset.breakingPolicy; });
+        if (policy && policy.Breaking) {
+          cell.textContent = policy.Breaking;
+          const running = /· [1-9]\d* pending|· [1-9]\d* running/.test(policy.Breaking);
+          active = active || running;
+        }
+      });
+      if (active) setTimeout(tick, 5000);
+    }).catch(function () { setTimeout(tick, 5000); });
+  }
+  tick();
+})();
+
+// Purge removes the deleted policy's record for good.
+document.querySelectorAll("form.slm-purge").forEach(function (form) {
+  form.addEventListener("submit", function (event) {
+    if (!window.confirm("Purge this deleted policy? Its record and job history are removed; copies are not touched.")) event.preventDefault();
+  });
+});
+
+// Digest link: show the policy JSON pretty-printed in a dialog. The href still opens it in a tab without JS.
+(function () {
+  var dlg = document.getElementById("policy-json-dialog");
+  if (!dlg || !dlg.showModal) return;
+  var body = document.getElementById("policy-json-body");
+  var title = document.getElementById("policy-json-title");
+  document.getElementById("policy-json-close").addEventListener("click", function () { dlg.close(); });
+  document.querySelectorAll("a.slm-policy-json").forEach(function (a) {
+    a.addEventListener("click", function (event) {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return; // keep new-tab clicks
+      event.preventDefault();
+      title.textContent = a.title;
+      body.textContent = "Loading…";
+      dlg.showModal();
+      fetch(a.href, { credentials: "same-origin", headers: { Accept: "application/json" } })
+        .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+        .then(function (d) { body.textContent = JSON.stringify(d, null, 2); })
+        .catch(function (e) { body.textContent = "Could not load policy: " + e.message; });
     });
   });
 })();

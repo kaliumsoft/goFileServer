@@ -26,6 +26,9 @@ type Policy struct {
 	ApprovedRevision, Cursor, LastScan int64
 	ScanError                          string
 	Health                             string
+	Breaking                           string
+	Deleting                           bool
+	Deleted                            bool
 	PathPrefix                         string
 	Glob                               string
 	Exclude                            []string

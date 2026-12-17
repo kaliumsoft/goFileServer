@@ -6,7 +6,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 func TestEndpointHidesNames(t *testing.T) {
@@ -28,8 +31,8 @@ func TestSetupIsOffWithoutEndpoint(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
 	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
-	shutdown, err := Setup(context.Background())
-	if err != nil || Enabled() || shutdown(context.Background()) != nil {
+	shutdown, err := Setup(context.Background(), Options{})
+	if err != nil || (Options{}).Enabled() || shutdown(context.Background()) != nil {
 		t.Fatalf("enabled without an endpoint: %v", err)
 	}
 }
@@ -54,5 +57,28 @@ func TestRequestErrorLevel(t *testing.T) {
 	}
 	if RequestErrorLevel(ctx, context.DeadlineExceeded) != slog.LevelError {
 		t.Fatal("deadline hidden")
+	}
+}
+
+func TestWithRouteLabelsMatchedAndUnmatched(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /admin/slm/policies/{id}", func(w http.ResponseWriter, r *http.Request) {})
+	h := WithRoute(mux)
+	for req, want := range map[string]string{
+		"GET /admin/slm/policies/7":   "/admin/slm/policies/{id}",
+		"GET /nope/secret-name-12345": "unmatched",
+	} {
+		lab := &otelhttp.Labeler{}
+		r := httptest.NewRequest(strings.Fields(req)[0], strings.Fields(req)[1], nil).WithContext(otelhttp.ContextWithLabeler(context.Background(), lab))
+		h.ServeHTTP(httptest.NewRecorder(), r)
+		got := ""
+		for _, kv := range lab.Get() {
+			if kv.Key == "http.route" {
+				got = kv.Value.AsString()
+			}
+		}
+		if got != want {
+			t.Errorf("%s: http.route %q, want %q", req, got, want)
+		}
 	}
 }

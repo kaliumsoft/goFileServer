@@ -18,12 +18,12 @@ func TestCleanupKeepsMirrorReplicasAfterPolicyDelete(t *testing.T) {
 	if err := f.runMirror(t, p); err != nil {
 		t.Fatal(err)
 	}
-	// Delete the policy without the mirror-delete option: the backup must survive a cleanup run.
+	// A mirror policy cannot be deleted while it has a destination, so its backup survives a cleanup run.
 	if _, err := f.d.Exec(f.ctx, `DELETE FROM slm_plans WHERE policy_id = ?`, p.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := DeletePolicy(f.ctx, f.d, p.ID); err != nil {
-		t.Fatal(err)
+	if err := DeletePolicy(f.ctx, f.d, p.ID); err == nil {
+		t.Fatal("delete accepted while the mirror has a destination")
 	}
 	if _, err := CleanupOrphans(f.ctx, f.d); err != nil {
 		t.Fatal(err)
@@ -163,5 +163,43 @@ func TestApprovedPlanQueuesNothingWhenAnyFileIsOwned(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatalf("broad policy queued %d jobs before refusal, want 0", n)
+	}
+}
+
+func TestBreakAndKeepFilesLeavesReplicas(t *testing.T) {
+	f := newMirrorFixture(t)
+	if _, err := f.fs.Mkdir(f.ctx, f.source, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	f.put(t, "docs/a.txt", "hello", 10)
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", SourceScope: "any", DestinationID: f.destA, PathPrefix: "docs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runMirror(t, p); err != nil {
+		t.Fatal(err)
+	}
+	var key string
+	if err := f.d.QueryRow(f.ctx, `SELECT object_key FROM slm_copies WHERE storage_id = ? AND state = 'verified'`, f.destA).Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.Exec(f.ctx, `DELETE FROM slm_plans WHERE policy_id = ?`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteMirrorKeepFiles(f.ctx, f.d, p.ID); err != nil {
+		t.Fatalf("break and keep files: %v", err)
+	}
+	if got := f.verifiedCopies(t, f.destA); got != 0 {
+		t.Fatalf("copy rows after keep = %d, want 0", got)
+	}
+	if _, err := CleanupOrphans(f.ctx, f.d); err != nil {
+		t.Fatal(err)
+	}
+	b, err := f.fs.Backend(f.ctx, f.destA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Stat(f.ctx, key); err != nil {
+		t.Fatalf("keep removed the bytes: %v", err)
 	}
 }
