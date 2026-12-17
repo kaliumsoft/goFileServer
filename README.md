@@ -74,6 +74,24 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318   # OTLP over HTTP
 OTEL_SERVICE_NAME=ncclone                           # optional, this is the default
 ```
 
+Or set the same in the config file. Each key overrides its environment variable; keys you leave out keep using the environment:
+
+```yaml
+telemetry:
+  endpoint: "http://localhost:4318"        # base URL; /v1/traces and /v1/metrics are appended
+  traces_endpoint: ""                      # full URL, overrides endpoint for traces
+  metrics_endpoint: ""                     # full URL, overrides endpoint for metrics
+  service_name: "ncclone"
+  resource_attributes: {deployment.environment: "test"}   # OTEL_RESOURCE_ATTRIBUTES
+  headers: {}                              # OTEL_EXPORTER_OTLP_HEADERS; may hold tokens
+  traces_sampler: "parentbased_always_on"  # always_on, always_off, traceidratio, parentbased_* variants
+  traces_sampler_arg: 1.0                  # OTEL_TRACES_SAMPLER_ARG, 0 to 1, for the traceidratio samplers
+slm:
+  time_scale: 1                            # test only: 288 makes one policy day five minutes (env NCCLONE_SLM_TIME_SCALE)
+```
+
+Credentials and paths stay environment-only: `NCCLONE_CONFIG`, `NCCLONE_ADMIN_USER`, `NCCLONE_ADMIN_PASSWORD`, `NCCLONE_PASSWORD`.
+
 You get a span and the standard `http.server.*` metrics (duration, sizes) for every request, a `files.transfer` span for every copy or move (with file count and bytes), and a `ncclone.lock.wait` histogram showing how long requests wait for file locks. Requests that wait for a lock get a `vfs.lock.wait` span; uploads get `vfs.put.body` (or `dav.upload.chunk.body`) spans with the bytes read from the client. Span names hold the method and the kind of endpoint (`GET dav files`, `POST web jobs`), never file paths or user names.
 
 SLM adds `ncclone.slm.jobs` with `action` (`copy` or `tier`) and `result` (`done` or `failed`) attributes, plus `ncclone.slm.bytes` with the action attribute. These attributes are bounded; paths, users, storage IDs and object keys are never metric labels. Alert when failed jobs stay nonzero for 15 minutes, when failures exceed 5 in 10 minutes, or when bytes increase without completed jobs. Use `ncclone.slm.bytes` as the transfer-volume signal for provider cost budgets. OTLP export is the delivery path; alert routing and budget notifications belong in the collector or monitoring system.

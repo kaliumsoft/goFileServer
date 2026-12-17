@@ -26,7 +26,7 @@ func Main(m *testing.M) {
 		exportFailed.Store(true)
 		fmt.Fprintln(os.Stderr, err)
 	}))
-	shutdown, err := telemetry.Setup(context.Background())
+	shutdown, err := telemetry.Setup(context.Background(), telemetry.Options{})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

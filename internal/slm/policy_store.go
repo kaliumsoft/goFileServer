@@ -44,6 +44,11 @@ func listPolicies(ctx context.Context, d *db.DB, enabledOnly bool) ([]Policy, er
 		if err != nil {
 			return nil, err
 		}
+		if !enabledOnly {
+			if err := populateDeleteState(ctx, d, &p); err != nil {
+				return nil, err
+			}
+		}
 		if !enabledOnly && p.Action == "mirror" {
 			if err := populateMirrorHealth(ctx, d, &p); err != nil {
 				return nil, err
@@ -55,6 +60,9 @@ func listPolicies(ctx context.Context, d *db.DB, enabledOnly bool) ([]Policy, er
 				return nil, err
 			}
 			p.Health += fmt.Sprintf(" · %d retained replicas (%d bytes)", copies, bytes)
+			if err := populateBreakProgress(ctx, d, &p); err != nil {
+				return nil, err
+			}
 		}
 		policies = append(policies, p)
 	}
@@ -278,22 +286,88 @@ func SetPolicyEnabled(ctx context.Context, d *db.DB, id int64, enabled bool) err
 var ErrPolicyNotFound = errors.New("policy not found")
 
 func DeletePolicy(ctx context.Context, d *db.DB, id int64) error {
+	return d.InTx(ctx, func(tx *db.Tx) error { return deletePolicyTx(ctx, tx, id, false) })
+}
+
+// DeleteMirrorKeepFiles removes a mirror policy and its destinations. Verified copies stay on their storage as retained
+// replicas; nothing is queued for deletion.
+func DeleteMirrorKeepFiles(ctx context.Context, d *db.DB, id int64) error {
+	return d.InTx(ctx, func(tx *db.Tx) error { return deletePolicyTx(ctx, tx, id, true) })
+}
+
+// deletePolicyTx marks the policy deleted and keeps its record until PurgePolicy. The policy stops at once.
+func deletePolicyTx(ctx context.Context, tx *db.Tx, id int64, keepFiles bool) error {
+	var plans int
+	if err := tx.QueryRow(ctx, "UPDATE slm_policies SET enabled=FALSE, deleting=TRUE, approved_revision=NULL WHERE id=? AND NOT deleting RETURNING id", id).Scan(&id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrPolicyNotFound
+		}
+		return err
+	}
+	if keepFiles {
+		// Copies still running would land after the policy is deleted: refuse until they finish.
+		var active int
+		if err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM slm_jobs WHERE policy_id=? AND state IN ('pending','running')", id).Scan(&active); err != nil {
+			return err
+		}
+		if active > 0 {
+			return fmt.Errorf("mirror policy has %d active copy jobs", active)
+		}
+		if err := detachMirror(ctx, tx, id); err != nil {
+			return err
+		}
+		// Approved previews of a deleted mirror go with it, as in the delete-with-mirrors path.
+		if _, err := tx.Exec(ctx, "DELETE FROM slm_plans WHERE policy_id=?", id); err != nil {
+			return err
+		}
+		// The bytes stay on their storage; the database forgets them.
+		if _, err := tx.Exec(ctx, `DELETE FROM slm_copies WHERE role='replica' AND EXISTS (SELECT 1 FROM slm_jobs j
+			WHERE j.policy_id=? AND j.action='copy' AND j.generation_id=slm_copies.generation_id
+			AND j.destination_id=slm_copies.storage_id AND j.object_key=slm_copies.object_key)`, id); err != nil {
+			return err
+		}
+	}
+	// A mirror policy goes only after its destinations are removed: by BreakMirror, QueueMirrorDeletion or keepFiles.
+	var mirrorDests int64
+	if err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM slm_policy_destinations d JOIN slm_policies p ON p.id=d.policy_id WHERE d.policy_id=? AND p.action='mirror'", id).Scan(&mirrorDests); err != nil {
+		return err
+	}
+	if mirrorDests > 0 {
+		return fmt.Errorf("mirror policy still has %d destinations: break the mirror first", mirrorDests)
+	}
+	if err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM slm_plans WHERE policy_id=?", id).Scan(&plans); err != nil {
+		return err
+	}
+	if plans != 0 {
+		return fmt.Errorf("policy has previews; remove them first")
+	}
+	_, err := tx.Exec(ctx, "DELETE FROM slm_policy_destinations WHERE policy_id=?", id)
+	return err
+}
+
+// PurgePolicy removes a deleted policy's record and its job history. Refused until it is deleted and every delete job
+// is done, so no replica is left without its record.
+func PurgePolicy(ctx context.Context, d *db.DB, id int64) error {
 	return d.InTx(ctx, func(tx *db.Tx) error {
-		var plans int
-		if err := tx.QueryRow(ctx, "UPDATE slm_policies SET enabled=FALSE WHERE id=? AND NOT deleting RETURNING id", id).Scan(&id); err != nil {
+		var deleting bool
+		if err := tx.QueryRow(ctx, "SELECT deleting FROM slm_policies WHERE id=?", id).Scan(&deleting); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrPolicyNotFound
 			}
 			return err
 		}
-		if err := requireUnprotected(ctx, tx, id); err != nil {
+		if !deleting {
+			return fmt.Errorf("policy is not deleted: delete it first")
+		}
+		var open int
+		if err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM slm_jobs WHERE policy_id=? AND state<>'done'", id).Scan(&open); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM slm_plans WHERE policy_id=?", id).Scan(&plans); err != nil {
-			return err
+		if open > 0 {
+			return fmt.Errorf("policy still has %d jobs not done", open)
 		}
-		if plans != 0 {
-			return fmt.Errorf("policy has previews; remove them first")
+		if _, err := tx.Exec(ctx, "DELETE FROM slm_plans WHERE policy_id=?", id); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(ctx, "UPDATE slm_jobs SET policy_id=NULL WHERE policy_id=?", id); err != nil {
 			return err
@@ -301,6 +375,22 @@ func DeletePolicy(ctx context.Context, d *db.DB, id int64) error {
 		_, err := tx.Exec(ctx, "DELETE FROM slm_policies WHERE id=?", id)
 		return err
 	})
+}
+
+// populateDeleteState sets Deleting, and Deleted once no job of the policy is left open.
+func populateDeleteState(ctx context.Context, d *db.DB, p *Policy) error {
+	if err := d.QueryRow(ctx, "SELECT deleting FROM slm_policies WHERE id=?", p.ID).Scan(&p.Deleting); err != nil {
+		return err
+	}
+	if !p.Deleting {
+		return nil
+	}
+	var open int
+	if err := d.QueryRow(ctx, "SELECT COUNT(*) FROM slm_jobs WHERE policy_id=? AND state<>'done'", p.ID).Scan(&open); err != nil {
+		return err
+	}
+	p.Deleted = open == 0
+	return nil
 }
 
 func CreatePlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) (Plan, error) {
@@ -472,4 +562,43 @@ func BuildPinnedPlan(ctx context.Context, d *db.DB, p Policy, entries []files.En
 	h := sha256.Sum256(b)
 	plan.ScopeDigest = hex.EncodeToString(h[:])
 	return plan, nil
+}
+
+// populateBreakProgress summarises the delete jobs queued by BreakMirror or QueueMirrorDeletion for one policy.
+func populateBreakProgress(ctx context.Context, d *db.DB, p *Policy) error {
+	rows, err := d.Query(ctx, `SELECT action, state, COUNT(*) FROM slm_jobs WHERE policy_id=? AND action IN ('break','delete') GROUP BY action, state`, p.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var total, done, pending, running, failed int
+	verb := "Breaking mirror"
+	for rows.Next() {
+		var action, state string
+		var n int
+		if err := rows.Scan(&action, &state, &n); err != nil {
+			return err
+		}
+		if action == "delete" {
+			verb = "Deleting policy"
+		}
+		total += n
+		switch state {
+		case "done":
+			done += n
+		case "pending":
+			pending += n
+		case "running":
+			running += n
+		case "failed":
+			failed += n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if total > 0 {
+		p.Breaking = fmt.Sprintf("%s: %d of %d copies deleted · %d pending · %d running · %d failed", verb, done, total, pending, running, failed)
+	}
+	return nil
 }

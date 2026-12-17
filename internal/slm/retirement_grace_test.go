@@ -19,7 +19,8 @@ func TestGraceExpiredAtExactBoundary(t *testing.T) {
 }
 
 func TestGraceExpiredUsesTestTimeScale(t *testing.T) {
-	t.Setenv("NCCLONE_SLM_TIME_SCALE", "288")
+	SetTimeScale(288)
+	t.Cleanup(func() { SetTimeScale(1) })
 	now := time.Date(2026, 12, 16, 0, 5, 0, 0, time.UTC)
 	anchor := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 	if !graceExpired(now, anchor, 1) {

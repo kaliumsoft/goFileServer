@@ -381,3 +381,5 @@ tr.pending { color: var(--color-text-muted); font-style: italic; }
 .slm-target:not([hidden]) { display: grid; gap: var(--space-3); min-width: 0; margin: 0 0 var(--space-3); border: 1px solid var(--color-divider); }
 .slm-target :is(select, input) { display: block; width: 100%; min-width: 0; }
 .slm-order:not([hidden]) { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+dialog.policy-json { width: min(48rem, calc(100% - 2rem)); }
+.policy-json-body { max-height: 60vh; overflow: auto; margin: var(--space-4) 0 0; padding: var(--space-4); border: 1px solid var(--panel-border); border-radius: var(--input-radius); background: var(--color-surface-subtle); font-size: .85rem; white-space: pre; }

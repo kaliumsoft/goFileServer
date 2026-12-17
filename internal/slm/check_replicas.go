@@ -94,7 +94,11 @@ func (w Worker) sampleReplica(ctx context.Context, after int64) (int64, error) {
 	var key, want string
 	err := w.Queue.DB.QueryRow(ctx, `SELECT b.id,b.storage_id,b.object_key,g.size,g.sha256
  FROM slm_copies b JOIN slm_generations g ON g.id=b.generation_id
- WHERE b.id>? AND b.state='verified' AND g.sha256<>'' ORDER BY b.id LIMIT 1`, after).Scan(&id, &sid, &key, &size, &want)
+ WHERE b.id>? AND b.state='verified' AND g.sha256<>''
+ AND EXISTS(SELECT 1 FROM slm_jobs j JOIN slm_policies p ON p.id=j.policy_id JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=b.storage_id AND d.prefix=j.destination_prefix
+  WHERE j.generation_id=b.generation_id AND j.destination_id=b.storage_id AND j.object_key=b.object_key AND j.action='copy'
+  AND p.enabled AND p.action='mirror' AND p.revision=p.approved_revision)
+ ORDER BY b.id LIMIT 1`, after).Scan(&id, &sid, &key, &size, &want)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -125,7 +129,11 @@ func (w Worker) sampleReplica(ctx context.Context, after int64) (int64, error) {
 }
 
 func (w Worker) quarantine(ctx context.Context, id, sid int64, key, reason string) error {
-	slog.Warn("mirror replica quarantined", "copy", id, "storage", sid, "object", key, "reason", reason)
-	_, err := w.Queue.DB.Exec(ctx, "UPDATE slm_copies SET state='quarantined' WHERE id=? AND state='verified'", id)
-	return err
+	res, err := w.Queue.DB.Exec(ctx, "UPDATE slm_copies SET state='quarantined' WHERE id=? AND state='verified'", id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	slog.Warn("mirror replica quarantined", "copy", id, "storage", sid, "object", key, "reason", reason, "rows", n)
+	return nil
 }

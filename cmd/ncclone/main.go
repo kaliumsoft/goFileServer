@@ -80,6 +80,7 @@ func run(cfgPath string) error {
 		return fmt.Errorf("read configuration: %w", err)
 	}
 	storage.SetFsync(cfg.FsyncOn())
+	slm.SetTimeScale(cfg.SLM.TimeScale)
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return fmt.Errorf("create data folder %q; check data_dir and folder permissions: %w", cfg.DataDir, err)
 	}
@@ -98,7 +99,8 @@ func run(cfgPath string) error {
 	if err := guardPostgresStart(ctx, cfg, d); err != nil {
 		return err
 	}
-	shutdownTelemetry, err := telemetry.Setup(ctx)
+	topts := telemetryOptions(cfg)
+	shutdownTelemetry, err := telemetry.Setup(ctx, topts)
 	if err != nil {
 		return fmt.Errorf("telemetry: %w", err)
 	}
@@ -115,7 +117,7 @@ func run(cfgPath string) error {
 	}
 	defer ap.files.Close()
 	h, store := ap.handler, ap.kv
-	if telemetry.Enabled() {
+	if topts.Enabled() {
 		h = telemetry.Middleware(h)
 	}
 	uploadDir := cfg.UploadTempDir()
@@ -233,7 +235,7 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	(&web.Handler{Auth: a, KV: store, Files: fs, FS: vfsvc, OIDC: cfg.OIDC, BaseURL: cfg.BaseURL,
 		ThumbRetryAfter: time.Duration(cfg.Thumbnails.RetryAfterHours) * time.Hour, ThumbGiveUpAfter: time.Duration(cfg.Thumbnails.GiveUpAfterHours) * time.Hour}).Register(mux)
 
-	a2 := &app{handler: limitBodies(mux), kv: store, files: fs}
+	a2 := &app{handler: limitBodies(telemetry.WithRoute(mux)), kv: store, files: fs}
 	a2.prune = func(ctx context.Context) error {
 		return errors.Join(
 			vfsvc.Prune(ctx, time.Duration(cfg.Retention.VersionDays)*24*time.Hour, time.Duration(cfg.Retention.TrashDays)*24*time.Hour),
@@ -244,6 +246,14 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 		a2.handler = http.StripPrefix(basePath, a2.handler)
 	}
 	return a2, nil
+}
+
+// telemetryOptions maps the config file's telemetry section onto the exporter setup.
+func telemetryOptions(cfg *config.Config) telemetry.Options {
+	t := cfg.Telemetry
+	return telemetry.Options{Endpoint: t.Endpoint, TracesEndpoint: t.TracesEndpoint, MetricsEndpoint: t.MetricsEndpoint,
+		ServiceName: t.ServiceName, ResourceAttributes: t.ResourceAttributes, Headers: t.Headers,
+		TracesSampler: t.TracesSampler, TracesSamplerArg: t.TracesSamplerArg}
 }
 
 // bootstrapAdmin creates the first admin from NCCLONE_ADMIN_USER / NCCLONE_ADMIN_PASSWORD when no users exist.

@@ -132,3 +132,31 @@ func TestSLMAdminMirrorDestinations(t *testing.T) {
 		t.Fatalf("reordered destinations: %d %v", count, err)
 	}
 }
+
+func TestSLMAdminPolicyJSON(t *testing.T) {
+	e := browserServer(t, "")
+	if _, err := e.files.DB.Exec(t.Context(), `UPDATE storages SET slm_only = TRUE WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.users.Update(t.Context(), e.user.ID, "Alice", "", true, false, -1); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "http://example.test/api/admin/slm/policies", strings.NewReader(`{"action":"tier","glob":"*.jpg","minimum_copies":2,"destination_storage_id":1}`))
+	r.AddCookie(e.cookie)
+	r.Header.Set("Origin", "http://example.test")
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("policy save: %d %s", w.Code, w.Body)
+	}
+	if w := e.request("GET", "/api/admin/slm/policies/1", nil, true); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"Action":"tier"`) || !strings.Contains(w.Body.String(), `"Glob":"*.jpg"`) {
+		t.Fatalf("policy json: %d %s", w.Code, w.Body)
+	}
+	if w := e.request("GET", "/api/admin/slm/policies/99", nil, true); w.Code != http.StatusNotFound {
+		t.Fatalf("missing policy json: %d", w.Code)
+	}
+	if w := e.request("GET", "/api/admin/slm/policies/1", nil, false); w.Code == http.StatusOK {
+		t.Fatalf("anonymous policy json served: %d", w.Code)
+	}
+}

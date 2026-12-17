@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -50,7 +51,21 @@ type Config struct {
 		Observe        bool    `yaml:"observe"`
 		Worker         bool    `yaml:"worker"`
 		MirrorStorages []int64 `yaml:"mirror_storages"`
+		// TimeScale speeds up policy day counts for tests: one day counts as 1/TimeScale real days. 0 = env NCCLONE_SLM_TIME_SCALE, else 1.
+		TimeScale float64 `yaml:"time_scale"`
 	} `yaml:"slm"`
+
+	// OpenTelemetry export. Each set key overrides its OTEL_* environment variable; unset keys keep the environment.
+	Telemetry struct {
+		Endpoint           string            `yaml:"endpoint"`            // OTEL_EXPORTER_OTLP_ENDPOINT, base URL
+		TracesEndpoint     string            `yaml:"traces_endpoint"`     // OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, full URL
+		MetricsEndpoint    string            `yaml:"metrics_endpoint"`    // OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, full URL
+		ServiceName        string            `yaml:"service_name"`        // OTEL_SERVICE_NAME
+		ResourceAttributes map[string]string `yaml:"resource_attributes"` // OTEL_RESOURCE_ATTRIBUTES
+		Headers            map[string]string `yaml:"headers"`             // OTEL_EXPORTER_OTLP_HEADERS; may hold tokens, never log
+		TracesSampler      string            `yaml:"traces_sampler"`      // OTEL_TRACES_SAMPLER
+		TracesSamplerArg   *float64          `yaml:"traces_sampler_arg"`  // OTEL_TRACES_SAMPLER_ARG
+	} `yaml:"telemetry"`
 	Uploads struct {
 		MaxChunkMB  int64  `yaml:"max_chunk_mb"`
 		MaxStagedMB int64  `yaml:"max_staged_mb"`
@@ -106,6 +121,17 @@ func Load(path string) (*Config, error) {
 	}
 	if c.Redis == "" {
 		c.Redis = os.Getenv("NCCLONE_REDIS_URL")
+	}
+	if c.SLM.TimeScale == 0 {
+		if v, err := strconv.ParseFloat(os.Getenv("NCCLONE_SLM_TIME_SCALE"), 64); err == nil {
+			c.SLM.TimeScale = v
+		}
+	}
+	if c.SLM.TimeScale < 0 {
+		return nil, fmt.Errorf("slm.time_scale must not be negative")
+	}
+	if a := c.Telemetry.TracesSamplerArg; a != nil && (*a < 0 || *a > 1) {
+		return nil, fmt.Errorf("telemetry.traces_sampler_arg must be between 0 and 1")
 	}
 	if c.Uploads.MaxChunkMB < 0 || c.Uploads.MaxStagedMB < 0 || c.Uploads.MaxChunkMB > 1<<30 || c.Uploads.MaxStagedMB > 1<<30 {
 		return nil, fmt.Errorf("uploads.max_chunk_mb and uploads.max_staged_mb must be between 0 and %d", 1<<30)

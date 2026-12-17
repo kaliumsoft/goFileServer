@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"os"
-	"strconv"
 	"time"
 
 	"ncclone/internal/db"
@@ -81,10 +79,14 @@ func graceExpired(now, anchor time.Time, days int) bool {
 	return days > 0 && !now.Before(anchor.Add(time.Duration(float64(days)*24*float64(time.Hour)/slmTimeScale())))
 }
 
-func slmTimeScale() float64 {
-	scale, err := strconv.ParseFloat(os.Getenv("NCCLONE_SLM_TIME_SCALE"), 64)
-	if err != nil || scale < 1 {
-		return 1
+// timeScale makes one policy day count as 1/timeScale real days (test VMs). Set once at startup by SetTimeScale.
+var timeScale = 1.0
+
+// SetTimeScale sets the policy time scale from config slm.time_scale; values below 1 keep real time.
+func SetTimeScale(scale float64) {
+	if scale >= 1 {
+		timeScale = scale
 	}
-	return scale
 }
+
+func slmTimeScale() float64 { return timeScale }

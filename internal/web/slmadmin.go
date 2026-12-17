@@ -40,12 +40,15 @@ type slmPolicyInput struct {
 
 func (h *Handler) registerSLMAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/slm/policies", h.slmPoliciesAPI)
+	mux.HandleFunc("GET /api/admin/slm/policies/{id}", h.slmPolicyJSONAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies", h.slmPolicySaveAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}", h.slmPolicySaveAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/cleanup", h.slmDestinationCleanup)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/toggle", h.slmPolicyToggleAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/delete", h.slmPolicyDeleteAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/break", h.slmPolicyBreakAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}/keep-files", h.slmPolicyKeepFilesAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}/purge", h.slmPolicyPurgeAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/simulate", h.slmPolicySimulateAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans", h.slmPlanAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans/{id}/approve", h.slmPlanApproveAPI)
@@ -87,6 +90,46 @@ func (h *Handler) slmPolicyBreakAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := slm.BreakMirror(r.Context(), h.Files.DB, id, true); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+}
+
+func (h *Handler) slmPolicyPurgeAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := slm.PurgePolicy(r.Context(), h.Files.DB, id); err != nil {
+		if errors.Is(err, slm.ErrPolicyNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+}
+
+func (h *Handler) slmPolicyKeepFilesAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := slm.DeleteMirrorKeepFiles(r.Context(), h.Files.DB, id); err != nil {
+		if errors.Is(err, slm.ErrPolicyNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
@@ -173,6 +216,28 @@ func (h *Handler) slmPoliciesAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, policies)
+}
+
+// slmPolicyJSONAPI returns one policy as JSON, including disabled and deleted ones, so two policies can be compared.
+func (h *Handler) slmPolicyJSONAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, false); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	p, err := slm.LoadPolicy(r.Context(), h.Files.DB, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "policy not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, p)
 }
 
 func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {

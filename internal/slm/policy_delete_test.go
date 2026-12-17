@@ -2,6 +2,7 @@ package slm
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"ncclone/internal/db"
@@ -11,6 +12,9 @@ func TestDeleteMissingPolicyReportsNotFound(t *testing.T) {
 	f := newMirrorFixture(t)
 	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", SourceScope: "any", DestinationID: f.destA, PathPrefix: "docs"})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := BreakMirror(f.ctx, f.d, p.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := DeletePolicy(f.ctx, f.d, p.ID); err != nil {
@@ -88,34 +92,60 @@ func TestProtectedMirrorCannotBeBrokenOrDeleted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Plain delete refuses while destinations remain; break still needs minimum copies 1 and one destination.
 	if err := DeletePolicy(f.ctx, f.d, p.ID); err == nil {
-		t.Fatal("delete kept mirrors of a policy with minimum copies 2")
+		t.Fatal("delete accepted while mirror destinations remain")
 	}
 	if err := BreakMirror(f.ctx, f.d, p.ID, true); err == nil {
 		t.Fatal("break of a policy with minimum copies 2 was accepted")
 	}
-	if err := QueueMirrorDeletion(f.ctx, f.d, p.ID, true); err == nil {
-		t.Fatal("delete with mirrors of a policy with minimum copies 2 was accepted")
+	// Delete with mirrors detaches the mirror itself: minimum drops to 1, destinations go, the policy goes.
+	if err := QueueMirrorDeletion(f.ctx, f.d, p.ID, true); err != nil {
+		t.Fatalf("delete with mirrors: %v", err)
 	}
-	// Still enabled and present: the refusals rolled back.
-	var enabled bool
-	if err := f.d.QueryRow(f.ctx, "SELECT enabled FROM slm_policies WHERE id=?", p.ID).Scan(&enabled); err != nil || !enabled {
-		t.Fatalf("policy changed by refused request: enabled=%v err=%v", enabled, err)
-	}
-	// Minimum 1 alone is not enough: the mirror must also be down to one destination.
-	p.MinimumCopies = 1
-	if _, err := SavePolicy(f.ctx, f.d, p); err != nil {
+	list, err := ListAllPolicies(f.ctx, f.d)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := DeletePolicy(f.ctx, f.d, p.ID); err == nil {
-		t.Fatal("delete accepted with two destinations")
+	if len(list) != 1 || !list[0].Deleted {
+		t.Fatalf("deleted policy not kept as a record: %+v", list)
 	}
-	p.Destinations = p.Destinations[:1]
-	if _, err := SavePolicy(f.ctx, f.d, p); err != nil {
+	if err := PurgePolicy(f.ctx, f.d, p.ID); err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	var n int
+	if err := f.d.QueryRow(f.ctx, "SELECT COUNT(*) FROM slm_policies WHERE id=?", p.ID).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("policy rows after purge = %d, err %v", n, err)
+	}
+}
+
+func TestBreakAndKeepDetachesMirrorAtAnyMinimum(t *testing.T) {
+	f := newMirrorFixture(t)
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", SourceScope: "any", PathPrefix: "docs", MinimumCopies: 2,
+		Destinations: []Destination{{StorageID: f.destA, Priority: 1, Role: "required"}, {StorageID: f.destB, Priority: 2, Role: "secondary"}}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := DeletePolicy(f.ctx, f.d, p.ID); err != nil {
-		t.Fatalf("delete after minimum 1 and one destination: %v", err)
+	// Approved plan and replicas exist: keep must still go through, as the UI offers it on any mirror.
+	if err := f.runMirror(t, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteMirrorKeepFiles(f.ctx, f.d, p.ID); err != nil {
+		t.Fatalf("break and keep files at minimum 2: %v", err)
+	}
+	var plans, replicas int
+	if err := f.d.QueryRow(f.ctx, "SELECT COUNT(*) FROM slm_plans WHERE policy_id=?", p.ID).Scan(&plans); err != nil || plans != 0 {
+		t.Fatalf("plans after keep = %d, err %v", plans, err)
+	}
+	if err := f.d.QueryRow(f.ctx, "SELECT COUNT(*) FROM slm_copies WHERE role='replica'").Scan(&replicas); err != nil || replicas != 0 {
+		t.Fatalf("replica rows after keep = %d, err %v", replicas, err)
+	}
+	if err := PurgePolicy(f.ctx, f.d, p.ID); err != nil {
+		t.Fatalf("purge after keep: %v", err)
+	}
+	var n int
+	if err := f.d.QueryRow(f.ctx, "SELECT COUNT(*) FROM slm_policies WHERE id=?", p.ID).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("policy rows after purge = %d, err %v", n, err)
 	}
 }
 
@@ -133,5 +163,87 @@ func TestRemovingDestinationBelowMinimumIsRefused(t *testing.T) {
 	var minimum int64
 	if err := f.d.QueryRow(f.ctx, "SELECT minimum_copies FROM slm_policies WHERE id=?", p.ID).Scan(&minimum); err != nil || minimum != 2 {
 		t.Fatalf("minimum changed by refused save: %d err=%v", minimum, err)
+	}
+}
+
+func TestBreakProgressShownForPolicy(t *testing.T) {
+	f := newMirrorFixture(t)
+	if _, err := f.fs.Mkdir(f.ctx, f.source, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	f.put(t, "docs/a.txt", "hello", 10)
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", SourceScope: "any", DestinationID: f.destA, PathPrefix: "docs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runMirror(t, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := BreakMirror(f.ctx, f.d, p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	list, err := ListAllPolicies(f.ctx, f.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	for _, q := range list {
+		if q.ID == p.ID {
+			got = q.Breaking
+		}
+	}
+	if !strings.HasPrefix(got, "Breaking mirror: 0 of 1 copies deleted") || !strings.Contains(got, "· 1 pending") {
+		t.Fatalf("break progress = %q", got)
+	}
+}
+
+func TestDeleteWithMirrorsStaysListedUntilReplicasGone(t *testing.T) {
+	f := newMirrorFixture(t)
+	if _, err := f.fs.Mkdir(f.ctx, f.source, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	f.put(t, "docs/a.txt", "hello", 10)
+	f.put(t, "docs/b.txt", "world", 10)
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", SourceScope: "any", DestinationID: f.destA, PathPrefix: "docs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runMirror(t, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := QueueMirrorDeletion(f.ctx, f.d, p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	progress := func() (bool, string) {
+		t.Helper()
+		list, err := ListAllPolicies(f.ctx, f.d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range list {
+			if q.ID == p.ID {
+				return true, q.Breaking
+			}
+		}
+		return false, ""
+	}
+	present, got := progress()
+	if !present || !strings.Contains(got, "of 2 copies deleted") || !strings.Contains(got, "· 2 pending") {
+		t.Fatalf("before work: present=%v progress=%q", present, got)
+	}
+	if err := PurgePolicy(f.ctx, f.d, p.ID); err == nil {
+		t.Fatal("purge accepted while replicas are still queued")
+	}
+	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
+	w.drain(f.ctx, "w")
+	present, got = progress()
+	if !present || !strings.Contains(got, "Deleting policy: 2 of 2 copies deleted") {
+		t.Fatalf("after work: present=%v progress=%q", present, got)
+	}
+	if err := PurgePolicy(f.ctx, f.d, p.ID); err != nil {
+		t.Fatalf("purge after every replica was deleted: %v", err)
+	}
+	if n := f.verifiedCopies(t, f.destA); n != 0 {
+		t.Fatalf("verified copies after break = %d, want 0", n)
 	}
 }
