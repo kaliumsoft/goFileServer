@@ -220,6 +220,7 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 			return nil, err
 		}
 		if data, ok := s.readCache.get(cacheKey{generation: generation, path: p}); ok {
+			slog.Info("served from mirror replica", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "cache", true)
 			return &memoryFile{data: data}, nil
 		}
 		b, err := s.Backend(ctx, replicaStorage)
@@ -239,9 +240,11 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 			digest := sha256.Sum256(data)
 			if (expectedSize == 0 && expectedHash == "" || int64(len(data)) == expectedSize) && (expectedHash == "" || hex.EncodeToString(digest[:]) == expectedHash) {
 				s.readCache.put(cacheKey{generation: generation, path: p}, data)
+				slog.Info("served from mirror replica", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "cache", false)
 				return &memoryFile{data: data}, nil
 			}
 		}
+		slog.Warn("mirror replica failed verification, quarantined", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "copy", copyID)
 		_, _ = s.DB.Exec(ctx, `UPDATE slm_copies SET state='quarantined' WHERE id=? AND state='verified'`, copyID)
 	}
 	if err := rows.Err(); err != nil {
