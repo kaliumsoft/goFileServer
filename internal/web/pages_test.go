@@ -573,6 +573,17 @@ func TestZipDownload(t *testing.T) {
 		}()
 		e.request("GET", "/zip?n=d&n=top.txt", nil, true)
 	}()
+	// An indexed file that cannot be opened aborts the download instead of being left out.
+	maxZipEntries = 100
+	must(os.Remove(filepath.Join(e.web.Files.DataDir, "home", "alice", "top.txt")))
+	func() {
+		defer func() {
+			if p := recover(); p != http.ErrAbortHandler {
+				t.Errorf("zip with an unreadable file: recovered %v, want an aborted response", p)
+			}
+		}()
+		e.request("GET", "/zip?n=top.txt", nil, true)
+	}()
 	for _, bad := range []string{"/zip?n=..", "/zip?n=a/b", "/zip", "/zip?n=missing"} {
 		if w := e.request("GET", bad, nil, true); w.Code == http.StatusOK {
 			t.Errorf("%s accepted", bad)
