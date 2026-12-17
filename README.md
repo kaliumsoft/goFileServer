@@ -78,6 +78,8 @@ SLM adds `ncclone.slm.jobs` with `action` (`copy` or `tier`) and `result` (`done
 
 Enable `slm.worker: true`, choose an SLM-only destination, and approve a fresh mirror preview. Approval covers future matching files for that revision. Existing policies require fresh approval after upgrading. Saving an edit requires another approval. Pausing stops scheduling while queued copies finish.
 
+With **Restore missing files from mirror** enabled, an approved policy checks for missing source files at worker startup and roughly every ten minutes. While recovery is pending, the web UI and WebDAV keep a missing file visible and readable if its parent folder remains and the current approved policy revision has a verified copy of that version. This also applies to intentional deletions directly on disk. If the newest replica is missing, corrupt or quarantined, recovery tries older verified copies from that policy. The restored file may lack recent edits.
+
 Approved continuous mirrors react to uploads, copies, moves and restores as soon as ncclone commits them. The worker checks for new local source roots every five seconds and groups filesystem events until a path stays quiet for 400 ms. Copy time depends on the worker backlog. The worker also scans filecache at startup and every minute in pages of 1,000 files. Refresh the folder or run a mount rescan for external bucket edits or local changes missed while watches were offline or overloaded. The optional destination prefix is relative to the storage root. Different prefixes can share one destination.
 
 Overwrites and renames create new replicas. Deleting a source keeps its backups. Monitor retained bytes in Admin because older replicas remain until explicit cleanup. Tiering and retirement stay manual.
