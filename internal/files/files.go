@@ -184,16 +184,29 @@ func (s *Service) recoveryGeneration(ctx context.Context, e *Entry) (int64, erro
 func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) (io.ReadSeekCloser, error) {
 	var generation, expectedSize int64
 	var expectedHash string
-	if e, err := row(ctx, s.DB, sid, p); err == nil {
+	e, err := row(ctx, s.DB, sid, p)
+	if errors.Is(err, ErrNotExist) {
+		e = nil
+	} else if err != nil {
+		return nil, err
+	}
+	if e != nil {
 		generation, err = s.recoveryGeneration(ctx, e)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
 	}
 	if generation == 0 {
-		if err := s.DB.QueryRow(ctx, `SELECT id FROM slm_generations
-		WHERE source_storage_id = ? AND source_path = ? ORDER BY id DESC LIMIT 1`, sid, p).Scan(&generation); err != nil {
+		var tag string
+		var size, mtime int64
+		if err := s.DB.QueryRow(ctx, `SELECT id, source_etag, size, created_at FROM slm_generations
+		WHERE source_storage_id = ? AND source_path = ? ORDER BY id DESC LIMIT 1`, sid, p).Scan(&generation, &tag, &size, &mtime); err != nil {
 			return nil, err
+		}
+		// The newest saved version must be the indexed one: an older one must never be served as current.
+		// Generations without an ETag are matched on size and modification time (stored as created_at).
+		if e != nil && tag != e.ETag && (tag != "" || size != e.Size || mtime != e.MTime) {
+			return nil, fs.ErrNotExist
 		}
 	}
 	if err := s.DB.QueryRow(ctx, `SELECT size, sha256 FROM slm_generations WHERE id = ?`, generation).Scan(&expectedSize, &expectedHash); err != nil {
@@ -232,17 +245,27 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 			continue
 		}
 		if err == nil {
-			data, readErr := io.ReadAll(f)
-			f.Close()
+			// Verify by streaming: only a replica small enough for the cache is held in memory.
+			hash, head := sha256.New(), &cappedBuffer{limit: s.readCache.limit}
+			n, readErr := io.Copy(io.MultiWriter(hash, head), f)
 			if readErr != nil {
+				f.Close()
 				continue
 			}
-			digest := sha256.Sum256(data)
-			if (expectedSize == 0 && expectedHash == "" || int64(len(data)) == expectedSize) && (expectedHash == "" || hex.EncodeToString(digest[:]) == expectedHash) {
-				s.readCache.put(cacheKey{generation: generation, path: p}, data)
+			if (expectedSize == 0 && expectedHash == "" || n == expectedSize) && (expectedHash == "" || hex.EncodeToString(hash.Sum(nil)) == expectedHash) {
 				slog.Info("served from mirror replica", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "cache", false)
-				return &memoryFile{data: data}, nil
+				if !head.over {
+					f.Close()
+					s.readCache.put(cacheKey{generation: generation, path: p}, head.data)
+					return &memoryFile{data: head.data}, nil
+				}
+				if _, err := f.Seek(0, io.SeekStart); err != nil {
+					f.Close()
+					return nil, err
+				}
+				return f, nil
 			}
+			f.Close()
 		}
 		slog.Warn("mirror replica failed verification, quarantined", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "copy", copyID)
 		_, _ = s.DB.Exec(ctx, `UPDATE slm_copies SET state='quarantined' WHERE id=? AND state='verified'`, copyID)

@@ -68,6 +68,22 @@ func (c *readCache) put(key cacheKey, data []byte) {
 	c.used += int64(len(data))
 }
 
+// cappedBuffer keeps what is written up to limit bytes; past that it drops everything and sets over.
+type cappedBuffer struct {
+	limit int64
+	data  []byte
+	over  bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if !b.over && int64(len(b.data)+len(p)) <= b.limit {
+		b.data = append(b.data, p...)
+	} else {
+		b.over, b.data = true, nil
+	}
+	return len(p), nil
+}
+
 type memoryFile struct {
 	data []byte
 	off  int64

@@ -563,6 +563,16 @@ func TestZipDownload(t *testing.T) {
 	if !got["d/in.txt"] || !got["top.txt"] || len(got) != 2 {
 		t.Fatalf("zip entries: %v", got)
 	}
+	defer func(n int) { maxZipEntries = n }(maxZipEntries)
+	maxZipEntries = 1
+	func() {
+		defer func() {
+			if p := recover(); p != http.ErrAbortHandler {
+				t.Errorf("zip over the limit: recovered %v, want an aborted response", p)
+			}
+		}()
+		e.request("GET", "/zip?n=d&n=top.txt", nil, true)
+	}()
 	for _, bad := range []string{"/zip?n=..", "/zip?n=a/b", "/zip", "/zip?n=missing"} {
 		if w := e.request("GET", bad, nil, true); w.Code == http.StatusOK {
 			t.Errorf("%s accepted", bad)

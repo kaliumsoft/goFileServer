@@ -16,9 +16,9 @@ import (
 func (h *Handler) registerSearch(mux *http.ServeMux) { mux.HandleFunc("GET /search", h.searchPage) }
 
 // Caps per archive request: a request cannot make the server read and compress an unbounded tree.
-const (
-	maxZipEntries = 10000
-	maxZipBytes   = 8 << 30
+var (
+	maxZipEntries       = 10000
+	maxZipBytes   int64 = 8 << 30
 )
 
 // zipPage streams a zip of the named items of one folder (GET /zip?path=dir&n=a&n=b). Everything goes through vfs,
@@ -54,12 +54,13 @@ func (h *Handler) zipPage(w http.ResponseWriter, r *http.Request) {
 	dav.SafeDownload(w, label+".zip")
 	w.Header().Set("Content-Type", "application/zip")
 	z := &zipper{zw: zip.NewWriter(w), h: h, r: r, u: id.User, dir: dir}
-	defer z.zw.Close()
 	for _, n := range names {
 		if err := z.tree(n); err != nil {
-			return // the archive is cut short: the client sees a broken download, not a complete-looking one
+			// Drop the connection: closing the writer would make a complete-looking archive with items missing.
+			panic(http.ErrAbortHandler)
 		}
 	}
+	z.zw.Close()
 }
 
 // zipSafeName refuses names made outside ncclone (straight on a mount's disk or in its bucket) that an unzip tool

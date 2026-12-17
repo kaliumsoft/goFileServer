@@ -51,7 +51,9 @@ func TestRetirePreservesIdentityAndReadsThroughReplica(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := fs.Put(ctx, source, "note.txt", strings.NewReader("tiered"), 6, 0, ""); err != nil {
+	// A generation records the file's modification time as created_at, as the scheduler writes it.
+	mtime := time.Now().Add(-32 * 24 * time.Hour).Unix()
+	if _, _, err := fs.Put(ctx, source, "note.txt", strings.NewReader("tiered"), 6, mtime, ""); err != nil {
 		t.Fatal(err)
 	}
 	entry, err := fs.Get(ctx, source, "note.txt")
@@ -72,7 +74,7 @@ func TestRetirePreservesIdentityAndReadsThroughReplica(t *testing.T) {
 	var generation, plan int64
 	if err := d.InTx(ctx, func(tx *db.Tx) error {
 		if err := tx.QueryRow(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path)
-			VALUES (6, '', ?, 'ready', ?, 'note.txt') RETURNING id`, time.Now().Add(-32*24*time.Hour).Unix(), source).Scan(&generation); err != nil {
+			VALUES (6, '', ?, 'ready', ?, 'note.txt') RETURNING id`, mtime, source).Scan(&generation); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO slm_copies (generation_id, storage_id, object_key, object_version, role, state, verified_at, method)

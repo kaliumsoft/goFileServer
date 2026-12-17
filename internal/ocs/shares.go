@@ -150,7 +150,12 @@ func (h *Handler) shares(w http.ResponseWriter, r *http.Request, id string) {
 			reply(w, r, http.StatusBadRequest, nil)
 			return
 		}
-		// shortcut: only the expiry is editable; to change permissions/recipient delete and re-create the share.
+		// shortcut: only the expiry is editable; to change permissions, password or recipient delete and re-create the share.
+		// A request without expireDate must not be read as "never expires", nor report other edits as done.
+		if !r.Form.Has("expireDate") || r.Form.Has("permissions") || r.Form.Has("password") || r.Form.Has("publicUpload") {
+			reply(w, r, http.StatusBadRequest, nil)
+			return
+		}
 		if err = h.FS.UpdateShareExpiry(ctx, u, n, exp); err != nil {
 			reply(w, r, shareStatus(err), nil)
 			return
