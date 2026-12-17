@@ -51,6 +51,7 @@ func (h *Handler) registerSLMAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/purge", h.slmPolicyPurgeAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/simulate", h.slmPolicySimulateAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans", h.slmPlanAPI)
+	mux.HandleFunc("GET /api/admin/slm/plans/{id}/policy", h.slmPlanPolicyAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans/{id}/approve", h.slmPlanApproveAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans/{id}/delete", h.slmPlanDeleteAPI)
 }
@@ -216,6 +217,32 @@ func (h *Handler) slmPoliciesAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, policies)
+}
+
+// slmPlanPolicyAPI returns the policy snapshot taken when the plan was created.
+func (h *Handler) slmPlanPolicyAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, false); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	snapshot, err := slm.PlanPolicyJSON(r.Context(), h.Files.DB, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "plan not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+		return
+	}
+	if snapshot == "" {
+		http.Error(w, "no policy snapshot: this run was created by an older version", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, json.RawMessage(snapshot))
 }
 
 // slmPolicyJSONAPI returns one policy as JSON, including disabled and deleted ones, so two policies can be compared.
