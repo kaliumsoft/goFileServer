@@ -265,6 +265,9 @@ func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
 			return Policy{}, err
 		}
 	}
+	if err := populateDeleteState(ctx, d, &p); err != nil {
+		return Policy{}, err
+	}
 	return p, nil
 }
 
@@ -305,7 +308,19 @@ func deletePolicyTx(ctx context.Context, tx *db.Tx, id int64, keepFiles bool) er
 		return err
 	}
 	if keepFiles {
-		// Copies still running would land after the policy is deleted: refuse until they finish.
+		var action string
+		if err := tx.QueryRow(ctx, "SELECT action FROM slm_policies WHERE id=?", id).Scan(&action); err != nil {
+			return err
+		}
+		if action != "mirror" {
+			return fmt.Errorf("only a mirror policy can keep its files")
+		}
+		// Queued copies are cancelled. A running one would land after the policy is deleted: refuse until it finishes.
+		now := time.Now().Unix()
+		if _, err := tx.Exec(ctx, `UPDATE slm_jobs SET state='failed', finished_at=?, last_error='mirror deleted, files kept', lease_owner='', lease_until=0
+			WHERE policy_id=? AND action='copy' AND (state='pending' OR (state='running' AND lease_until<=?))`, now, id, now); err != nil {
+			return err
+		}
 		var active int
 		if err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM slm_jobs WHERE policy_id=? AND state IN ('pending','running')", id).Scan(&active); err != nil {
 			return err
@@ -345,6 +360,9 @@ func deletePolicyTx(ctx context.Context, tx *db.Tx, id int64, keepFiles bool) er
 	return err
 }
 
+// openJob matches jobs a deleted policy still waits for. A copy cancelled by the deletion stays failed for good.
+const openJob = `state<>'done' AND NOT (action='copy' AND state='failed')`
+
 // PurgePolicy removes a deleted policy's record and its job history. Refused until it is deleted and every delete job
 // is done, so no replica is left without its record.
 func PurgePolicy(ctx context.Context, d *db.DB, id int64) error {
@@ -360,11 +378,20 @@ func PurgePolicy(ctx context.Context, d *db.DB, id int64) error {
 			return fmt.Errorf("policy is not deleted: delete it first")
 		}
 		var open int
-		if err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM slm_jobs WHERE policy_id=? AND state<>'done'", id).Scan(&open); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM slm_jobs WHERE policy_id=? AND "+openJob, id).Scan(&open); err != nil {
 			return err
 		}
 		if open > 0 {
 			return fmt.Errorf("policy still has %d jobs not done", open)
+		}
+		// Delete jobs are queued only after the copies settle: never forget a replica that has none yet.
+		var replicas int
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM slm_copies c JOIN slm_jobs j ON j.generation_id=c.generation_id AND j.destination_id=c.storage_id AND j.object_key=c.object_key
+			WHERE j.policy_id=? AND j.action='copy' AND c.role='replica' AND c.state='verified'`, id).Scan(&replicas); err != nil {
+			return err
+		}
+		if replicas > 0 {
+			return fmt.Errorf("policy still has %d replicas to delete", replicas)
 		}
 		if _, err := tx.Exec(ctx, "DELETE FROM slm_plans WHERE policy_id=?", id); err != nil {
 			return err
@@ -377,6 +404,13 @@ func PurgePolicy(ctx context.Context, d *db.DB, id int64) error {
 	})
 }
 
+// PlanPolicyJSON returns the policy as it was when the plan was created; "" for plans made before snapshots.
+func PlanPolicyJSON(ctx context.Context, d *db.DB, planID int64) (string, error) {
+	var snapshot string
+	err := d.QueryRow(ctx, "SELECT policy_json FROM slm_plans WHERE id=?", planID).Scan(&snapshot)
+	return snapshot, err
+}
+
 // populateDeleteState sets Deleting, and Deleted once no job of the policy is left open.
 func populateDeleteState(ctx context.Context, d *db.DB, p *Policy) error {
 	if err := d.QueryRow(ctx, "SELECT deleting FROM slm_policies WHERE id=?", p.ID).Scan(&p.Deleting); err != nil {
@@ -386,7 +420,7 @@ func populateDeleteState(ctx context.Context, d *db.DB, p *Policy) error {
 		return nil
 	}
 	var open int
-	if err := d.QueryRow(ctx, "SELECT COUNT(*) FROM slm_jobs WHERE policy_id=? AND state<>'done'", p.ID).Scan(&open); err != nil {
+	if err := d.QueryRow(ctx, "SELECT COUNT(*) FROM slm_jobs WHERE policy_id=? AND "+openJob, p.ID).Scan(&open); err != nil {
 		return err
 	}
 	p.Deleted = open == 0
@@ -402,9 +436,20 @@ func CreatePlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) 
 	if err != nil {
 		return Plan{}, err
 	}
+	// The policy as it was for this run, without runtime state, so two runs can be compared.
+	snapshot := p
+	snapshot.Health, snapshot.ScanError, snapshot.Breaking, snapshot.Cursor, snapshot.LastScan = "", "", "", 0, 0
+	snapshot.Destinations = append([]Destination(nil), p.Destinations...)
+	for i := range snapshot.Destinations {
+		snapshot.Destinations[i].Health = ""
+	}
+	policyJSON, err := json.Marshal(snapshot)
+	if err != nil {
+		return Plan{}, err
+	}
 	err = d.InTx(ctx, func(tx *db.Tx) error {
-		if err := tx.QueryRow(ctx, `INSERT INTO slm_plans (policy_id, policy_revision, scope_digest, summary)
-		VALUES (?, ?, ?, ?) RETURNING id`, plan.PolicyID, plan.PolicyRevision, plan.ScopeDigest, string(summary)).Scan(&plan.ID); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO slm_plans (policy_id, policy_revision, scope_digest, summary, policy_json)
+		VALUES (?, ?, ?, ?, ?) RETURNING id`, plan.PolicyID, plan.PolicyRevision, plan.ScopeDigest, string(summary), string(policyJSON)).Scan(&plan.ID); err != nil {
 			return err
 		}
 		// A newer plan replaces every older plan of this policy: mark them obsolete and fail their queued copies.

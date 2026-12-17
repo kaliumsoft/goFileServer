@@ -1,0 +1,1 @@
+ALTER TABLE slm_plans ADD COLUMN policy_json TEXT NOT NULL DEFAULT '';

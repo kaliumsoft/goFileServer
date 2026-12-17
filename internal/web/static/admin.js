@@ -20,7 +20,7 @@
       event.preventDefault();
       if (form.nextElementSibling && form.nextElementSibling.classList.contains("slm-delete-choice")) return;
       var choice = el("div", "", "slm-delete-choice");
-      choice.append(el("p", "Delete this mirror policy? Keep its mirrored files as retained copies, or delete them first.", "muted"));
+      choice.append(el("p", "Delete this mirror policy? You can leave the mirrored files on storage (the app then forgets them), or delete them first.", "muted"));
       choice.append(btn("Break and keep mirrored files", "secondary", function () {
         // Same form, other endpoint: /delete becomes /keep-files. The server removes the destinations and the policy.
         form.setAttribute("action", form.getAttribute("action").replace(/\/delete$/, "/keep-files"));
@@ -304,6 +304,7 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
   const cells = document.querySelectorAll(".slm-breaking");
   if (!cells.length) return;
   const api = cells[0].dataset.api;
+  let wasActive = false;
   function tick() {
     fetch(api, { credentials: "same-origin" }).then(function (response) {
       return response.ok ? response.json() : null;
@@ -318,7 +319,9 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
           active = active || running;
         }
       });
-      if (active) setTimeout(tick, 5000);
+      if (active) { wasActive = true; setTimeout(tick, 5000); }
+      // Finished: reload for the new status and Purge button, unless a form section is open (edits would be lost).
+      else if (wasActive && !document.querySelector("details[open]")) window.location.reload();
     }).catch(function () { setTimeout(tick, 5000); });
   }
   tick();
@@ -346,7 +349,7 @@ document.querySelectorAll("form.slm-purge").forEach(function (form) {
       body.textContent = "Loading…";
       dlg.showModal();
       fetch(a.href, { credentials: "same-origin", headers: { Accept: "application/json" } })
-        .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+        .then(function (r) { return r.ok ? r.json() : r.text().then(function (t) { throw new Error(t.trim() || "HTTP " + r.status); }); })
         .then(function (d) { body.textContent = JSON.stringify(d, null, 2); })
         .catch(function (e) { body.textContent = "Could not load policy: " + e.message; });
     });
