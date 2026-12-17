@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ncclone/internal/dav"
+	"ncclone/internal/files"
 	"ncclone/internal/users"
 )
 
@@ -22,7 +23,8 @@ var (
 )
 
 // zipPage streams a zip of the named items of one folder (GET /zip?path=dir&n=a&n=b). Everything goes through vfs,
-// so the user only gets what they may read. shortcut: unreadable items are skipped silently, add an error list if that confuses users.
+// so the user only gets what they may read.
+// shortcut: items the user may not see are skipped silently, add an error list if that confuses users.
 func (h *Handler) zipPage(w http.ResponseWriter, r *http.Request) {
 	id := h.session(r)
 	if id == nil {
@@ -69,7 +71,7 @@ func zipSafeName(n string) bool {
 	return n != "" && n != "." && n != ".." && !strings.ContainsAny(n, `\`)
 }
 
-// zipper walks one request's items. Unreadable items are skipped; a failed write, a cap or a gone client stops the walk.
+// zipper walks one request's items. Items the user may not see are skipped; any other failure stops the walk.
 type zipper struct {
 	zw      *zip.Writer
 	h       *Handler
@@ -85,8 +87,11 @@ func (z *zipper) tree(rel string) error {
 		return err
 	}
 	n, err := z.h.FS.Stat(z.r.Context(), z.u, path.Join(z.dir, rel))
-	if err != nil {
+	if errors.Is(err, files.ErrNotExist) {
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	if z.entries++; z.entries > maxZipEntries {
 		return errZipLimit
@@ -94,7 +99,7 @@ func (z *zipper) tree(rel string) error {
 	if n.Entry.IsDir {
 		_, kids, err := z.h.FS.Children(z.r.Context(), z.u, path.Join(z.dir, rel))
 		if err != nil {
-			return nil
+			return err
 		}
 		if len(kids) == 0 {
 			if _, err := z.zw.Create(rel + "/"); err != nil {
@@ -113,7 +118,7 @@ func (z *zipper) tree(rel string) error {
 	}
 	f, err := z.h.Files.Open(z.r.Context(), n.Entry.StorageID, n.Entry.Path)
 	if err != nil {
-		return nil
+		return err
 	}
 	defer f.Close()
 	fw, err := z.zw.CreateHeader(&zip.FileHeader{Name: rel, Method: zip.Deflate, Modified: time.Unix(n.Entry.MTime, 0).UTC()})

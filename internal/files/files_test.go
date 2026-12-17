@@ -275,6 +275,16 @@ func TestOpenFallsBackToNewestVerifiedReplicaWithoutStaleReads(t *testing.T) {
 	if _, err := d.Exec(ctx, `UPDATE filecache SET mtime = mtime - 1 WHERE storage_id = ? AND path = 'note.txt'`, source); err != nil {
 		t.Fatal(err)
 	}
+	// Same size and time but another ETag is another version.
+	if _, err := d.Exec(ctx, `UPDATE slm_generations SET source_etag = 'other' WHERE id = ?`, generation); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Open(ctx, source, "note.txt"); err == nil {
+		t.Fatal("served a version with another ETag")
+	}
+	if _, err := d.Exec(ctx, `UPDATE slm_generations SET source_etag = '' WHERE id = ?`, generation); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.InTx(ctx, func(tx *db.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path)
 			VALUES (5, '', ?, 'ready', ?, 'note.txt')`, entry.MTime, source)
