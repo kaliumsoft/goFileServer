@@ -391,6 +391,15 @@ func clientFlow(t *testing.T) {
 	if l := e.expect(e.do("GET", shares+"?format=json&path=/ocsshare", nil, "OCS-APIRequest", "true"), 200); !strings.Contains(l, `"id":"`+shareID+`"`) {
 		t.Fatalf("share not listed for its path: %s", l)
 	}
+	update := func(body string, code int) {
+		e.expect(e.do("PUT", shares+"/"+shareID+"?format=json", strings.NewReader(body), "OCS-APIRequest", "true", ct, "application/x-www-form-urlencoded"), code)
+	}
+	update("expireDate=2099-01-02", 200)
+	update("password=another-password", 400) // unsupported edits are refused and keep the expiry
+	update("permissions=1", 400)
+	if l := e.expect(e.do("GET", shares+"?format=json&path=/ocsshare", nil, "OCS-APIRequest", "true"), 200); !strings.Contains(l, "2099-01-02") {
+		t.Fatalf("expiry lost: %s", l)
+	}
 	e.expect(e.do("POST", shares+"?format=json", strings.NewReader("path=/ocsshare&shareType=0&shareWith=admin"), "OCS-APIRequest", "true", ct, "application/x-www-form-urlencoded"), 400) // self-share
 	e.expect(e.do("DELETE", shares+"/"+shareID+"?format=json", nil, "OCS-APIRequest", "true"), 200)
 	if l := e.expect(e.do("GET", shares+"?format=json&path=/ocsshare", nil, "OCS-APIRequest", "true"), 200); strings.Contains(l, `"id":"`+shareID+`"`) {
