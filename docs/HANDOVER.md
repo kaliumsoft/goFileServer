@@ -26,7 +26,7 @@ From reading the code:
 - A6. Fixed: mirror objects move outside database transactions, see Decisions.
 - A7. A move inside one storage copies all bytes, then deletes the source (`files.transfer`). `Trash` already renames.
 - A8. Fixed: a rescan checks the disk again under the storage lock before it removes a row.
-- A9. `drain` stops for a second after every failed job, so an offline destination starves the healthy ones.
+- A9. Fixed: a failed mirror job no longer ends the drain; its destination is skipped for the rest of that drain.
 - A10. Fixed: a reused username gets a new home folder `home/<name>-xxxxxxxx`, see Decisions.
 - A11. `HashLegacyLinkTokens` is never called outside tests. Link tokens from before hashing stay in clear and their URLs do not work.
 - A12. Fixed: `internal/ocs` has tests for the envelope, routes, date parsing and status mapping.
