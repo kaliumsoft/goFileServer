@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"io"
 	"testing"
-
-	"ncclone/internal/db"
 )
 
 func TestMirrorFollowsRenameDeleteAndPurge(t *testing.T) {
@@ -162,12 +160,10 @@ func TestMirrorFollowsFileIdentity(t *testing.T) {
 	if err := b.Rename(f.ctx, c.key, other); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.d.InTx(f.ctx, func(tx *db.Tx) error {
-		if err := makeRoom(f.ctx, tx, b, c, other, ""); err != nil {
-			return err
-		}
-		return shift(f.ctx, tx, b, c, other)
-	}); err != nil {
+	if err := makeRoom(f.ctx, f.d, b, c, other, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := shift(f.ctx, f.d, b, c, other, 0); err != nil {
 		t.Fatal(err)
 	}
 	for key, want := range map[string]string{aside: "other", other: "edited"} {

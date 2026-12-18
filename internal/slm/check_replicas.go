@@ -85,7 +85,7 @@ func (w Worker) checkReplicaPage(ctx context.Context, after int64) (int64, error
 		}
 		info, err := backend.Stat(ctx, v.key)
 		if errors.Is(err, fs.ErrNotExist) || err == nil && (info.IsDir || info.Size != v.size) {
-			if _, err := w.Queue.DB.Exec(ctx, "UPDATE slm_copies SET state='quarantined' WHERE id=? AND state='verified' AND verified_at=?", v.id, v.verified); err != nil {
+			if _, err := w.Queue.DB.Exec(ctx, "UPDATE slm_copies SET state='quarantined' WHERE id=? AND object_key=? AND state='verified' AND verified_at=?", v.id, v.key, v.verified); err != nil {
 				return after, err
 			}
 		}
@@ -134,7 +134,7 @@ func (w Worker) sampleReplica(ctx context.Context, after int64) (int64, error) {
 }
 
 func (w Worker) quarantine(ctx context.Context, id, sid int64, key, reason string) error {
-	res, err := w.Queue.DB.Exec(ctx, "UPDATE slm_copies SET state='quarantined' WHERE id=? AND state='verified'", id)
+	res, err := w.Queue.DB.Exec(ctx, "UPDATE slm_copies SET state='quarantined' WHERE id=? AND object_key=? AND state='verified'", id, key)
 	if err != nil {
 		return err
 	}
