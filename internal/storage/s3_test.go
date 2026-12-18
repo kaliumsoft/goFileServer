@@ -63,7 +63,8 @@ func TestS3Live(t *testing.T) {
 	}
 	mt := time.Unix(1700000000, 0)
 	data := []byte("0123456789")
-	if i, err := b.Write(ctx, "d/sub/f.txt", bytes.NewReader(data), -1, mt); err != nil || i.Size != 10 || !i.MTime.Equal(mt) {
+	// The backend's own time, not the client's: a listing on AWS can only report that one.
+	if i, err := b.Write(ctx, "d/sub/f.txt", bytes.NewReader(data), -1, mt); err != nil || i.Size != 10 || time.Since(i.MTime) > time.Minute {
 		t.Fatalf("write: %+v %v", i, err)
 	}
 	if i, err := b.Stat(ctx, "d"); err != nil || !i.IsDir {
@@ -91,7 +92,7 @@ func TestS3Live(t *testing.T) {
 	if err := b.Copy(ctx, "d", "c"); err != nil {
 		t.Fatal(err)
 	}
-	if i, err := b.Stat(ctx, "c/sub/f.txt"); err != nil || i.Size != 10 || !i.MTime.Equal(mt) {
+	if i, err := b.Stat(ctx, "c/sub/f.txt"); err != nil || i.Size != 10 || time.Since(i.MTime) > time.Minute {
 		t.Fatalf("copy: %+v %v", i, err)
 	}
 	if err := b.Rename(ctx, "c", "r"); err != nil {
