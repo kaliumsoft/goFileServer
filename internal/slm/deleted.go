@@ -104,13 +104,17 @@ func (w Worker) followSources(ctx context.Context) error {
 		return err
 	}
 	rows.Close()
+	days, err := trashDays(ctx, w.Queue.DB)
+	if err != nil {
+		return err
+	}
 	online := map[int64]bool{}
 	var errs []error
 	for _, s := range changed {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := w.follow(ctx, s, online); err != nil {
+		if err := w.follow(ctx, s, online, days); err != nil {
 			errs = keepError(errs, fmt.Errorf("%s: %w", s.path, err))
 		}
 	}
@@ -139,7 +143,7 @@ func (w Worker) sourceOnline(ctx context.Context, sid int64, seen map[int64]bool
 	return seen[sid]
 }
 
-func (w Worker) follow(ctx context.Context, s sourceFile, online map[int64]bool) error {
+func (w Worker) follow(ctx context.Context, s sourceFile, online map[int64]bool, days map[int64]int) error {
 	// The file is where its ID now is.
 	var target sourceFile
 	err := w.Queue.DB.QueryRow(ctx, `SELECT f.storage_id, f.path FROM filecache f WHERE f.id=?`+notTrashed, s.file).Scan(&target.storage, &target.path)
@@ -147,7 +151,12 @@ func (w Worker) follow(ctx context.Context, s sourceFile, online map[int64]bool)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if !found && !w.sourceOnline(ctx, s.storage, online) {
+	// A file deleted in ncclone is in its trash, so an empty source is not an unplugged disk.
+	var trashed bool
+	if err := w.Queue.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM trash WHERE root_file_id=?)`, s.file).Scan(&trashed); err != nil {
+		return err
+	}
+	if !found && !trashed && !w.sourceOnline(ctx, s.storage, online) {
 		return nil
 	}
 	rows, err := w.Queue.DB.Query(ctx, `SELECT DISTINCT c.id,c.generation_id,c.storage_id,c.object_key,j.destination_prefix,p.id,c.deleted_at`+
@@ -168,10 +177,6 @@ func (w Worker) follow(ctx context.Context, s sourceFile, online map[int64]bool)
 		return err
 	}
 	rows.Close()
-	days, err := trashDays(ctx, w.Queue.DB)
-	if err != nil {
-		return err
-	}
 	return w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
 		label := ""
 		if found {

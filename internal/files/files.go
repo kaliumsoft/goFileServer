@@ -505,6 +505,45 @@ func (s *Service) Get(ctx context.Context, sid int64, p string) (*Entry, error) 
 	return row(ctx, s.DB, sid, p)
 }
 
+// EnsureFolder indexes one folder, and its parents, without reading what is inside: its contents are read when it is listed.
+func (s *Service) EnsureFolder(ctx context.Context, sid int64, p string) (*Entry, error) {
+	if e, err := row(ctx, s.DB, sid, p); err == nil {
+		return e, nil
+	} else if p == "" {
+		return s.Get(ctx, sid, "")
+	}
+	parent, err := s.EnsureFolder(ctx, sid, parentOf(p))
+	if err != nil {
+		return nil, err
+	}
+	be, err := s.Backend(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	info, err := be.Stat(ctx, p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNotExist
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir {
+		return nil, ErrNotDir
+	}
+	err = s.DB.InTx(ctx, func(tx *db.Tx) error {
+		if err := tx.Lock(ctx, sid); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO filecache (storage_id, path, parent_id, name, is_dir, size, mtime, storage_mtime, etag)
+			VALUES (?, ?, ?, ?, TRUE, 0, ?, ?, ?) ON CONFLICT DO NOTHING`, sid, p, parent.ID, path.Base(p), info.MTime.Unix(), info.MTime.Unix(), newETag())
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return row(ctx, s.DB, sid, p)
+}
+
 func (s *Service) noteSkipped(sid int64, paths []string) {
 	if len(paths) == 0 {
 		return

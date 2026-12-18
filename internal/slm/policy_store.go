@@ -77,6 +77,24 @@ type StoredPlan struct {
 	RunDate       string `json:"run_date"`
 }
 
+// ErrPlanLive refuses to remove the job a live mirror runs on: its settings exist only in that job.
+var ErrPlanLive = errors.New("this job is the one the mirror runs on; run a newer job first")
+
+// DeletePlan removes a job, unless it is the approved job a running mirror was started from.
+func DeletePlan(ctx context.Context, d *db.DB, id int64) error {
+	var live bool
+	if err := d.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM slm_plans l JOIN slm_policies p ON p.id=l.policy_id
+		WHERE l.id=? AND p.action='mirror' AND p.enabled AND NOT p.deleting AND p.approved_revision IS NOT NULL
+		AND l.approved_at IS NOT NULL AND l.id=(SELECT MAX(a.id) FROM slm_plans a WHERE a.policy_id=l.policy_id AND a.approved_at IS NOT NULL))`, id).Scan(&live); err != nil {
+		return err
+	}
+	if live {
+		return ErrPlanLive
+	}
+	_, err := d.Exec(ctx, `DELETE FROM slm_plans WHERE id = ?`, id)
+	return err
+}
+
 func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
 	// A plan is obsolete once a newer plan exists or the policy was edited.
 	rows, err := d.Query(ctx, `SELECT l.id, l.policy_id, l.policy_revision, l.scope_digest, l.approved_at, l.decision_count,

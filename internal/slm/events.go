@@ -18,44 +18,57 @@ import (
 	"ncclone/internal/storage"
 )
 
-// Watch only live local sources of approved mirror revisions.
+// Watch only local sources of live mirrors.
 func (w Worker) localSources(ctx context.Context) (map[int64]string, error) {
-	rows, err := w.Queue.DB.Query(ctx, `SELECT s.id,s.config FROM storages s
+	live, err := liveMirrors(ctx, w.Queue.DB)
+	if err != nil {
+		return nil, err
+	}
+	roots := map[int64]string{}
+	for _, p := range live {
+		// A live mirror runs on the settings it was approved with, so its sources come from those, not the current edit.
+		rows, err := w.Queue.DB.Query(ctx, `SELECT s.id,s.config FROM storages s
  WHERE s.kind='local' AND NOT s.slm_only
  AND (EXISTS(SELECT 1 FROM mounts WHERE storage_id=s.id)
  OR EXISTS(SELECT 1 FROM users WHERE home_storage_id=s.id)
  OR EXISTS(SELECT 1 FROM group_folders WHERE storage_id=s.id))
- AND EXISTS(SELECT 1 FROM slm_policies p WHERE p.enabled AND p.action='mirror' AND p.approved_revision IS NOT NULL
- AND (p.source_scope='any' OR (p.source_scope='storage' AND p.storage_id=s.id)
- OR (p.source_scope='home' AND EXISTS(SELECT 1 FROM users WHERE home_storage_id=s.id))))`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	roots := map[int64]string{}
-	for rows.Next() {
-		var id int64
-		var raw string
-		if err := rows.Scan(&id, &raw); err != nil {
-			return nil, err
-		}
-		var cfg struct{ Root string }
-		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-			return nil, err
-		}
-		if cfg.Root == "" {
-			continue
-		}
-		if !filepath.IsAbs(cfg.Root) {
-			cfg.Root = filepath.Join(w.Files.DataDir, cfg.Root)
-		}
-		absolute, err := filepath.Abs(cfg.Root)
+ AND (? OR (? AND s.id=?) OR (? AND EXISTS(SELECT 1 FROM users WHERE home_storage_id=s.id)))`,
+			p.SourceScope == "any", p.SourceScope == "storage", p.StorageID, p.SourceScope == "home")
 		if err != nil {
 			return nil, err
 		}
-		roots[id] = absolute
+		for rows.Next() {
+			var id int64
+			var raw string
+			if err := rows.Scan(&id, &raw); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			var cfg struct{ Root string }
+			if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if cfg.Root == "" {
+				continue
+			}
+			if !filepath.IsAbs(cfg.Root) {
+				cfg.Root = filepath.Join(w.Files.DataDir, cfg.Root)
+			}
+			absolute, err := filepath.Abs(cfg.Root)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			roots[id] = absolute
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
 	}
-	return roots, rows.Err()
+	return roots, nil
 }
 
 func watchTree(ctx context.Context, watch *fsnotify.Watcher, root string) {
