@@ -83,12 +83,7 @@ func (h *Handler) uploads(w http.ResponseWriter, r *http.Request, u *users.User)
 			http.Error(w, "upload staging limit reached", http.StatusInsufficientStorage)
 			return
 		}
-		quota, err := h.FS.QuotaRoom(r.Context(), u)
-		if err != nil {
-			fail(w, r, err)
-			return
-		}
-		release, reserve, ok := h.reserveStaged(key, staged, quota, r.ContentLength)
+		release, reserve, ok := h.reserveStaged(key, staged, r.ContentLength)
 		if !ok {
 			http.Error(w, "upload staging limit reached", http.StatusInsufficientStorage)
 			return
@@ -353,21 +348,20 @@ func (h *Handler) maxStaged() int64 {
 
 var errStagingLimit = errors.New("upload staging limit reached")
 
-// reserveStaged holds min(maxChunk, room) bytes of the user's staging cap until release is called. staged is what
-// is on disk under key and quota the user's remaining quota (negative when unlimited). Bytes held by other PUTs
-// in flight count too, because a snapshot of the disk alone lets parallel PUTs each pass the same room.
-func (h *Handler) reserveStaged(key string, staged, quota, length int64) (release func(), n int64, ok bool) {
+// reserveStaged holds length bytes of the user's staging cap until release is called, or min(maxChunk, room) when the
+// length is unknown (negative). staged is what is on disk under key. Bytes held by other PUTs in flight count too,
+// because a snapshot of the disk alone lets parallel PUTs each pass the same room. Quota is left to the closing MOVE:
+// only then is it certain which storage the file goes to.
+func (h *Handler) reserveStaged(key string, staged, length int64) (release func(), n int64, ok bool) {
 	h.stagedMu.Lock()
 	defer h.stagedMu.Unlock()
-	used := staged + h.stagedHeld[key]
-	room := h.maxStaged() - used
-	if quota >= 0 && quota-used < room {
-		room = quota - used // staged chunks count against the user's quota too
-	}
-	if room <= 0 || length > h.maxChunk() {
+	room := h.maxStaged() - staged - h.stagedHeld[key]
+	if room <= 0 || length > min(h.maxChunk(), room) {
 		return nil, 0, false
 	}
-	n = min(h.maxChunk(), room)
+	if n = length; n < 0 {
+		n = min(h.maxChunk(), room)
+	}
 	if h.stagedHeld == nil {
 		h.stagedHeld = map[string]int64{}
 	}
