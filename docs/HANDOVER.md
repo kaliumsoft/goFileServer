@@ -27,7 +27,7 @@ From reading the code:
 - A7. A move inside one storage copies all bytes, then deletes the source (`files.transfer`). `Trash` already renames.
 - A8. Rescans and `RetrySkipped` run without the vfs path locks. A file saved between the folder listing and the index read loses its row, and its shares and versions.
 - A9. `drain` stops for a second after every failed job, so an offline destination starves the healthy ones.
-- A10. A new account with a deleted account's name gets that account's home folder. The owner accepted this for `{username}` mounts only.
+- A10. Fixed: a reused username gets a new home folder `home/<name>-xxxxxxxx`, see Decisions.
 - A11. `HashLegacyLinkTokens` is never called outside tests. Link tokens from before hashing stay in clear and their URLs do not work.
 - A12. `internal/ocs` has no tests of its own.
 
@@ -75,6 +75,7 @@ From reading the code:
 - `Recover` puts a deleted item whose index rows were dropped into the trash of the user who deleted it, with new IDs and dated at the repair. A newer file at the old path is kept. An interrupted restore gets its original rows back if names and sizes match and the newly listed rows have no shares or versions. Otherwise the new rows stay, and a file also keeps its old versions; a folder does not.
 - `Recover` continues after a failed operation. One that lost both paths keeps its row and is logged at every start, because a wrong bucket looks the same.
 - Mirror objects move under one process-wide lock (`slm.moveMu`), each recorded in its own short transaction. On S3 the order is copy, record, delete, so the database always names an object that exists; a crash before the delete leaves the old object on the mirror and nothing removes it. A failing destination does not stop the others.
+- A new home folder for a reused username gets a random suffix. The owner must still agree to this user-visible change before it ships: the old `home/<name>` folder is not reachable by anyone new.
 - Auto-recover restores files lost from the source, never files deleted or renamed in ncclone.
 - The account-wide login ceiling and showing a link URL only once reverse earlier choices, on purpose.
 - OIDC admin rights lapse 24 hours after the last OIDC login. Local admins are not affected.

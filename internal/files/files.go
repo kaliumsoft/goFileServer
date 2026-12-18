@@ -315,8 +315,21 @@ func (s *Service) recordAccess(ctx context.Context, sid int64, p string) error {
 }
 
 // CreateHome creates a local home storage for a new user, inside the caller's transaction.
+// A deleted user's folder stays on disk, so a new account with the same name gets a suffixed folder instead of inheriting
+// the old files.
 func (s *Service) CreateHome(ctx context.Context, tx *db.Tx, username string) (int64, error) {
-	return s.CreateLocal(ctx, tx, "home/"+username)
+	root := "home/" + username
+	cfg, _ := json.Marshal(map[string]string{"root": root})
+	var used int
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM storages WHERE kind = 'local' AND config = ?`, string(cfg)).Scan(&used); err != nil {
+		return 0, err
+	}
+	if _, err := os.Stat(path.Join(s.DataDir, root)); used > 0 || err == nil {
+		root = fmt.Sprintf("home/%s-%s", username, randHex(4))
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return 0, err
+	}
+	return s.CreateLocal(ctx, tx, root)
 }
 
 // CreateLocal creates a local storage in the data dir (root is relative to it), inside the caller's transaction.
