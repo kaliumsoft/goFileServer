@@ -49,6 +49,8 @@ The copy runs in one PostgreSQL transaction. Row counts and content digests of e
 
 `ncclone -config config.yaml user list|add|passwd|delete|enable|disable|admin`. It reads the database directly, so it works with the server stopped or running. Lost the admin password: `ncclone -config config.yaml user passwd admin`.
 
+A mount's local path or S3 prefix may contain `{username}`, for example `homes/{username}`. The part before it (`homes`) is one storage; each user the mount is visible to sees only their own folder in it, created on first access. The shared trash is limited to the user's own folder. A user who leaves the group loses the mount but the files stay. A new user created with a deleted user's name sees that user's old files. Such a mount cannot be SLM-only. SLM jobs and `ncclone scan` treat the base folder like any mount, so they also cover folders added outside ncclone.
+
 `ncclone -config config.yaml mount list` shows the mounts; `mount rescan [id|all]` reads a mount's whole tree now. Outside watched local mirror sources, external edits appear as users open folders or run a rescan. `ncclone scan [-user NAME | -mount NAME|ID | -storage ID] [-path PATH]` (server stopped) also reads every file of the chosen home, mount or storage, or only those under PATH, records its SHA-256 and lists files that no longer match it.
 
 ## Storage Lifecycle Management
@@ -109,7 +111,7 @@ With **Restore missing files from mirror** enabled, an approved policy checks fo
 
 Approved continuous mirrors react to uploads, copies, moves and restores as soon as ncclone commits them. The worker checks for new local source roots every five seconds and groups filesystem events until a path stays quiet for 400 ms. Copy time depends on the worker backlog. The worker also scans filecache at startup and every minute in pages of 1,000 files. Refresh the folder or run a mount rescan for external bucket edits or local changes missed while watches were offline or overloaded. The optional destination prefix is relative to the storage root. Different prefixes can share one destination.
 
-A mirror keeps the source folders and file names under `<destination prefix>/<mount name>/` (homes under `home/<user>/`, group folders under `groups/<name>/`), so files can be copied straight back. When a file changes, the previous copy moves to `.versions/` with a number appended.
+A mirror keeps the source folders and file names under `<destination prefix>/<mount name>/` (homes under `home/<user>/`, group folders under `groups/<name>/`), so files can be copied straight back. When a file changes, the previous copy moves to `.versions/` with a number appended. Renaming or moving a file in ncclone renames its copy. Copies of deleted files move to `.trash/` and are removed after the job's "Keep deleted files" days (default 30; -1 removes them at once, 0 keeps them).
 
 Overwrites and renames create new replicas. Deleting a source keeps its backups. Monitor retained bytes in Admin because older replicas remain until explicit cleanup. Tiering and retirement stay manual.
 

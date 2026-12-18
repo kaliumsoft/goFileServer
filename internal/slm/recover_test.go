@@ -71,7 +71,7 @@ func TestAutoRecoverKeepsMissingFileVisible(t *testing.T) {
 func TestAutoRecoverHidesUnprotectedFile(t *testing.T) {
 	for name, query := range map[string]string{
 		"disabled":    "UPDATE slm_policies SET auto_recover=FALSE",
-		"unapproved":  "UPDATE slm_policies SET revision=revision+1",
+		"never run":   "UPDATE slm_policies SET approved_revision=NULL",
 		"quarantined": "UPDATE slm_copies SET state='quarantined'",
 		"stale":       "UPDATE filecache SET etag='changed' WHERE path='docs/a.txt'",
 	} {

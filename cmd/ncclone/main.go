@@ -238,7 +238,7 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	(&web.Handler{Auth: a, KV: store, Files: fs, FS: vfsvc, OIDC: cfg.OIDC, BaseURL: cfg.BaseURL,
 		ThumbRetryAfter: time.Duration(cfg.Thumbnails.RetryAfterHours) * time.Hour, ThumbGiveUpAfter: time.Duration(cfg.Thumbnails.GiveUpAfterHours) * time.Hour}).Register(mux)
 
-	a2 := &app{handler: limitBodies(telemetry.WithRoute(mux)), kv: store, files: fs}
+	a2 := &app{handler: limitBodies(a.SessionGate(telemetry.WithRoute(mux))), kv: store, files: fs}
 	a2.prune = func(ctx context.Context) error {
 		return errors.Join(
 			vfsvc.Prune(ctx, time.Duration(cfg.Retention.VersionDays)*24*time.Hour, time.Duration(cfg.Retention.TrashDays)*24*time.Hour),

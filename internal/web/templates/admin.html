@@ -39,6 +39,7 @@
     <p class="muted field-help">Leave both empty for all files; otherwise set one prefix or glob.</p>
     <div class="field"><label for="slmp">Priority</label><input id="slmp" name="priority" type="number" value="0"></div>
     <div class="field"><label for="slmm">Minimum verified copies</label><input id="slmm" name="minimum_copies" type="number" min="1" value="1"></div>
+    <div class="field"><label for="slmtd">Keep deleted files (days)</label><input id="slmtd" name="trash_days" type="number" min="-1" value="30"><p class="field-hint">Mirror only. -1 deletes the copy at once, 0 keeps it for good.</p></div>
     <div class="field"><label for="slmgd">Retirement grace days</label><input id="slmgd" name="grace_days" type="number" min="1" value="14"></div>
   </div>
   <label class="check"><input type="checkbox" name="auto_recover" value="1"> Restore missing files from mirror</label>
@@ -58,7 +59,7 @@
 <td data-label="Destination">{{range .Destinations}}<div><strong>{{.Priority}}. {{with index $.SLMNames .StorageID}}{{.}}{{else}}Storage{{end}} <small>(ID {{.StorageID}})</small></strong>{{if .Prefix}}<small>/{{.Prefix}}</small>{{end}}<small>{{.Role}} · {{.Health}}</small></div>{{else}}{{if .DestinationID}}<strong>{{with index $.SLMNames .DestinationID}}{{.}}{{else}}Storage{{end}} <small>(ID {{.DestinationID}})</small></strong>{{if .DestinationPrefix}}<small>/{{.DestinationPrefix}}</small>{{end}}{{else}}None{{end}}{{end}}
 <small>{{.MinimumCopies}} verified {{if eq .MinimumCopies 1}}copy{{else}}copies{{end}} required</small></td>
 <td data-label="Status">{{if .Deleted}}<span class="badge off">Deleted</span>{{else if .Deleting}}<span class="badge badge-pending">Deleting</span>{{else if not .Enabled}}<span class="badge off">Paused</span>{{else if ne .Action "mirror"}}<span class="badge">Enabled</span>{{else if eq .ApprovedRevision .Revision}}<span class="badge badge-approved">Continuous</span>{{else}}<span class="badge badge-pending">Approval required</span>{{end}}
-{{if eq .Action "mirror"}}<small>Auto-recovery {{if .AutoRecover}}on{{else}}off{{end}}</small><small>{{.Health}}</small>{{if .Breaking}}<small class="slm-breaking" data-breaking-policy="{{.ID}}" data-api="{{$.BasePath}}/api/admin/slm/policies">{{.Breaking}}</small>{{end}}{{if .ScanError}}<p class="error">{{.ScanError}}</p>{{end}}{{end}}</td>
+{{if eq .Action "mirror"}}<small>Deleted files {{if lt .TrashDays 0}}removed at once{{else if eq .TrashDays 0}}kept{{else}}kept {{.TrashDays}} days{{end}}</small><small>Auto-recovery {{if .AutoRecover}}on{{else}}off{{end}}</small><small>{{.Health}}</small>{{if .Breaking}}<small class="slm-breaking" data-breaking-policy="{{.ID}}" data-api="{{$.BasePath}}/api/admin/slm/policies">{{.Breaking}}</small>{{end}}{{if .ScanError}}<p class="error">{{.ScanError}}</p>{{end}}{{end}}</td>
 <td class="slm-controls" data-label="Controls">{{if .Deleting}}{{if .Deleted}}<form method="post" action="{{$.BasePath}}/api/admin/slm/policies/{{.ID}}/purge" class="slm-purge"><button class="danger" type="submit">Purge</button></form>{{else}}<small>Deleting: wait for the copies to finish.</small>{{end}}{{else}}<div class="slm-actions"><form method="post" action="{{$.BasePath}}/api/admin/slm/plans"><input type="hidden" name="policy_id" value="{{.ID}}"><button type="submit"{{if not .Enabled}} disabled{{end}}>Create job</button></form><form method="post" action="{{$.BasePath}}/api/admin/slm/policies/{{.ID}}/simulate?tab=slm"><button class="secondary" type="submit">Simulate job</button></form><div class="slm-policy-actions"><form method="post" action="{{$.BasePath}}/api/admin/slm/policies/{{.ID}}/toggle"><button class="secondary" type="submit">{{if .Enabled}}Pause{{else}}Resume{{end}}</button></form><form class="slm-delete-policy" method="post" action="{{$.BasePath}}/api/admin/slm/policies/{{.ID}}/delete"><button class="quiet" type="submit">Delete</button></form></div><details><summary>Edit policy</summary><form method="post" action="{{$.BasePath}}/api/admin/slm/policies/{{.ID}}"><select name="action"><option value="mirror"{{if eq .Action "mirror"}} selected{{end}}>Mirror</option><option value="tier"{{if eq .Action "tier"}} selected{{end}}>Tier</option><option value="retire"{{if eq .Action "retire"}} selected{{end}}>Retire</option></select><input name="source_scope" value="{{.SourceScope}}"><input name="storage_id" value="{{.StorageID}}"><div class="slm-targets">{{range .Destinations}}{{$dest := .StorageID}}<fieldset class="slm-target"><legend>Destination</legend>
 <label>Destination storage<select name="destination_storage_id" aria-describedby="slm-storage-note"><option value="">Choose a destination</option>{{range $.SLMStorages}}<option value="{{.ID}}"{{if eq .ID $dest}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
 <label>Destination prefix<input name="destination_prefix" value="{{.Prefix}}" placeholder="backups/photos"></label>
@@ -69,7 +70,7 @@
 <label>Destination prefix<input name="destination_prefix" value="{{.DestinationPrefix}}" placeholder="backups/photos"></label>
 <label class="slm-role">Role<select name="destination_role"><option value="required">Required</option><option value="secondary">Secondary</option><option value="optional">Optional</option></select></label>
 <div class="slm-order"><button type="button" class="secondary" data-move="up">Move up</button> <button type="button" class="secondary" data-move="down">Move down</button> <button type="button" class="quiet" data-move="remove">Remove</button></div>
-</fieldset>{{end}}<div class="slm-add"><button type="button" class="secondary">Add destination</button><p class="field-hint">Required copies run first, then secondary, then optional. All count toward the minimum. Reads prefer the first destination. Removing a destination keeps its copies.</p></div></div><input name="glob" value="{{.Glob}}" placeholder="filename glob"><input name="path_prefix" value="{{.PathPrefix}}" placeholder="path prefix"><input name="priority" type="number" value="{{.Priority}}"><input name="minimum_copies" type="number" min="1" value="{{.MinimumCopies}}"><input name="grace_days" type="number" min="1" value="{{.GraceDays}}"><label><input type="checkbox" name="auto_recover" value="1"{{if .AutoRecover}} checked{{end}}> Restore missing files from mirror</label><button type="submit">Save changes</button></form></details>
+</fieldset>{{end}}<div class="slm-add"><button type="button" class="secondary">Add destination</button><p class="field-hint">Required copies run first, then secondary, then optional. All count toward the minimum. Reads prefer the first destination. Removing a destination keeps its copies.</p></div></div><input name="glob" value="{{.Glob}}" placeholder="filename glob"><input name="path_prefix" value="{{.PathPrefix}}" placeholder="path prefix"><input name="priority" type="number" value="{{.Priority}}"><input name="minimum_copies" type="number" min="1" value="{{.MinimumCopies}}"><input name="grace_days" type="number" min="1" value="{{.GraceDays}}"><input name="trash_days" type="number" min="-1" value="{{.TrashDays}}"><label><input type="checkbox" name="auto_recover" value="1"{{if .AutoRecover}} checked{{end}}> Restore missing files from mirror</label><div class="slm-actions"><button type="submit">Save changes</button><button type="button" class="secondary slm-cancel">Cancel</button></div></form></details>
 {{if .Retained}}{{$policy := .ID}}<details><summary>Clean up retained copies</summary>
 <div><p>These removed destinations still hold copies. Deleting them cannot be undone.</p>
 {{range .Retained}}<form method="post" action="{{$.BasePath}}/api/admin/slm/policies/{{$policy}}/cleanup" data-confirm="Delete {{.Copies}} retained copies on storage {{.StorageID}}? This cannot be undone.">
@@ -79,7 +80,7 @@
 </tbody></table></div>{{else}}<div class="slm-empty"><strong>No policies yet</strong><span class="muted">Create one above to define what should be mirrored or tiered.</span></div>{{end}}
 {{if .SLMPlans}}<h3>Policy jobs</h3><div class="table-wrap slm-jobs"><table class="data-table" aria-label="Policy jobs"><thead><tr><th>Job</th><th>Policy</th><th>Revision</th><th>Run date</th><th>Matches</th><th>Progress</th><th>Status</th><th>Controls</th></tr></thead><tbody>
 {{range .SLMPlans}}<tr><td>{{.ID}}</td><td>{{.PolicyID}}</td><td>{{.PolicyRevision}}</td><td>{{.RunDate}}</td><td>{{.DecisionCount}}</td><td><span data-job-progress="{{.ID}}"><strong>{{.JobDone}} copied</strong> · {{.JobRunning}} running · {{.JobPending}} queued<small>{{.JobSkipped}} skipped · {{.JobFailed}} failed</small></span>
-{{if .JobErrors}}<details><summary>Job errors for job #{{.ID}}</summary><ul>{{range .JobErrors}}<li>{{.}}</li>{{end}}</ul></details>{{end}}<small>Digest <a class="slm-policy-json" href="{{$.BasePath}}/api/admin/slm/plans/{{.ID}}/policy" target="_blank" rel="noopener" title="Policy #{{.PolicyID}} as used by job #{{.ID}}"><code>{{printf "%.12s" .ScopeDigest}}</code></a></small></td><td><span data-job-status="{{.ID}}">{{if .Obsolete}}<span class="badge off">Obsolete</span>{{else if not .ApprovedAt}}<span class="badge badge-pending">Not run</span>{{else if or (gt .JobRunning 0) (gt .JobPending 0)}}<span class="badge badge-approved">Running</span>{{else if gt .JobFailed 0}}<span class="badge badge-pending">Finished with failures</span>{{else}}<span class="badge badge-approved">Finished</span>{{end}}</span></td><td>{{if and (not .ApprovedAt) (not .Obsolete)}}<form method="post" action="{{$.BasePath}}/api/admin/slm/plans/{{.ID}}/approve"><button type="submit">Run job</button></form>{{end}}<form method="post" action="{{$.BasePath}}/api/admin/slm/plans/{{.ID}}/delete"><button class="quiet" type="submit">Remove job</button></form></td></tr>{{end}}
+{{if .JobErrors}}<details><summary>Job errors for job #{{.ID}}</summary><ul>{{range .JobErrors}}<li>{{.}}</li>{{end}}</ul></details>{{end}}<small>Digest <a class="slm-policy-json" href="{{$.BasePath}}/api/admin/slm/plans/{{.ID}}/policy" target="_blank" rel="noopener" title="Policy #{{.PolicyID}} as used by job #{{.ID}}"><code>{{printf "%.12s" .ScopeDigest}}</code></a></small></td><td><span data-job-status="{{.ID}}">{{if and .Obsolete (or .Continuous (gt .JobRunning 0) (gt .JobPending 0))}}<span class="badge off">Obsolete · Running</span>{{else if .Obsolete}}<span class="badge muted-badge">Obsolete</span>{{else if not .ApprovedAt}}<span class="badge badge-pending">Not run</span>{{else if or (gt .JobRunning 0) (gt .JobPending 0)}}<span class="badge badge-approved">Running</span>{{else if gt .JobFailed 0}}<span class="badge badge-pending">Finished with failures</span>{{else if .Continuous}}<span class="badge badge-approved">Continuous</span>{{else}}<span class="badge badge-approved">Finished</span>{{end}}</span></td><td>{{if and (not .ApprovedAt) (not .Obsolete)}}<form method="post" action="{{$.BasePath}}/api/admin/slm/plans/{{.ID}}/approve"><button type="submit">Run job</button></form>{{end}}<form method="post" action="{{$.BasePath}}/api/admin/slm/plans/{{.ID}}/delete"><button class="quiet" type="submit">Remove job</button></form></td></tr>{{end}}
 </tbody></table></div><dialog id="policy-json-dialog" class="policy-json" aria-labelledby="policy-json-title"><h2 id="policy-json-title">Policy JSON</h2><pre id="policy-json-body" class="policy-json-body"></pre><div class="dialog-actions"><button type="button" id="policy-json-close" class="secondary">Close</button></div></dialog>{{end}}
 <p class="muted slm-api-note">API: <code>/api/admin/slm/</code>. All controls require an administrator session.</p>
 </section>
@@ -187,54 +188,80 @@
 <section aria-label="Mounts">
 <p class="muted">A mount shows a folder of this server inside users' file trees at the given name. Changes made directly on disk or in the bucket appear when a folder is opened; Rescan reads everything now.</p>
 <form method="post" action="{{.BasePath}}/admin/mounts/rescan" class="add-inline"><button class="small secondary" type="submit">Rescan all mounts</button></form>
-<details class="add"><summary>Add a local folder</summary>
-<form method="post" action="{{.BasePath}}/admin/mounts">
-  <div class="form-grid">
-    <div class="field"><label for="mp">Name in the file tree</label><input id="mp" name="point" required></div>
-    <div class="field"><label for="mr">Absolute folder path on the server</label><input id="mr" name="root" required placeholder="/srv/shared or D:\shared"> <button type="button" class="small secondary" data-browse="mr" data-base="{{.BasePath}}">Browse server folders…</button></div>
-    <div class="field"><label for="ms">Visible to</label><select id="ms" name="scope"><option value="all">Everyone</option><option value="user">One user</option><option value="group">One group</option></select></div>
-    <div class="field"><label for="msn">User or group name (when not everyone)</label><input id="msn" name="scope_name"></div>
-  </div>
-  <label class="check"><input type="checkbox" name="read_only"> Read-only</label>
-  <label class="check"><input type="checkbox" name="slm_only"> SLM use only (hide from users)</label>
-  <label class="check"><input type="checkbox" name="scan"> Scan it now (read every folder, instead of as users open them)</label>
-  <div class="form-actions"><button type="submit">Add mount</button></div>
+{{if .Rescan}}<p class="muted" role="status">Rescan of all mounts: <span data-job-status="rescan">{{.Rescan}}</span><br><small data-job-progress="rescan">{{.RescanProgress}}</small></p>{{end}}
+<details class="add"><summary>+ Add a local folder</summary>
+<form class="mount-form" method="post" action="{{.BasePath}}/admin/mounts">
+  <p class="muted">Show a folder that already exists on this server.</p>
+  <fieldset><legend>Folder</legend>
+    <div class="form-grid">
+      <div class="field"><label for="mp">Folder name</label><input id="mp" aria-describedby="mp-h" name="point" required><p class="field-hint" id="mp-h">The name users see in their files.</p></div>
+      <div class="field"><label for="mr">Path on the server</label><input id="mr" aria-describedby="mr-h" name="root" required placeholder="/srv/shared"><p class="field-hint" id="mr-h">Full path, for example /srv/shared or D:\shared. <code>{username}</code> gives each user their own folder, such as /srv/homes/{username}.</p><button type="button" class="small secondary" data-browse="mr" data-base="{{.BasePath}}">Browse server folders…</button></div>
+    </div>
+  </fieldset>
+  <fieldset><legend>Who can see it</legend>
+    <div class="form-grid">
+      <div class="field"><label for="ms">Visible to</label><select id="ms" name="scope"><option value="all">Everyone</option><option value="user">One user</option><option value="group">One group</option></select></div>
+      <div class="field scope-name"><label for="msn">User or group name</label><input id="msn" name="scope_name" autocomplete="off"></div>
+    </div>
+  </fieldset>
+  <fieldset><legend>Options</legend>
+    <label class="check option"><input type="checkbox" name="read_only"><span><strong>Read-only</strong><small>Users can open and download, but not change anything.</small></span></label>
+    <label class="check option"><input type="checkbox" name="scan"><span><strong>Scan now</strong><small>Read every folder right away. Otherwise a folder is read when someone first opens it.</small></span></label>
+    <label class="check option"><input type="checkbox" name="slm_only"><span><strong>Storage for mirror and tier jobs only</strong><small>Hidden from users. Choose this for a backup destination.</small></span></label>
+  </fieldset>
+  <div class="form-actions"><button type="submit">Add folder</button></div>
 </form></details>
-<details class="add"><summary>Add an S3 bucket</summary>
-<form method="post" action="{{.BasePath}}/admin/mounts">
+<details class="add"><summary>+ Add an S3 bucket</summary>
+<form class="mount-form" method="post" action="{{.BasePath}}/admin/mounts">
   <input type="hidden" name="kind" value="s3">
-  <div class="form-grid">
-    <div class="field"><label for="s3p">Name in the file tree</label><input id="s3p" name="point" required></div>
-    <div class="field"><label for="s3e">Endpoint (host[:port])</label><input id="s3e" name="endpoint" required placeholder="s3.amazonaws.com or minio.lan:9000"></div>
-    <div class="field"><label for="s3b">Bucket</label><input id="s3b" name="bucket" required></div>
-    <div class="field"><label for="s3x">Folder inside the bucket (optional)</label><input id="s3x" name="prefix"></div>
-    <div class="field"><label for="s3a">Access key</label><input id="s3a" name="access_key" autocomplete="off"></div>
-    <div class="field"><label for="s3s">Secret key</label><input id="s3s" name="secret_key" type="password" autocomplete="new-password"></div>
-    <div class="field"><label for="s3r">Region (optional)</label><input id="s3r" name="region"></div>
-    <div class="field"><label for="s3o">Visible to</label><select id="s3o" name="scope"><option value="all">Everyone</option><option value="user">One user</option><option value="group">One group</option></select></div>
-    <div class="field"><label for="s3n">User or group name (when not everyone)</label><input id="s3n" name="scope_name"></div>
-  </div>
-  <div class="checks">
-    <label class="check"><input type="checkbox" name="use_ssl" checked> Use HTTPS</label>
-    <label class="check"><input type="checkbox" name="path_style"> Path-style addressing (MinIO and most self-hosted)</label>
-    <label class="check"><input type="checkbox" name="read_only"> Read-only</label>
-    <label class="check"><input type="checkbox" name="slm_only"> SLM use only (hide from users)</label>
-    <label class="check"><input type="checkbox" name="scan"> Scan it now (read every folder, instead of as users open them)</label>
-  </div>
-  <div class="form-actions"><button type="submit">Add S3 mount</button></div>
+  <p class="muted">Show a bucket from Amazon S3, MinIO or another S3-compatible service.</p>
+  <fieldset><legend>Folder</legend>
+    <div class="form-grid">
+      <div class="field"><label for="s3p">Folder name</label><input id="s3p" aria-describedby="s3p-h" name="point" required><p class="field-hint" id="s3p-h">The name users see in their files.</p></div>
+    </div>
+  </fieldset>
+  <fieldset><legend>Connection</legend>
+    <div class="form-grid">
+      <div class="field"><label for="s3e">Server address</label><input id="s3e" aria-describedby="s3e-h" name="endpoint" required placeholder="s3.amazonaws.com"><p class="field-hint" id="s3e-h">Host, and port if needed: minio.lan:9000. Leave out https://.</p></div>
+      <div class="field"><label for="s3b">Bucket</label><input id="s3b" name="bucket" required></div>
+      <div class="field"><label for="s3a">Access key</label><input id="s3a" name="access_key" autocomplete="off"></div>
+      <div class="field"><label for="s3s">Secret key</label><input id="s3s" name="secret_key" type="password" autocomplete="new-password"></div>
+    </div>
+  </fieldset>
+  <details class="advanced"><summary>Advanced connection settings</summary>
+    <div class="form-grid">
+      <div class="field"><label for="s3x">Prefix (optional)</label><input id="s3x" aria-describedby="s3x-h" name="prefix"><p class="field-hint" id="s3x-h">Empty shows the whole bucket. <code>{username}</code> gives each user their own folder.</p></div>
+      <div class="field"><label for="s3r">Region (optional)</label><input id="s3r" name="region"></div>
+    </div>
+    <label class="check option"><input type="checkbox" name="use_ssl" checked><span><strong>Use HTTPS</strong><small>Turn off only for a test server on a trusted network.</small></span></label>
+    <label class="check option"><input type="checkbox" name="path_style"><span><strong>Path-style addressing</strong><small>Needed by MinIO and most self-hosted services.</small></span></label>
+  </details>
+  <fieldset><legend>Who can see it</legend>
+    <div class="form-grid">
+      <div class="field"><label for="s3o">Visible to</label><select id="s3o" name="scope"><option value="all">Everyone</option><option value="user">One user</option><option value="group">One group</option></select></div>
+      <div class="field scope-name"><label for="s3n">User or group name</label><input id="s3n" name="scope_name" autocomplete="off"></div>
+    </div>
+  </fieldset>
+  <fieldset><legend>Options</legend>
+    <label class="check option"><input type="checkbox" name="read_only"><span><strong>Read-only</strong><small>Users can open and download, but not change anything.</small></span></label>
+    <label class="check option"><input type="checkbox" name="scan"><span><strong>Scan now</strong><small>Read every folder right away. Otherwise a folder is read when someone first opens it.</small></span></label>
+    <label class="check option"><input type="checkbox" name="slm_only"><span><strong>Storage for mirror and tier jobs only</strong><small>Hidden from users. Choose this for a backup destination.</small></span></label>
+  </fieldset>
+  <div class="form-actions"><button type="submit">Add bucket</button></div>
 </form></details>
 
 {{if .Mounts}}<div class="rows mounts" role="list">
-  <div class="rows-head" aria-hidden="true"><span>Name</span><span class="hide-sm">Server folder</span><span class="hide-sm">Visible to</span><span>Mode</span><span class="hide-sm">Usage</span><span></span></div>
+  <div class="rows-head" aria-hidden="true"><span>Name</span><span class="hide-sm">Server folder</span><span class="hide-sm">Visible to</span><span>Mode</span><span class="hide-sm">Used for</span><span></span></div>
 {{range .Mounts}}<details role="listitem">
-  <summary><strong>{{.Point}}</strong><span class="hide-sm muted">{{.Where}}</span><span class="hide-sm">{{.Scope}}</span><span>{{if .ReadOnly}}read-only{{else}}read-write{{end}}</span><span class="hide-sm">{{if .SLMOnly}}SLM{{else}}Normal{{end}}</span><span class="chev" aria-hidden="true">›</span></summary>
+  <summary><strong>{{.Point}}</strong><span class="hide-sm muted">{{.Where}}</span><span class="hide-sm">{{.Scope}}</span><span>{{if .ReadOnly}}read-only{{else}}read-write{{end}}</span><span class="hide-sm">{{if .SLMOnly}}Mirror and tier{{else}}User files{{end}}</span><span class="chev" aria-hidden="true">›</span></summary>
   <div class="row-body">
     <form method="post" action="{{$.BasePath}}/admin/mounts/{{.ID}}">
       <div class="form-grid">
         <div class="field"><label for="ep{{.ID}}">Name in the file tree</label><input id="ep{{.ID}}" name="point" required value="{{.Point}}"></div>
-        <div class="field"><label for="ed{{.ID}}">{{if eq .Kind "s3"}}Folder inside the bucket{{else}}Server folder{{end}}</label><input id="ed{{.ID}}" name="path" value="{{.Path}}"{{if ne .Kind "s3"}} required{{end}}>{{if ne .Kind "s3"}} <button type="button" class="small secondary" data-browse="ed{{.ID}}" data-base="{{$.BasePath}}">Browse server folders…</button>{{end}}</div>
+        <div class="field"><label for="ed{{.ID}}">{{if eq .Kind "s3"}}Prefix{{else}}Server folder{{end}}</label><input id="ed{{.ID}}" name="path" value="{{.Path}}"{{if ne .Kind "s3"}} required{{end}}>{{if ne .Kind "s3"}} <button type="button" class="small secondary" data-browse="ed{{.ID}}" data-base="{{$.BasePath}}">Browse server folders…</button>{{end}}</div>
+        {{if not .SLMOnly}}<p class="field-hint">Storage ID {{.StorageID}}, for use as an SLM source.</p>{{end}}
         <div class="field"><label for="es{{.ID}}">Visible to</label><select id="es{{.ID}}" name="scope"><option value="all"{{if eq .ScopeKind "all"}} selected{{end}}>Everyone</option><option value="user"{{if eq .ScopeKind "user"}} selected{{end}}>One user</option><option value="group"{{if eq .ScopeKind "group"}} selected{{end}}>One group</option></select></div>
-        <div class="field"><label for="en{{.ID}}">User or group name (when not everyone)</label><input id="en{{.ID}}" name="scope_name" value="{{.ScopeName}}"></div>
+        <div class="field scope-name"><label for="en{{.ID}}">User or group name</label><input id="en{{.ID}}" name="scope_name" value="{{.ScopeName}}"></div>
       </div>
       <label class="check"><input type="checkbox" name="read_only"{{if .ReadOnly}} checked{{end}}> Read-only</label>
       <label class="check"><input type="checkbox" name="slm_only"{{if .SLMOnly}} checked{{end}}> SLM use only (hide from users)</label>

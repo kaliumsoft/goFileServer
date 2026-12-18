@@ -104,7 +104,8 @@
     path_prefix: "Path prefix",
     priority: "Priority",
     minimum_copies: "Minimum verified copies",
-    grace_days: "Retirement grace days"
+    grace_days: "Retirement grace days",
+    trash_days: "Keep deleted files (days): -1 none, 0 for good"
   };
   document.querySelectorAll(".slm-controls details form:has(.slm-targets)").forEach(function (form) {
     var source = form.querySelector("[name='source_scope']");
@@ -226,6 +227,31 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
   refresh();
 });
 
+// Retirement grace days mean nothing for a mirror, which never removes its source.
+document.querySelectorAll("form [name=grace_days]").forEach(function (input) {
+  const action = input.form.elements.namedItem("action");
+  const label = input.previousElementSibling;
+  function refresh() {
+    const mirror = action.value === "mirror";
+    (input.closest(".field") || input).hidden = mirror;
+    if (label && label.tagName === "LABEL") label.hidden = mirror;
+  }
+  action.addEventListener("change", refresh);
+  refresh();
+});
+
+// The user or group name only matters when a mount is not visible to everyone.
+document.querySelectorAll("form .scope-name input").forEach(function (input) {
+  const scope = input.form.elements.namedItem("scope");
+  function refresh() {
+    const everyone = scope.value === "all";
+    input.closest(".field").hidden = everyone;
+    input.required = !everyone;
+  }
+  scope.addEventListener("change", refresh);
+  refresh();
+});
+
 // Policy edit forms post in place: a refused save keeps the fields and shows the reason, instead of a bare error page.
 (function () {
   let dirty = false;
@@ -238,6 +264,14 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
     form.prepend(notice);
     form.addEventListener("input", function () { dirty = true; });
     form.addEventListener("change", function () { dirty = true; });
+    const popup = form.closest("details");
+    form.querySelector(".slm-cancel").addEventListener("click", function () { popup.open = false; });
+    // Closing the popup, by Cancel or by X, drops unsaved edits. A reload also brings back removed destinations.
+    popup.addEventListener("toggle", function () {
+      if (popup.open || !dirty) return;
+      dirty = false;
+      window.location.href = window.location.pathname + "?tab=slm";
+    });
     form.addEventListener("submit", function (event) {
       event.preventDefault();
       if (submit) { submit.disabled = true; submit.textContent = "Saving…"; }
@@ -393,11 +427,11 @@ document.querySelectorAll("form.slm-purge").forEach(function (form) {
   }, 5000);
 })();
 
-// Progress and status of running policy jobs reload while the page is visible.
-// Only those two spans are replaced, so open error lists and row controls stay as they are.
+// Progress and status of running policy jobs, and of "Rescan all mounts", reload while the page is visible.
+// Only those spans are replaced, so open error lists and row controls stay as they are.
 (function () {
   const running = function () {
-    return Array.from(document.querySelectorAll("[data-job-status]")).some(function (el) { return el.textContent.trim() === "Running"; });
+    return Array.from(document.querySelectorAll("[data-job-status]")).some(function (el) { return el.textContent.trim().endsWith("Running"); });
   };
   let loading = false;
   setInterval(function () {

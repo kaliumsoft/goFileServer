@@ -149,10 +149,11 @@ func lockTarget(ctx context.Context, tx *db.Tx, p Policy, automatic, checkCursor
 		return err
 	}
 	var id int64
-	return tx.QueryRow(ctx, `UPDATE slm_policies SET enabled=enabled WHERE id=? AND revision=? AND enabled
+	// A running job's mirror (automatic) is matched on the revision that was run, a new job on the current one.
+	return tx.QueryRow(ctx, `UPDATE slm_policies SET enabled=enabled WHERE id=? AND enabled AND NOT deleting
  AND EXISTS(SELECT 1 FROM storages WHERE id=destination_storage_id AND slm_only)
- AND (? OR (approved_revision=revision AND action='mirror' AND (? OR scan_cursor=?)))
- RETURNING id`, p.ID, p.Revision, !automatic, !checkCursor, p.Cursor).Scan(&id)
+ AND (? AND revision=? OR ? AND approved_revision=? AND (? OR scan_cursor=?))
+ RETURNING id`, p.ID, !automatic, p.Revision, automatic, p.Revision, !checkCursor, p.Cursor).Scan(&id)
 }
 
 const activeCopies = ` FROM slm_generations g JOIN slm_jobs j ON j.generation_id=g.id
@@ -189,8 +190,10 @@ const candidates = `SELECT f.id,f.storage_id,f.path,f.size,f.mtime,f.etag,
  COALESCE((SELECT MIN(j.policy_id)` + activeCopies + ` AND j.policy_id<>? AND g.source_storage_id=f.storage_id AND g.source_path=f.path),0),
  EXISTS(SELECT 1 FROM slm_jobs j
  WHERE j.policy_id=? AND j.action='copy' AND j.destination_id=? AND j.destination_prefix=?
- AND j.generation_id IN (SELECT g.id FROM slm_generations g WHERE g.source_storage_id=f.storage_id AND g.source_path=f.path AND g.source_etag=f.etag)
- AND ((j.state IN ('pending','running') AND j.policy_revision=(SELECT revision FROM slm_policies WHERE id=j.policy_id)) OR EXISTS(SELECT 1 FROM slm_copies c WHERE c.generation_id=j.generation_id AND c.storage_id=j.destination_id AND c.object_key=j.object_key AND c.state='verified')))
+ AND j.generation_id IN (SELECT g.id FROM slm_generations g WHERE g.source_etag=f.etag AND (g.source_storage_id=f.storage_id AND g.source_path=f.path
+ -- A renamed file whose copy has not followed yet is already mirrored.
+ OR g.source_file_id=f.id AND EXISTS(SELECT 1 FROM slm_copies m WHERE m.generation_id=g.id AND m.state='verified')))
+ AND ((j.state IN ('pending','running') AND j.policy_revision>=(SELECT COALESCE(approved_revision,revision) FROM slm_policies WHERE id=j.policy_id)) OR EXISTS(SELECT 1 FROM slm_copies c WHERE c.generation_id=j.generation_id AND c.storage_id=j.destination_id AND c.object_key=j.object_key AND c.state='verified')))
  FROM filecache f JOIN storages s ON s.id=f.storage_id WHERE NOT f.is_dir AND NOT s.slm_only`
 
 // copyItem is one file to copy and the dedupe key of its job, before the destination suffix.
@@ -289,12 +292,12 @@ func insertCopyChunk(ctx context.Context, tx *db.Tx, p Policy, items []copyItem)
 	var args []any
 	for i, it := range items {
 		if generations[fileKey{it.e.StorageID, it.e.Path}] == 0 && !queued[keys[i]] {
-			args = append(args, it.e.Size, it.e.MTime, it.e.StorageID, it.e.Path, tag(it.e))
+			args = append(args, it.e.Size, it.e.MTime, it.e.StorageID, it.e.Path, tag(it.e), it.e.ID)
 		}
 	}
 	if len(args) > 0 {
-		rows, err := tx.Query(ctx, `INSERT INTO slm_generations(size,sha256,created_at,state,source_storage_id,source_path,source_etag)
- VALUES `+marks("(?,'',?,'ready',?,?,?)", len(args)/5)+` RETURNING id, source_storage_id, source_path`, args...)
+		rows, err := tx.Query(ctx, `INSERT INTO slm_generations(size,sha256,created_at,state,source_storage_id,source_path,source_etag,source_file_id)
+ VALUES `+marks("(?,'',?,'ready',?,?,?,?)", len(args)/6)+` RETURNING id, source_storage_id, source_path`, args...)
 		if err != nil {
 			return err
 		}
@@ -373,8 +376,8 @@ func scheduleCopies(ctx context.Context, d *db.DB, e *files.Entry, destinations 
 	return d.InTx(ctx, func(tx *db.Tx) error {
 		var generation int64
 		if err := tx.QueryRow(ctx, `INSERT INTO slm_generations
-			(size, sha256, created_at, state, source_storage_id, source_path)
-			VALUES (?, '', ?, 'ready', ?, ?) RETURNING id`, e.Size, e.MTime, e.StorageID, e.Path).Scan(&generation); err != nil {
+			(size, sha256, created_at, state, source_storage_id, source_path, source_file_id)
+			VALUES (?, '', ?, 'ready', ?, ?, ?) RETURNING id`, e.Size, e.MTime, e.StorageID, e.Path, e.ID).Scan(&generation); err != nil {
 			return err
 		}
 		for _, destination := range destinations {

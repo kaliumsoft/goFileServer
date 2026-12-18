@@ -16,9 +16,13 @@
 {{range .Rates}}<tr><td data-label="Period">{{.Window}}</td><td data-label="Files">{{.Files}}</td><td data-label="Files/s">{{.FilesPerSecond}}</td><td data-label="Data/s">{{.BytesPerSecond}}</td></tr>{{end}}
 </tbody></table></div>
 <h3>Running now</h3>
+{{if .Rescan}}<p><strong>Rescan of all mounts:</strong> {{.Rescan}}</p>{{end}}
+{{if .Transfers}}<div class="table-wrap slm-table"><table class="data-table"><thead><tr><th>User</th><th>Transfer</th><th>Items</th><th>Files</th><th>Data</th></tr></thead><tbody>
+{{range .Transfers}}<tr><td data-label="User">{{.User}}</td><td data-label="Transfer">{{.Op}}</td><td data-label="Items">{{.Items}}</td><td data-label="Files">{{.Files}}</td><td data-label="Data">{{.Data}}</td></tr>{{end}}
+</tbody></table></div>{{end}}
 {{if .Active}}<div class="table-wrap slm-table"><table class="data-table"><thead><tr><th>Job</th><th>File</th><th>Size</th><th>Storage</th><th>Attempt</th></tr></thead><tbody>
 {{range .Active}}<tr><td data-label="Job">{{.ID}} {{.Action}}</td><td data-label="File">{{.Path}}</td><td data-label="Size">{{.Size}}</td><td data-label="Storage">{{.Destination}}</td><td data-label="Attempt">{{.Attempts}}</td></tr>{{end}}
-</tbody></table></div>{{else}}<p class="muted">No jobs are running.</p>{{end}}
+</tbody></table></div>{{else}}<p class="muted">{{if or .Rescan .Transfers}}No mirror or tier jobs are running.{{else}}No jobs are running.{{end}}</p>{{end}}
 {{if .Errors}}<h3>Latest errors</h3><ul>{{range .Errors}}<li>Job {{.ID}}, storage {{.Destination}}, {{.Path}}: {{.Error}}</li>{{end}}</ul>{{end}}
 <h3>Server</h3>
 <p>Goroutines {{.Goroutines}} · database connections {{.DBInUse}} in use of {{.DBOpen}} open</p>

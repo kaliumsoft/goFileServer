@@ -101,7 +101,11 @@ func publish(ctx context.Context, tx *db.Tx, job *Job, dst storage.Backend, writ
 	if err := tx.Lock(ctx, job.DestinationID); err != nil {
 		return "", err
 	}
-	key := job.ObjectKey
+	// The source may have been renamed while this job copied it: take the key as it is now.
+	var key string
+	if err := tx.QueryRow(ctx, "SELECT object_key FROM slm_jobs WHERE id=?", job.ID).Scan(&key); err != nil {
+		return "", err
+	}
 	rows, err := tx.Query(ctx, `SELECT DISTINCT generation_id FROM slm_copies WHERE storage_id=? AND object_key=? AND generation_id<>?`, job.DestinationID, key, job.GenerationID)
 	if err != nil {
 		return "", err

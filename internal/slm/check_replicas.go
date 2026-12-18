@@ -29,7 +29,7 @@ func (w Worker) checkReplicas(ctx context.Context) {
 			return
 		case <-ticker.C:
 			next, err := w.checkReplicaPage(ctx, cursor)
-			if err != nil {
+			if err != nil && ctx.Err() == nil {
 				slog.Warn("mirror replica scan", "err", err)
 			}
 			cursor = next
@@ -37,7 +37,7 @@ func (w Worker) checkReplicas(ctx context.Context) {
 			// A full read-back catches same-size corruption that a stat cannot see.
 			var err error
 			sampleCursor, err = w.sampleReplica(ctx, sampleCursor)
-			if err != nil {
+			if err != nil && ctx.Err() == nil {
 				slog.Warn("mirror replica sample", "err", err)
 			}
 		}
@@ -52,7 +52,7 @@ func (w Worker) checkReplicaPage(ctx context.Context, after int64) (int64, error
  JOIN slm_policy_destinations d ON d.policy_id=j.policy_id AND d.storage_id=b.storage_id AND d.prefix=j.destination_prefix
  JOIN slm_policies p ON p.id=j.policy_id
  WHERE b.id>? AND b.state='verified' AND j.action='copy' AND p.enabled AND p.action='mirror'
- AND p.revision=p.approved_revision ORDER BY b.id LIMIT ?`, after, checkPageSize)
+ AND p.approved_revision IS NOT NULL ORDER BY b.id LIMIT ?`, after, checkPageSize)
 	if err != nil {
 		return after, err
 	}
@@ -99,10 +99,10 @@ func (w Worker) sampleReplica(ctx context.Context, after int64) (int64, error) {
 	var key, want string
 	err := w.Queue.DB.QueryRow(ctx, `SELECT b.id,b.storage_id,b.object_key,g.size,g.sha256
  FROM slm_copies b JOIN slm_generations g ON g.id=b.generation_id
- WHERE b.id>? AND b.state='verified' AND g.sha256<>''
+ WHERE b.id>? AND b.state='verified' AND b.deleted_at=0 AND g.sha256<>''
  AND EXISTS(SELECT 1 FROM slm_jobs j JOIN slm_policies p ON p.id=j.policy_id JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=b.storage_id AND d.prefix=j.destination_prefix
   WHERE j.generation_id=b.generation_id AND j.destination_id=b.storage_id AND j.object_key=b.object_key AND j.action='copy'
-  AND p.enabled AND p.action='mirror' AND p.revision=p.approved_revision)
+  AND p.enabled AND p.action='mirror' AND p.approved_revision IS NOT NULL)
  ORDER BY b.id LIMIT 1`, after).Scan(&id, &sid, &key, &size, &want)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil

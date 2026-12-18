@@ -370,6 +370,19 @@ func (s *jobSet) forUser(uid int64) []job {
 	return out
 }
 
+// running copies every user's unfinished transfers, including those waiting for a slot.
+func (s *jobSet) running() []job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []job
+	for _, j := range s.jobs {
+		if j.State == "running" {
+			out = append(out, *j)
+		}
+	}
+	return out
+}
+
 func (s *jobSet) dismiss(uid int64, id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

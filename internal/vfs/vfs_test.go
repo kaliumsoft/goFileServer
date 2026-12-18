@@ -241,6 +241,69 @@ func TestAdminMounts(t *testing.T) {
 	}
 }
 
+func TestPerUserMount(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	f.must(f.s.AddMount(f.ctx, "Private", filepath.Join(dir, "{username}"), "all", "", false, false))
+	if !f.visible(f.a, "Private") || !f.visible(f.b, "Private") {
+		t.Fatal("per-user mount missing")
+	}
+	for _, u := range []*users.User{f.a, f.b} {
+		_, _, err := f.s.Put(f.ctx, u, "Private/"+u.Username+".txt", strings.NewReader("x"), 1, 0, "", Conditions{})
+		f.must(err)
+	}
+	if f.visible(f.b, "Private/alice.txt") {
+		t.Fatal("bob sees alice's file")
+	}
+	ms, err := f.s.Mounts(f.ctx)
+	f.must(err)
+	if len(ms) != 1 || ms[0].Path != filepath.Join(dir, "{username}") {
+		t.Fatalf("mount not shown as entered: %+v", ms)
+	}
+	// One storage at the base folder holds everyone's files.
+	for _, p := range []string{"alice/alice.txt", "bob/bob.txt"} {
+		if _, err := f.s.Files.Get(f.ctx, ms[0].StorageID, p); err != nil {
+			t.Fatal(p, err)
+		}
+	}
+
+	// The storage is shared, its trash is not.
+	n, err := f.s.Stat(f.ctx, f.a, "Private/alice.txt")
+	f.must(err)
+	f.must(f.s.Delete(f.ctx, f.a, "Private/alice.txt", Conditions{}))
+	bobs, err := f.s.TrashItems(f.ctx, f.b)
+	f.must(err)
+	mine, err := f.s.TrashItems(f.ctx, f.a)
+	f.must(err)
+	if len(bobs) != 0 || len(mine) != 1 {
+		t.Fatalf("trash: bob sees %d, alice %d", len(bobs), len(mine))
+	}
+	if _, err := f.s.RestoreTrash(f.ctx, f.b, mine[0].ID); err == nil {
+		t.Fatal("bob restored alice's file")
+	}
+	if err := f.s.PurgeTrash(f.ctx, f.b, mine[0].ID); err == nil {
+		t.Fatal("bob purged alice's file")
+	}
+	if e, err := f.s.RestoreTrash(f.ctx, f.a, mine[0].ID); err != nil || e.ID != n.Entry.ID {
+		t.Fatal(e, err)
+	}
+
+	// An edit applies at once and keeps the files.
+	f.must(f.s.UpdateMount(f.ctx, ms[0].ID, "Mine", ms[0].Path, "user", "alice", true, false))
+	if !f.visible(f.a, "Mine/alice.txt") || f.visible(f.a, "Private") || f.visible(f.b, "Mine") {
+		t.Fatal("update not applied")
+	}
+	if after, _ := f.s.Mounts(f.ctx); after[0].StorageID != ms[0].StorageID {
+		t.Fatal("edit replaced the storage")
+	}
+	if err := f.s.UpdateMount(f.ctx, ms[0].ID, "Mine", ms[0].Path, "all", "", false, true); !errors.Is(err, ErrInvalidMount) {
+		t.Fatalf("SLM-only per-user mount accepted: %v", err)
+	}
+	if err := f.s.AddMount(f.ctx, "Disk", "/{username}", "all", "", false, false); !errors.Is(err, ErrInvalidMount) {
+		t.Fatalf("whole disk as storage accepted: %v", err)
+	}
+}
+
 func TestAddS3MountValidation(t *testing.T) {
 	f := newFixture(t)
 	for _, bad := range []S3Mount{{}, {Endpoint: "https://s3.example.com", Bucket: "b"}, {Endpoint: "s3.example.com"}, {Endpoint: "a b", Bucket: "b"}} {
@@ -1055,5 +1118,30 @@ func TestHiddenMirrorGroup(t *testing.T) {
 	f.must(f.s.AddMount(f.ctx, "Mirror", t.TempDir(), "group", "debuggers", true, true))
 	if f.visible(f.b, "Mirror") {
 		t.Fatal("group bypassed SLM restriction")
+	}
+}
+
+func TestPerUserGroupMount(t *testing.T) {
+	f := newFixture(t)
+	var gid int64
+	f.must(f.d.QueryRow(f.ctx, `INSERT INTO groups (name) VALUES ('staff') RETURNING id`).Scan(&gid))
+	member := func(q string) {
+		_, err := f.d.Exec(f.ctx, q, gid, f.a.ID)
+		f.must(err)
+	}
+	member(`INSERT INTO group_members (group_id, user_id) VALUES (?, ?)`)
+	f.must(f.s.AddMount(f.ctx, "Private", filepath.Join(t.TempDir(), "u-{username}", "files"), "group", "staff", false, false))
+	_, _, err := f.s.Put(f.ctx, f.a, "Private/a.txt", strings.NewReader("x"), 1, 0, "", Conditions{})
+	f.must(err)
+	if f.visible(f.b, "Private") {
+		t.Fatal("mount leaked outside its group")
+	}
+	member(`DELETE FROM group_members WHERE group_id = ? AND user_id = ?`)
+	if f.visible(f.a, "Private") {
+		t.Fatal("mount still visible after leaving the group")
+	}
+	member(`INSERT INTO group_members (group_id, user_id) VALUES (?, ?)`)
+	if !f.visible(f.a, "Private/a.txt") {
+		t.Fatal("files gone after rejoining the group")
 	}
 }

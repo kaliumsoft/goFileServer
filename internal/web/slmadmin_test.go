@@ -61,7 +61,7 @@ func TestSLMAdminEditsPolicyAndRemovesPendingPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	var policyID int64
-	if err := e.files.DB.QueryRow(t.Context(), `INSERT INTO slm_policies (revision, enabled, priority, path_prefix, glob, exclude_json, size_gte, action, selector_json, minimum_copies, grace_days) VALUES (1, TRUE, 0, 'old', '', '[]', 0, 'tier', '{}', 1, 14) RETURNING id`).Scan(&policyID); err != nil {
+	if err := e.files.DB.QueryRow(t.Context(), `INSERT INTO slm_policies (revision, enabled, priority, path_prefix, glob, exclude_json, size_gte, action, selector_json, minimum_copies, grace_days, trash_days) VALUES (1, TRUE, 0, 'old', '', '[]', 0, 'tier', '{}', 1, 14, 0) RETURNING id`).Scan(&policyID); err != nil {
 		t.Fatal(err)
 	}
 	r := httptest.NewRequest("POST", "http://example.test/api/admin/slm/policies/"+strconv.FormatInt(policyID, 10), strings.NewReader("action=mirror&glob=*.jpg&priority=2&minimum_copies=1&grace_days=14&destination_storage_id=1"))
@@ -76,6 +76,10 @@ func TestSLMAdminEditsPolicyAndRemovesPendingPreview(t *testing.T) {
 	var glob, prefix string
 	if err := e.files.DB.QueryRow(t.Context(), `SELECT glob, path_prefix FROM slm_policies WHERE id = ?`, policyID).Scan(&glob, &prefix); err != nil || glob != "*.jpg" || prefix != "" {
 		t.Fatalf("edited policy: glob=%q prefix=%q err=%v", glob, prefix, err)
+	}
+	var trashDays int
+	if err := e.files.DB.QueryRow(t.Context(), `SELECT trash_days FROM slm_policies WHERE id = ?`, policyID).Scan(&trashDays); err != nil || trashDays != 0 {
+		t.Fatalf("an edit without trash_days changed it to %d: %v", trashDays, err)
 	}
 	var planID int64
 	if err := e.files.DB.QueryRow(t.Context(), `INSERT INTO slm_plans (policy_id, policy_revision, scope_digest, summary) VALUES (?, 1, 'digest', '[]') RETURNING id`, policyID).Scan(&planID); err != nil {

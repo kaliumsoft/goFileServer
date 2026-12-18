@@ -3,6 +3,7 @@ package slm
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -24,25 +25,57 @@ type healthValue struct {
 	at           time.Time
 	health       string
 	destinations []string
+	retained     []Retained
 }
 
 var healthCache sync.Map // healthKey -> healthValue
 
+var healthRefreshing sync.Map // healthKey -> in progress
+
+// cachedMirrorHealth fills the health and retained copies of a mirror. Both read every file, so only the first
+// request waits for them: afterwards an old value is shown while one refresh runs in the background.
 func cachedMirrorHealth(ctx context.Context, d *db.DB, p *Policy) error {
 	key := healthKey{d, p.ID, p.Revision, p.Enabled, p.ScanError}
 	if v, ok := healthCache.Load(key); ok {
-		if c := v.(healthValue); time.Since(c.at) < healthTTL && len(c.destinations) == len(p.Destinations) {
-			p.Health = c.health
+		if c := v.(healthValue); len(c.destinations) == len(p.Destinations) {
+			p.Health, p.Retained = c.health, c.retained
 			for i := range p.Destinations {
 				p.Destinations[i].Health = c.destinations[i]
+			}
+			if _, busy := healthRefreshing.LoadOrStore(key, true); time.Since(c.at) >= healthTTL && !busy {
+				copied := *p
+				copied.Destinations = append([]Destination(nil), p.Destinations...)
+				go func() {
+					defer healthRefreshing.Delete(key)
+					if err := storeHealth(context.WithoutCancel(ctx), d, key, &copied); err != nil {
+						slog.Warn("mirror health", "policy", copied.ID, "err", err)
+					}
+				}()
+			} else if !busy {
+				healthRefreshing.Delete(key)
 			}
 			return nil
 		}
 	}
+	return storeHealth(ctx, d, key, p)
+}
+
+func storeHealth(ctx context.Context, d *db.DB, key healthKey, p *Policy) error {
 	if err := populateMirrorHealth(ctx, d, p); err != nil {
 		return err
 	}
-	c := healthValue{at: time.Now(), health: p.Health}
+	var err error
+	if p.Retained, err = retainedCopies(ctx, d, *p); err != nil {
+		return err
+	}
+	var copies, bytes int64
+	for _, r := range p.Retained {
+		copies, bytes = copies+r.Copies, bytes+r.Bytes
+	}
+	if copies > 0 {
+		p.Health += fmt.Sprintf(" · %d retained replicas (%d bytes)", copies, bytes)
+	}
+	c := healthValue{at: time.Now(), health: p.Health, retained: p.Retained}
 	for _, dst := range p.Destinations {
 		c.destinations = append(c.destinations, dst.Health)
 	}

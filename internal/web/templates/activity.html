@@ -9,6 +9,6 @@
 {{range .Rows}}<tr><td class="file-meta nowrap">{{.When}}</td><td class="nowrap">{{.Who}}</td><td class="nowrap">{{.What}}</td><td class="file-meta">{{.Path}}</td></tr>{{end}}
 </tbody></table>
 {{else}}<div class="empty-state"><h2>{{if .Q}}Nothing matches “{{.Q}}”{{if or .Next .Prev}} here{{end}}{{else}}No activity yet{{end}}</h2><p class="muted">{{if and .Q (or .Next .Prev)}}Only part of your activity was searched. Use Older or Newer to search further. {{end}}{{if .Q}}<a href="{{.BasePath}}/activity">Clear the search</a>{{else}}Changes you and others make to your files show up here.{{end}}</p></div>{{end}}
-{{if or .Next .Prev}}<p class="pager">{{if .Prev}}<a class="button secondary" href="{{.BasePath}}/activity?after={{.Prev}}{{if .Q}}&amp;q={{.Q | urlq}}{{end}}">← Newer</a>{{end}} {{if .Next}}<a class="button secondary" href="{{.BasePath}}/activity?before={{.Next}}{{if .Q}}&amp;q={{.Q | urlq}}{{end}}">Older →</a>{{end}}</p>{{end}}
+{{if or .Next .Prev}}<p class="pager">{{if .Prev}}<a class="button secondary" href="{{.BasePath}}/activity?after={{.Prev}}{{if .Q}}&amp;q={{.Q}}{{end}}">← Newer</a>{{end}} {{if .Next}}<a class="button secondary" href="{{.BasePath}}/activity?before={{.Next}}{{if .Q}}&amp;q={{.Q}}{{end}}">Older →</a>{{end}}</p>{{end}}
 </section>
 {{template "foot"}}

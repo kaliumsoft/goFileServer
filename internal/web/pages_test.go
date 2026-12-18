@@ -240,6 +240,12 @@ func TestAdminHappyPaths(t *testing.T) {
 	if c := post("/admin/mounts/rescan"); c != http.StatusSeeOther {
 		t.Fatalf("rescan all: %d", c)
 	}
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(e.request("GET", "/admin?tab=mounts", nil, true).Body.String(), "Finished, folders read:"); {
+		if time.Now().After(deadline) {
+			t.Fatal("background rescan did not finish")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	post("/admin/mounts/" + mid + "/delete")
 	if w := e.request("POST", "/admin/mounts", strings.NewReader("point=Scan&root="+url.QueryEscape(dir2)+"&scope=all&scan=on"), true); !strings.Contains(w.Header().Get("Location"), "scanned=2") {
 		t.Fatalf("scan on add: %d %q", w.Code, w.Header().Get("Location"))

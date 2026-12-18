@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"path"
+	"slices"
 	"strings"
 
 	"ncclone/internal/files"
@@ -80,7 +81,8 @@ func canRestore(u *users.User, t *files.TrashEntry, roots []root) bool {
 		return t.OwnerID == u.ID
 	}
 	for _, r := range roots {
-		if r.sid == t.StorageID && r.permissions&Delete != 0 && (strings.HasPrefix(r.key, "m") || t.OwnerID == u.ID) {
+		// A per-user mount shares one storage, so only what was deleted from the user's own folder counts.
+		if r.sid == t.StorageID && r.permissions&Delete != 0 && (strings.HasPrefix(r.key, "m") && beneath(t.OriginalPath, r.physical) || strings.HasPrefix(r.key, "s") && t.OwnerID == u.ID) {
 			return true
 		}
 	}
@@ -94,7 +96,15 @@ func (s *Service) TrashItems(ctx context.Context, u *users.User) ([]files.TrashE
 	if err != nil {
 		return nil, err
 	}
-	return s.Files.TrashItems(ctx, u.ID, sids...)
+	items, err := s.Files.TrashItems(ctx, u.ID, sids...)
+	if err != nil {
+		return nil, err
+	}
+	roots, err := s.roots(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(items, func(t files.TrashEntry) bool { return t.OwnerID != u.ID && !canRestore(u, &t, roots) }), nil
 }
 
 // RestoreTrash puts a trash item back. Allowed for the user's own items, and for any item of a mount the user may delete in.
@@ -142,6 +152,26 @@ func (s *Service) Versions(ctx context.Context, u *users.User, p string) (*Node,
 	}
 	v, err := s.Files.Versions(ctx, n.Entry.ID)
 	return n, v, err
+}
+
+// DeleteVersion needs Delete on the file; the version must belong to that file.
+func (s *Service) DeleteVersion(ctx context.Context, u *users.User, p string, versionID int64) error {
+	unlock, lerr := s.lockPaths(ctx, u, p)
+	if lerr != nil {
+		return lerr
+	}
+	defer unlock()
+	n, err := s.Stat(ctx, u, p)
+	if err != nil {
+		return err
+	}
+	if n.Entry.IsDir {
+		return files.ErrIsDir
+	}
+	if n.Permissions&Delete == 0 {
+		return ErrForbidden
+	}
+	return s.Files.DeleteVersion(ctx, n.Entry.ID, versionID)
 }
 
 // RestoreVersion needs Update on the file; the version must belong to that file.

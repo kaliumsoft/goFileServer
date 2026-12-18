@@ -35,6 +35,7 @@ type slmPolicyInput struct {
 	SizeGTE           int64             `json:"size_gte"`
 	MinimumCopies     int               `json:"minimum_copies"`
 	GraceDays         int               `json:"grace_days"`
+	TrashDays         *int              `json:"trash_days"` // absent = 30 when new, unchanged when edited
 	AutoRecover       bool              `json:"auto_recover"`
 }
 
@@ -298,6 +299,9 @@ func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
 		in.SizeGTE, _ = strconv.ParseInt(r.FormValue("size_gte"), 10, 64)
 		in.MinimumCopies, _ = strconv.Atoi(r.FormValue("minimum_copies"))
 		in.GraceDays, _ = strconv.Atoi(r.FormValue("grace_days"))
+		if v, err := strconv.Atoi(r.FormValue("trash_days")); err == nil {
+			in.TrashDays = &v
+		}
 		if in.Action == "mirror" && (r.PostForm.Has("destination_role") || len(r.PostForm["destination_storage_id"]) > 1) {
 			ids, prefixes, roles := r.PostForm["destination_storage_id"], r.PostForm["destination_prefix"], r.PostForm["destination_role"]
 			if len(ids) != len(prefixes) || len(ids) != len(roles) {
@@ -346,7 +350,18 @@ func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "destination storage is required for mirror and tier policies", http.StatusBadRequest)
 		return
 	}
-	p, err := slm.SavePolicy(r.Context(), h.Files.DB, slm.Policy{Destinations: in.Destinations, ID: in.ID, Action: in.Action, SourceScope: in.SourceScope, Priority: in.Priority, StorageID: in.StorageID, DestinationID: in.DestinationID, DestinationPrefix: in.DestinationPrefix, PathPrefix: in.PathPrefix, Glob: in.Glob, SizeGTE: in.SizeGTE, MinimumCopies: in.MinimumCopies, GraceDays: in.GraceDays, AutoRecover: in.AutoRecover})
+	trashDays := 30
+	if in.TrashDays != nil {
+		trashDays = *in.TrashDays
+	} else if in.ID != 0 { // an edit that does not say keeps what is set
+		old, err := slm.LoadPolicy(r.Context(), h.Files.DB, in.ID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		trashDays = old.TrashDays
+	}
+	p, err := slm.SavePolicy(r.Context(), h.Files.DB, slm.Policy{TrashDays: trashDays, Destinations: in.Destinations, ID: in.ID, Action: in.Action, SourceScope: in.SourceScope, Priority: in.Priority, StorageID: in.StorageID, DestinationID: in.DestinationID, DestinationPrefix: in.DestinationPrefix, PathPrefix: in.PathPrefix, Glob: in.Glob, SizeGTE: in.SizeGTE, MinimumCopies: in.MinimumCopies, GraceDays: in.GraceDays, AutoRecover: in.AutoRecover})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
