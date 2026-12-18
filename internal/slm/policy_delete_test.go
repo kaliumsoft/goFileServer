@@ -52,10 +52,39 @@ func TestCleanupDestinationSharedGeneration(t *testing.T) {
 	if err := cleanup("live"); err == nil {
 		t.Fatal("accepted configured target")
 	}
+	retained := func() []Retained {
+		t.Helper()
+		current, err := LoadPolicy(f.ctx, f.d, p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := retainedCopies(f.ctx, f.d, current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if r := retained(); len(r) != 1 || r[0].StorageID != f.destA || r[0].Prefix != "old" || r[0].Copies != 1 || r[0].Bytes != 5 {
+		t.Fatalf("retained = %+v", r)
+	}
 	for range 2 {
 		if err := cleanup("old"); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if r := retained(); len(r) != 0 {
+		t.Fatalf("queued deletes still listed: %+v", r)
+	}
+	// A failed delete is listed again, and Delete queues it again.
+	exec(`UPDATE slm_jobs SET state='failed' WHERE action='break'`)
+	if r := retained(); len(r) != 1 {
+		t.Fatalf("failed delete not listed: %+v", r)
+	}
+	if err := cleanup("old"); err != nil {
+		t.Fatal(err)
+	}
+	if r := retained(); len(r) != 0 {
+		t.Fatalf("failed delete not queued again: %+v", r)
 	}
 	check := func() error {
 		return f.d.InTx(f.ctx, func(tx *db.Tx) error {

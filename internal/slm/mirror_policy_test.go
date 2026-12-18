@@ -2,6 +2,7 @@ package slm
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -214,4 +215,43 @@ func mirrorTestEntries(ctx context.Context, d *db.DB) ([]files.Entry, error) {
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+func TestEnqueueApprovedPlanAcrossBatches(t *testing.T) {
+	defer func(n int) { insertBatch = n }(insertBatch)
+	insertBatch = 2
+	f := newMirrorFixture(t)
+	for i := range 5 {
+		f.put(t, fmt.Sprintf("%d.txt", i), "hello", 10)
+	}
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", SourceScope: "any", Destinations: []Destination{
+		{StorageID: f.destA, Priority: 1, Role: "required"}, {StorageID: f.destB, Priority: 2, Role: "secondary"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := mirrorTestEntries(f.ctx, f.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := CreatePlan(f.ctx, f.d, p, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ApprovePlan(f.ctx, f.d, plan.ID, p, entries, 1); err != nil {
+		t.Fatal(err)
+	}
+	// The second call must not add anything.
+	for range 2 {
+		if err := EnqueueApprovedPlan(f.ctx, f.d, plan.ID); err != nil {
+			t.Fatal(err)
+		}
+		var jobs, generations, shared int
+		if err := f.d.QueryRow(f.ctx, `SELECT (SELECT COUNT(*) FROM slm_jobs), (SELECT COUNT(*) FROM slm_generations),
+			(SELECT COUNT(*) FROM (SELECT generation_id FROM slm_jobs GROUP BY generation_id HAVING COUNT(DISTINCT destination_id) = 2) x)`).Scan(&jobs, &generations, &shared); err != nil {
+			t.Fatal(err)
+		}
+		if jobs != 10 || generations != 5 || shared != 5 {
+			t.Fatalf("jobs=%d generations=%d shared=%d, want 10, 5, 5", jobs, generations, shared)
+		}
+	}
 }

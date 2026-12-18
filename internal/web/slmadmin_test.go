@@ -117,7 +117,7 @@ func TestSLMAdminMirrorDestinations(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := e.request("GET", "/admin?tab=slm", nil, true)
-	for _, part := range []string{`value="two"`, `value="optional" selected`, `/cleanup`, `Add destination`} {
+	for _, part := range []string{`value="two"`, `value="optional" selected`, `Add destination`} {
 		if !strings.Contains(page.Body.String(), part) {
 			t.Errorf("missing %s", part)
 		}
@@ -130,6 +130,27 @@ func TestSLMAdminMirrorDestinations(t *testing.T) {
 	var count int
 	if err := e.files.DB.QueryRow(t.Context(), `SELECT COUNT(*) FROM slm_policy_destinations WHERE policy_id=? AND role='required' AND ((priority=1 AND storage_id=92) OR (priority=2 AND storage_id=91))`, id).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("reordered destinations: %d %v", count, err)
+	}
+	// A removed destination that still holds a copy gets its own Delete form.
+	for _, q := range []string{
+		`INSERT INTO slm_generations (id, size, sha256, created_at, state) VALUES (900, 5, '', 1, 'ready')`,
+		`INSERT INTO slm_jobs (dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run, object_key, policy_id, destination_prefix)
+			SELECT 'gone', 900, 'copy', 91, 1, 'done', 0, 'gone/a', ?, 'gone'`,
+		`INSERT INTO slm_copies (generation_id, storage_id, object_key, object_version, role, state) VALUES (900, 91, 'gone/a', '', 'replica', 'verified')`,
+	} {
+		var args []any
+		if strings.Contains(q, "?") {
+			args = append(args, id)
+		}
+		if _, err := e.files.DB.Exec(t.Context(), q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page = e.request("GET", "/admin?tab=slm", nil, true)
+	for _, part := range []string{`/cleanup`, `value="gone"`, `1 copy, 5 bytes`, `1 retained replicas (5 bytes)`} {
+		if !strings.Contains(page.Body.String(), part) {
+			t.Errorf("missing %s", part)
+		}
 	}
 }
 

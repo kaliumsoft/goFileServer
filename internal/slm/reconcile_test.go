@@ -147,7 +147,7 @@ func TestWorkerReconcilesOnStartup(t *testing.T) {
 				t.Fatal(n, err)
 			}
 			policies, err := ListAllPolicies(f.ctx, f.d)
-			if err != nil || len(policies) != 1 || !strings.Contains(policies[0].Health, "1 retained replicas (3 bytes)") {
+			if err != nil || len(policies) != 1 || strings.Contains(policies[0].Health, "retained") || len(policies[0].Retained) != 0 {
 				t.Fatal(policies, err)
 			}
 			return

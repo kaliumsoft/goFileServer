@@ -26,6 +26,7 @@ type Policy struct {
 	ApprovedRevision, Cursor, LastScan int64
 	ScanError                          string
 	Health                             string
+	Retained                           []Retained // copies left on removed destinations
 	Breaking                           string
 	Deleting                           bool
 	Deleted                            bool

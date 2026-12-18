@@ -37,9 +37,47 @@ func CleanupDestination(ctx context.Context, d *db.DB, policyID, storageID int64
  FROM slm_copies c JOIN slm_jobs j ON j.generation_id=c.generation_id AND j.destination_id=c.storage_id AND j.object_key=c.object_key
  WHERE j.policy_id=? AND j.action='copy' AND j.destination_id=? AND j.destination_prefix=? AND c.role='replica' AND c.state='verified'
  GROUP BY c.id,c.generation_id,c.storage_id,c.object_key,j.policy_id,j.destination_prefix
- ON CONFLICT(dedupe_key) DO NOTHING`, policyID, storageID, prefix)
+ ON CONFLICT(dedupe_key) DO UPDATE SET state='pending',next_run=0,attempts=0,finished_at=0 WHERE slm_jobs.state='failed'`, policyID, storageID, prefix)
 		return err
 	})
+}
+
+// Retained is one removed destination that still holds verified copies.
+type Retained struct {
+	StorageID     int64
+	Prefix        string
+	Copies, Bytes int64
+}
+
+// retainedCopies lists what CleanupDestination could delete for p: copies on destinations p no longer has.
+// Copies with a queued delete are left out.
+func retainedCopies(ctx context.Context, d *db.DB, p Policy) ([]Retained, error) {
+	rows, err := d.Query(ctx, `SELECT k.destination_id, k.destination_prefix, COUNT(*), COALESCE(SUM(g.size),0)
+ FROM (SELECT DISTINCT generation_id, destination_id, destination_prefix, object_key FROM slm_jobs WHERE policy_id=? AND action='copy') k
+ JOIN slm_copies c ON c.generation_id=k.generation_id AND c.storage_id=k.destination_id AND c.object_key=k.object_key
+ JOIN slm_generations g ON g.id=c.generation_id
+ WHERE c.role='replica' AND c.state='verified' AND NOT EXISTS(SELECT 1 FROM slm_jobs b WHERE b.generation_id=c.generation_id
+ AND b.destination_id=c.storage_id AND b.object_key=c.object_key AND b.action='break' AND b.state IN ('pending','running'))
+ GROUP BY k.destination_id, k.destination_prefix ORDER BY k.destination_id, k.destination_prefix`, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	configured := map[fileKey]bool{}
+	for _, t := range p.targets() {
+		configured[fileKey{t.StorageID, t.Prefix}] = true
+	}
+	var out []Retained
+	for rows.Next() {
+		var r Retained
+		if err := rows.Scan(&r.StorageID, &r.Prefix, &r.Copies, &r.Bytes); err != nil {
+			return nil, err
+		}
+		if !configured[fileKey{r.StorageID, r.Prefix}] {
+			out = append(out, r)
+		}
+	}
+	return out, rows.Err()
 }
 
 // Call after locking the policy row and before inserting its destinations.

@@ -124,11 +124,12 @@ func scanPage(ctx context.Context, d *db.DB, p Policy, change *files.Change, aft
 			if err := rows.Err(); err != nil {
 				return err
 			}
-			for _, e := range pending {
-				key := fmt.Sprintf("mirror:%d:%d:%d:%s:%s", p.ID, p.Revision, e.ID, e.ETag, e.Path)
-				if err := insertCopy(ctx, tx, p, e, key); err != nil {
-					return err
-				}
+			items := make([]copyItem, len(pending))
+			for i, e := range pending {
+				items[i] = copyItem{e, fmt.Sprintf("mirror:%d:%d:%d:%s:%s", p.ID, p.Revision, e.ID, e.ETag, e.Path)}
+			}
+			if err := insertCopies(ctx, tx, p, items); err != nil {
+				return err
 			}
 		}
 		if change != nil {
