@@ -234,10 +234,16 @@ details[open] > summary .chev { transform: rotate(90deg); }
 .table-wrap.slm-table { margin-bottom: var(--space-6); }
 .slm-table .data-table { background: var(--color-surface); }
 .slm-jobs table { min-width: 58rem; }
+/* Table cells break anywhere; a status must keep its words whole. */
+:is(.slm-table, .slm-jobs) .badge { white-space: nowrap; }
+:is(.slm-table, .slm-jobs) td[data-label="Status"] { overflow-wrap: normal; }
 .slm-table small, .slm-jobs small { display: block; margin-top: .35rem; color: var(--color-text-muted); }
 .slm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .slm-actions button { padding: .55rem .75rem; }
 .slm-actions summary { cursor: pointer; }
+button.busy::before { content: ""; display: inline-block; width: .85em; height: .85em; margin-right: .45em; vertical-align: -.1em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: busy-spin .8s linear infinite; }
+@keyframes busy-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { button.busy::before { animation: none; } }
 .slm-new select, .slm-new input, .slm-new .field { min-width: 0; max-width: 100%; }
 @media (max-width: 960px) {
   .slm-table :is(table, tbody, tr) { display: block; }

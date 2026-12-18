@@ -4,10 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path"
 	"sort"
+	"strings"
 	"time"
 
 	"ncclone/internal/db"
@@ -49,30 +49,76 @@ func EnqueueApprovedPlan(ctx context.Context, d *db.DB, planID int64) error {
 		}
 		for _, dst := range policy.targets() {
 			policy.DestinationID, policy.DestinationPrefix = dst.StorageID, dst.Prefix
-			for _, decision := range decisions {
-				var e files.Entry
-				var owner int64
-				var covered bool
-				err := tx.QueryRow(ctx, candidates+" AND f.id=? AND f.storage_id=? AND f.path=?", policy.DestinationID, policy.DestinationPrefix, policy.ID, policy.ID, policy.DestinationID, policy.DestinationPrefix, decision.EntryID, decision.Storage, decision.Path).Scan(&e.ID, &e.StorageID, &e.Path, &e.Size, &e.MTime, &e.ETag, &owner, &covered)
-				if err != nil {
-					return err
-				}
-				if policy.Action == "mirror" {
-					if owner != 0 {
-						return fmt.Errorf("%s already mirrored by policy %d", e.Path, owner)
-					}
-					if covered {
-						continue
-					}
-				}
-				key := fmt.Sprintf("slm-plan-%d-%d", planID, e.ID)
-				if err := insertCopy(ctx, tx, policy, e, key); err != nil {
+			for _, chunk := range chunks(decisions) {
+				if err := enqueueDecisions(ctx, tx, policy, planID, chunk); err != nil {
 					return err
 				}
 			}
 		}
 		return nil
 	})
+}
+
+// insertBatch bounds one multi-row statement, well under both drivers' parameter limits.
+var insertBatch = 500
+
+func chunks[T any](all []T) [][]T {
+	var out [][]T
+	for len(all) > insertBatch {
+		out, all = append(out, all[:insertBatch]), all[insertBatch:]
+	}
+	if len(all) > 0 {
+		out = append(out, all)
+	}
+	return out
+}
+
+// marks returns n copies of group as a comma separated list.
+func marks(group string, n int) string { return strings.TrimSuffix(strings.Repeat(group+",", n), ",") }
+
+func enqueueDecisions(ctx context.Context, tx *db.Tx, p Policy, planID int64, decisions []Decision) error {
+	args := []any{p.DestinationID, p.DestinationPrefix, p.ID, p.ID, p.DestinationID, p.DestinationPrefix}
+	for _, d := range decisions {
+		args = append(args, d.EntryID)
+	}
+	rows, err := tx.Query(ctx, candidates+" AND f.id IN ("+marks("?", len(decisions))+")", args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type candidate struct {
+		e       files.Entry
+		owner   int64
+		covered bool
+	}
+	found := map[int64]candidate{}
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.e.ID, &c.e.StorageID, &c.e.Path, &c.e.Size, &c.e.MTime, &c.e.ETag, &c.owner, &c.covered); err != nil {
+			return err
+		}
+		found[c.e.ID] = c
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var items []copyItem
+	for _, d := range decisions {
+		c, ok := found[d.EntryID]
+		if !ok || c.e.StorageID != d.Storage || c.e.Path != d.Path {
+			return sql.ErrNoRows // the file changed since the plan was built
+		}
+		if p.Action == "mirror" {
+			if c.owner != 0 {
+				return fmt.Errorf("%s already mirrored by policy %d", c.e.Path, c.owner)
+			}
+			if c.covered {
+				continue
+			}
+		}
+		items = append(items, copyItem{c.e, fmt.Sprintf("slm-plan-%d-%d", planID, c.e.ID)})
+	}
+	return insertCopies(ctx, tx, p, items)
 }
 
 // Serialize ownership decisions across policies sharing a destination.
@@ -113,10 +159,29 @@ const activeCopies = ` FROM slm_generations g JOIN slm_jobs j ON j.generation_id
  AND j.policy_id IS NOT NULL AND (j.state IN ('pending','running') OR EXISTS(
  SELECT 1 FROM slm_copies c WHERE c.generation_id=j.generation_id AND c.storage_id=j.destination_id AND c.object_key=j.object_key AND c.state='verified'))`
 
-func mirrorOwner(ctx context.Context, d *db.DB, p Policy, sid int64, name string) (int64, error) {
-	var owner int64
-	err := d.QueryRow(ctx, "SELECT COALESCE(MIN(j.policy_id),0)"+activeCopies+" AND j.policy_id<>? AND g.source_storage_id=? AND g.source_path=?", p.DestinationID, p.DestinationPrefix, p.ID, sid, name).Scan(&owner)
-	return owner, err
+// mirrorOwners lists the files another policy already mirrors to p's current destination, with that policy.
+func mirrorOwners(ctx context.Context, d *db.DB, p Policy) (map[fileKey]int64, error) {
+	rows, err := d.Query(ctx, "SELECT g.source_storage_id, g.source_path, MIN(j.policy_id)"+activeCopies+
+		" AND j.policy_id<>? AND g.source_storage_id IS NOT NULL GROUP BY g.source_storage_id, g.source_path", p.DestinationID, p.DestinationPrefix, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	owners := map[fileKey]int64{}
+	for rows.Next() {
+		var k fileKey
+		var owner int64
+		if err := rows.Scan(&k.storage, &k.path, &owner); err != nil {
+			return nil, err
+		}
+		owners[k] = owner
+	}
+	return owners, rows.Err()
+}
+
+type fileKey struct {
+	storage int64
+	path    string
 }
 
 const candidates = `SELECT f.id,f.storage_id,f.path,f.size,f.mtime,f.etag,
@@ -127,34 +192,138 @@ const candidates = `SELECT f.id,f.storage_id,f.path,f.size,f.mtime,f.etag,
  AND ((j.state IN ('pending','running') AND j.policy_revision=(SELECT revision FROM slm_policies WHERE id=j.policy_id)) OR EXISTS(SELECT 1 FROM slm_copies c WHERE c.generation_id=j.generation_id AND c.storage_id=j.destination_id AND c.object_key=j.object_key AND c.state='verified')))
  FROM filecache f JOIN storages s ON s.id=f.storage_id WHERE NOT f.is_dir AND NOT s.slm_only`
 
-func insertCopy(ctx context.Context, tx *db.Tx, p Policy, e files.Entry, key string) error {
-	var generation int64
-	action, prefix, tag := "copy", "slm-mirror", e.ETag
-	if p.Action == "tier" {
-		action, prefix, tag = "tier", "slm-tier", ""
-	}
-	if p.Action == "mirror" {
-		key = fmt.Sprintf("%s:%d", key, p.DestinationID)
-		// Backfill new targets from the same file version without creating a new generation.
-		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(g.id),0) FROM slm_generations g
- WHERE g.source_storage_id=? AND g.source_path=? AND g.source_etag=? AND g.size=?
- AND EXISTS(SELECT 1 FROM slm_jobs j WHERE j.generation_id=g.id AND j.policy_id=? AND j.action='copy')`, e.StorageID, e.Path, tag, e.Size, p.ID).Scan(&generation); err != nil {
+// copyItem is one file to copy and the dedupe key of its job, before the destination suffix.
+type copyItem struct {
+	e   files.Entry
+	key string
+}
+
+// insertCopies queues a copy job to p's current destination for every item. Items must be distinct files.
+func insertCopies(ctx context.Context, tx *db.Tx, p Policy, items []copyItem) error {
+	for _, chunk := range chunks(items) {
+		if err := insertCopyChunk(ctx, tx, p, chunk); err != nil {
 			return err
 		}
 	}
-	if generation == 0 {
-		err := tx.QueryRow(ctx, `INSERT INTO slm_generations(size,sha256,created_at,state,source_storage_id,source_path,source_etag)
- SELECT ?,'',?,'ready',?,?,? WHERE NOT EXISTS(SELECT 1 FROM slm_jobs WHERE dedupe_key=?) RETURNING id`, e.Size, e.MTime, e.StorageID, e.Path, tag, key).Scan(&generation)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+	return nil
+}
+
+func insertCopyChunk(ctx context.Context, tx *db.Tx, p Policy, items []copyItem) error {
+	action, prefix := "copy", "slm-mirror"
+	if p.Action == "tier" {
+		action, prefix = "tier", "slm-tier"
+	}
+	tag := func(e files.Entry) string {
+		if p.Action == "tier" {
+			return ""
 		}
+		return e.ETag
+	}
+	keys := make([]string, len(items))
+	generations := map[fileKey]int64{}
+	// Backfill new targets from the same file version without creating a new generation.
+	// The scalar subquery and COALESCE keep PostgreSQL on the generation_id index: statistics are stale inside a
+	// large enqueue, and it otherwise walks every job of the policy for each chunk.
+	if p.Action == "mirror" {
+		args := []any{p.ID}
+		byID := map[int64]files.Entry{}
+		for i, it := range items {
+			keys[i] = fmt.Sprintf("%s:%d", it.key, p.DestinationID)
+			args = append(args, it.e.ID)
+			byID[it.e.ID] = it.e
+		}
+		rows, err := tx.Query(ctx, `SELECT f.id, g.source_etag, g.size, g.id FROM filecache f
+ JOIN slm_generations g ON g.source_storage_id=f.storage_id AND g.source_path=f.path
+ WHERE (SELECT COUNT(*) FROM slm_jobs j WHERE j.generation_id=g.id AND COALESCE(j.policy_id,0)=? AND j.action='copy')>0
+ AND f.id IN (`+marks("?", len(items))+`)`, args...)
 		if err != nil {
 			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var file, size, generation int64
+			var etag string
+			if err := rows.Scan(&file, &etag, &size, &generation); err != nil {
+				return err
+			}
+			e := byID[file]
+			k := fileKey{e.StorageID, e.Path}
+			if etag == e.ETag && size == e.Size && generation > generations[k] {
+				generations[k] = generation
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	} else {
+		for i, it := range items {
+			keys[i] = it.key
+		}
 	}
-	object := path.Join(p.DestinationPrefix, fmt.Sprintf("%s-%d-%s", prefix, generation, path.Base(e.Path)))
+	// A file without a generation gets one, unless its job is already queued.
+	var missing []any
+	for i, it := range items {
+		if generations[fileKey{it.e.StorageID, it.e.Path}] == 0 {
+			missing = append(missing, keys[i])
+		}
+	}
+	queued := map[string]bool{}
+	if len(missing) > 0 {
+		rows, err := tx.Query(ctx, `SELECT dedupe_key FROM slm_jobs WHERE dedupe_key IN (`+marks("?", len(missing))+`)`, missing...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				return err
+			}
+			queued[key] = true
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	var args []any
+	for i, it := range items {
+		if generations[fileKey{it.e.StorageID, it.e.Path}] == 0 && !queued[keys[i]] {
+			args = append(args, it.e.Size, it.e.MTime, it.e.StorageID, it.e.Path, tag(it.e))
+		}
+	}
+	if len(args) > 0 {
+		rows, err := tx.Query(ctx, `INSERT INTO slm_generations(size,sha256,created_at,state,source_storage_id,source_path,source_etag)
+ VALUES `+marks("(?,'',?,'ready',?,?,?)", len(args)/5)+` RETURNING id, source_storage_id, source_path`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			var k fileKey
+			if err := rows.Scan(&id, &k.storage, &k.path); err != nil {
+				return err
+			}
+			generations[k] = id
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	args = nil
+	for i, it := range items {
+		generation := generations[fileKey{it.e.StorageID, it.e.Path}]
+		if generation == 0 {
+			continue
+		}
+		object := path.Join(p.DestinationPrefix, fmt.Sprintf("%s-%d-%s", prefix, generation, path.Base(it.e.Path)))
+		args = append(args, keys[i], generation, action, p.DestinationID, p.Revision, object, p.ID, p.DestinationPrefix)
+	}
+	if len(args) == 0 {
+		return nil
+	}
 	_, err := tx.Exec(ctx, `INSERT INTO slm_jobs(dedupe_key,generation_id,action,destination_id,policy_revision,state,next_run,object_key,policy_id,destination_prefix)
- VALUES(?,?,?,?,?,'pending',0,?,?,?) ON CONFLICT(dedupe_key) DO NOTHING`, key, generation, action, p.DestinationID, p.Revision, object, p.ID, p.DestinationPrefix)
+ VALUES `+marks("(?,?,?,?,?,'pending',0,?,?,?)", len(args)/8)+` ON CONFLICT(dedupe_key) DO NOTHING`, args...)
 	return err
 }
 

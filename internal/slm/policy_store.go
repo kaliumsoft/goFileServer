@@ -53,13 +53,16 @@ func listPolicies(ctx context.Context, d *db.DB, enabledOnly bool) ([]Policy, er
 			if err := populateMirrorHealth(ctx, d, &p); err != nil {
 				return nil, err
 			}
-			var copies, bytes int64
-			if err := d.QueryRow(ctx, `SELECT COUNT(*),COALESCE(SUM(g.size),0) FROM (SELECT DISTINCT j.generation_id,j.destination_id,j.object_key FROM slm_jobs j WHERE j.policy_id=? AND j.action='copy') k
- JOIN slm_copies c ON c.generation_id=k.generation_id AND c.storage_id=k.destination_id AND c.object_key=k.object_key
- JOIN slm_generations g ON g.id=c.generation_id`, p.ID).Scan(&copies, &bytes); err != nil {
+			if p.Retained, err = retainedCopies(ctx, d, p); err != nil {
 				return nil, err
 			}
-			p.Health += fmt.Sprintf(" · %d retained replicas (%d bytes)", copies, bytes)
+			var copies, bytes int64
+			for _, r := range p.Retained {
+				copies, bytes = copies+r.Copies, bytes+r.Bytes
+			}
+			if copies > 0 {
+				p.Health += fmt.Sprintf(" · %d retained replicas (%d bytes)", copies, bytes)
+			}
 			if err := populateBreakProgress(ctx, d, &p); err != nil {
 				return nil, err
 			}
@@ -438,6 +441,7 @@ func CreatePlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) 
 	}
 	// The policy as it was for this run, without runtime state, so two runs can be compared.
 	snapshot := p
+	snapshot.Retained = nil
 	snapshot.Health, snapshot.ScanError, snapshot.Breaking, snapshot.Cursor, snapshot.LastScan = "", "", "", 0, 0
 	snapshot.Destinations = append([]Destination(nil), p.Destinations...)
 	for i := range snapshot.Destinations {
@@ -559,13 +563,14 @@ func BuildPinnedPlan(ctx context.Context, d *db.DB, p Policy, entries []files.En
 	if err != nil {
 		return Plan{}, err
 	}
+	// Loaded once: a query per file takes minutes on a large tree.
+	pins, err := loadPins(ctx, d)
+	if err != nil {
+		return Plan{}, err
+	}
 	filtered := plan.Decisions[:0]
 	for _, decision := range plan.Decisions {
-		pinned, err := IsPinned(ctx, d, decision.Storage, decision.Path)
-		if err != nil {
-			return Plan{}, err
-		}
-		if pinned && (decision.Action == "tier" || decision.Action == "retire") {
+		if (decision.Action == "tier" || decision.Action == "retire") && pins.covers(decision.Storage, decision.Path) {
 			continue
 		}
 		filtered = append(filtered, decision)
@@ -574,29 +579,28 @@ func BuildPinnedPlan(ctx context.Context, d *db.DB, p Policy, entries []files.En
 	if p.Action == "mirror" {
 		for _, dst := range p.targets() {
 			p.DestinationID, p.DestinationPrefix = dst.StorageID, dst.Prefix
+			owners, err := mirrorOwners(ctx, d, p)
+			if err != nil {
+				return Plan{}, err
+			}
 			for _, decision := range plan.Decisions {
-				owner, err := mirrorOwner(ctx, d, p, decision.Storage, decision.Path)
-				if err != nil {
-					return Plan{}, err
-				}
-				if owner != 0 {
+				if owner := owners[fileKey{decision.Storage, decision.Path}]; owner != 0 {
 					return Plan{}, fmt.Errorf("%s already mirrored to storage %d by policy %d; one mirror policy per file and destination", decision.Path, p.DestinationID, owner)
 				}
 			}
 		}
 	}
 	if p.MinimumCopies > 1 {
+		replicas, err := verifiedReplicas(ctx, d)
+		if err != nil {
+			return Plan{}, err
+		}
 		for _, decision := range plan.Decisions {
 			if decision.Action != "tier" && decision.Action != "retire" {
 				continue
 			}
-			var replicas int
-			if err := d.QueryRow(ctx, `SELECT COUNT(*) FROM slm_copies c JOIN slm_generations g ON g.id = c.generation_id
-				WHERE g.source_storage_id = ? AND g.source_path = ? AND c.state = 'verified'`, decision.Storage, decision.Path).Scan(&replicas); err != nil {
-				return Plan{}, err
-			}
-			if replicas+1 < p.MinimumCopies {
-				return Plan{}, fmt.Errorf("minimum copies unavailable for %s: have %d, need %d", decision.Path, replicas+1, p.MinimumCopies)
+			if have := replicas[fileKey{decision.Storage, decision.Path}] + 1; have < p.MinimumCopies {
+				return Plan{}, fmt.Errorf("minimum copies unavailable for %s: have %d, need %d", decision.Path, have, p.MinimumCopies)
 			}
 		}
 	}
@@ -646,4 +650,23 @@ func populateBreakProgress(ctx context.Context, d *db.DB, p *Policy) error {
 		p.Breaking = fmt.Sprintf("%s: %d of %d copies deleted · %d pending · %d running · %d failed", verb, done, total, pending, running, failed)
 	}
 	return nil
+}
+
+func verifiedReplicas(ctx context.Context, d *db.DB) (map[fileKey]int, error) {
+	rows, err := d.Query(ctx, `SELECT g.source_storage_id, g.source_path, COUNT(*) FROM slm_copies c JOIN slm_generations g ON g.id = c.generation_id
+		WHERE c.state = 'verified' AND g.source_storage_id IS NOT NULL GROUP BY g.source_storage_id, g.source_path`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := map[fileKey]int{}
+	for rows.Next() {
+		var k fileKey
+		var n int
+		if err := rows.Scan(&k.storage, &k.path, &n); err != nil {
+			return nil, err
+		}
+		counts[k] = n
+	}
+	return counts, rows.Err()
 }

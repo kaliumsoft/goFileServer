@@ -275,7 +275,7 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
     form.addEventListener("submit", function (event) {
       event.preventDefault();
       const button = form.querySelector("button[type=submit]");
-      if (button) { button.disabled = true; button.textContent = "Starting…"; }
+      if (button) { button.disabled = true; button.textContent = "Starting…"; button.classList.add("busy"); }
       fetch(form.getAttribute("action"), {
         method: "POST",
         body: new URLSearchParams(),
@@ -285,7 +285,7 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
         if (response.ok) { window.location.href = response.url; return; }
         return response.text().then(function (text) { throw new Error(text.trim() || "Run failed"); });
       }).catch(function (error) {
-        if (button) { button.disabled = false; button.textContent = "Run job"; }
+        if (button) { button.disabled = false; button.textContent = "Run job"; button.classList.remove("busy"); }
         let note = form.parentElement.querySelector(".slm-run-error");
         if (!note) {
           note = document.createElement("p");
@@ -352,6 +352,25 @@ document.querySelectorAll("form.slm-purge").forEach(function (form) {
         .then(function (r) { return r.ok ? r.json() : r.text().then(function (t) { throw new Error(t.trim() || "HTTP " + r.status); }); })
         .then(function (d) { body.textContent = JSON.stringify(d, null, 2); })
         .catch(function (e) { body.textContent = "Could not load policy: " + e.message; });
+    });
+  });
+})();
+
+// Create job is a plain form post that can take a while on a large tree: show that it is running.
+(function () {
+  document.querySelectorAll("form[action$='/api/admin/slm/plans']").forEach(function (form) {
+    const button = form.querySelector("button[type=submit]");
+    form.addEventListener("submit", function () {
+      button.disabled = true;
+      button.textContent = "Running…";
+      button.classList.add("busy");
+    });
+    // Back navigation can restore the page as it was left.
+    window.addEventListener("pageshow", function (event) {
+      if (!event.persisted) return;
+      button.disabled = false;
+      button.textContent = "Create job";
+      button.classList.remove("busy");
     });
   });
 })();
