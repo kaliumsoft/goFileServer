@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/XSAM/otelsql"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -111,12 +112,15 @@ func (d *DB) rebind(q string) string {
 }
 
 func (d *DB) Exec(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	defer observe(time.Now())
 	return d.DB.ExecContext(ctx, d.rebind(q), args...)
 }
 func (d *DB) Query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
+	defer observe(time.Now())
 	return d.DB.QueryContext(ctx, d.rebind(q), args...)
 }
 func (d *DB) QueryRow(ctx context.Context, q string, args ...any) *sql.Row {
+	defer observe(time.Now())
 	return d.DB.QueryRowContext(ctx, d.rebind(q), args...)
 }
 
@@ -149,12 +153,15 @@ func (t *Tx) Lock(ctx context.Context, key int64) error {
 }
 
 func (t *Tx) Exec(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	defer observe(time.Now())
 	return t.Tx.ExecContext(ctx, t.d.rebind(q), args...)
 }
 func (t *Tx) Query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
+	defer observe(time.Now())
 	return t.Tx.QueryContext(ctx, t.d.rebind(q), args...)
 }
 func (t *Tx) QueryRow(ctx context.Context, q string, args ...any) *sql.Row {
+	defer observe(time.Now())
 	return t.Tx.QueryRowContext(ctx, t.d.rebind(q), args...)
 }
 

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -53,6 +54,8 @@ type Config struct {
 		MirrorStorages []int64 `yaml:"mirror_storages"`
 		// TimeScale speeds up policy day counts for tests: one day counts as 1/TimeScale real days. 0 = env NCCLONE_SLM_TIME_SCALE, else 1.
 		TimeScale float64 `yaml:"time_scale"`
+		// VerifyInterval is the time between full replica read-backs, one file each. 0 = 1m.
+		VerifyInterval time.Duration `yaml:"verify_interval"`
 	} `yaml:"slm"`
 
 	// OpenTelemetry export. Each set key overrides its OTEL_* environment variable; unset keys keep the environment.
@@ -126,6 +129,9 @@ func Load(path string) (*Config, error) {
 		if v, err := strconv.ParseFloat(os.Getenv("NCCLONE_SLM_TIME_SCALE"), 64); err == nil {
 			c.SLM.TimeScale = v
 		}
+	}
+	if c.SLM.VerifyInterval < 0 {
+		return nil, fmt.Errorf("slm.verify_interval must not be negative")
 	}
 	if c.SLM.TimeScale < 0 {
 		return nil, fmt.Errorf("slm.time_scale must not be negative")

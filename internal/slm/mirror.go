@@ -1,6 +1,7 @@
 package slm
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -311,12 +312,27 @@ func insertCopyChunk(ctx context.Context, tx *db.Tx, p Policy, items []copyItem)
 		}
 	}
 	args = nil
+	var labels map[int64]string
+	if p.Action == "mirror" {
+		var sources []any
+		for _, it := range items {
+			sources = append(sources, it.e.StorageID)
+		}
+		var err error
+		if labels, err = sourceLabels(ctx, tx, sources); err != nil {
+			return err
+		}
+	}
 	for i, it := range items {
 		generation := generations[fileKey{it.e.StorageID, it.e.Path}]
 		if generation == 0 {
 			continue
 		}
 		object := path.Join(p.DestinationPrefix, fmt.Sprintf("%s-%d-%s", prefix, generation, path.Base(it.e.Path)))
+		if p.Action == "mirror" {
+			label := cmp.Or(labels[it.e.StorageID], fmt.Sprintf("storage-%d", it.e.StorageID))
+			object = path.Join(p.DestinationPrefix, label, it.e.Path)
+		}
 		args = append(args, keys[i], generation, action, p.DestinationID, p.Revision, object, p.ID, p.DestinationPrefix)
 	}
 	if len(args) == 0 {

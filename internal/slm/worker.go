@@ -9,11 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"io"
 	"io/fs"
 	"log/slog"
-	"path"
-	"strings"
 	"sync"
 	"time"
 
@@ -21,8 +22,6 @@ import (
 	"ncclone/internal/files"
 	"ncclone/internal/storage"
 
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 )
 
@@ -38,9 +37,12 @@ func counter(name string, options ...metric.Int64CounterOption) metric.Int64Coun
 
 // Worker copies one queued generation and publishes only a fully verified replica.
 type Worker struct {
-	Queue Queue
-	Files *files.Service
-	Lease time.Duration
+	claims *claimCache // set by drain; nil claims one job at a time
+	Queue  Queue
+	Files  *files.Service
+	Lease  time.Duration
+	// VerifyInterval spaces the full replica read-backs; 0 means one a minute.
+	VerifyInterval time.Duration
 }
 
 func (w Worker) Run(ctx context.Context, owner string) {
@@ -75,6 +77,7 @@ func (w Worker) Run(ctx context.Context, owner string) {
 // drain runs ready jobs back to back. Copies are staged under one deferred-fsync batch and committed after the
 // batch is flushed. It stops at the first job error (the failed job already records its retry time) or when nothing is ready.
 func (w Worker) drain(ctx context.Context, owner string) {
+	w.claims = &claimCache{}
 	for ctx.Err() == nil {
 		batch := w.newCopyBatch(ctx)
 		more, err := w.fill(ctx, owner, batch)
@@ -101,7 +104,7 @@ func (w Worker) fill(ctx context.Context, owner string, batch *copyBatch) (bool,
 // CleanupAbandoned aborts multipart uploads owned by terminal, old jobs.
 func (w Worker) CleanupAbandoned(ctx context.Context, older time.Duration) error {
 	cutoff := time.Now().Add(-older).Unix()
-	rows, err := w.Queue.DB.Query(ctx, `SELECT u.job_id, j.destination_id, j.object_key, u.upload_id
+	rows, err := w.Queue.DB.Query(ctx, `SELECT u.job_id, j.destination_id, j.object_key, u.upload_id, j.generation_id, j.action, COALESCE(j.destination_prefix,'')
 		FROM slm_job_uploads u JOIN slm_jobs j ON j.id = u.job_id
 		WHERE j.state IN (?, ?) AND u.created_at < ?`, StateDone, StateFailed, cutoff)
 	if err != nil {
@@ -114,9 +117,14 @@ func (w Worker) CleanupAbandoned(ctx context.Context, older time.Duration) error
 	var jobs []abandoned
 	for rows.Next() {
 		var a abandoned
-		if err := rows.Scan(&a.jobID, &a.destinationID, &a.objectKey, &a.uploadID); err != nil {
+		var generation int64
+		var action, prefix string
+		if err := rows.Scan(&a.jobID, &a.destinationID, &a.objectKey, &a.uploadID, &generation, &action, &prefix); err != nil {
 			rows.Close()
 			return err
+		}
+		if action == "copy" && !flatKey(a.objectKey, generation) {
+			a.objectKey = stagingKey(prefix, a.jobID)
 		}
 		jobs = append(jobs, a)
 	}
@@ -159,10 +167,16 @@ func (w Worker) runNext(ctx context.Context, owner string, batch *copyBatch) (bo
 	if lease <= 0 {
 		lease = 10 * time.Minute
 	}
-	job, err := w.Queue.Claim(ctx, owner, lease)
+	claims := w.claims
+	if claims == nil {
+		claims = &claimCache{}
+	}
+	job, err := w.Queue.claim(ctx, claims, owner, lease)
 	if err != nil || job == nil {
 		return false, err
 	}
+	ctx, span := otel.Tracer("ncclone/slm").Start(ctx, "slm.job", trace.WithAttributes(attribute.String("slm.action", job.Action)))
+	defer span.End()
 	retryAt := func() time.Time { return time.Now().Add(time.Minute << min(job.Attempts-1, 6)) }
 	if job.Action == "delete" || job.Action == "break" {
 		if err := w.delete(ctx, job); err != nil {
@@ -224,6 +238,8 @@ type copyState struct {
 	tag           string
 	expectedSize  int64
 	dst           storage.Backend
+	written       string // where the checked bytes are; differs from the job's key until publish renames them
+	prefix        string
 }
 
 func (w Worker) newCopyBatch(ctx context.Context) *copyBatch {
@@ -291,9 +307,10 @@ func (w Worker) copyStage(ctx context.Context, job *Job) (copyState, error) {
 	}
 	var src io.ReadSeekCloser
 	var err error
+	var uploaded string // hash recorded when the primary was saved
 	if tag != "" {
 		var current string
-		err = w.Queue.DB.QueryRow(ctx, "SELECT etag FROM filecache WHERE storage_id=? AND path=?", sourceStorage, sourcePath).Scan(&current)
+		err = w.Queue.DB.QueryRow(ctx, "SELECT etag,sha256 FROM filecache WHERE storage_id=? AND path=?", sourceStorage, sourcePath).Scan(&current, &uploaded)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && current != tag {
 			err = errSuperseded
 		} else if err != nil {
@@ -320,23 +337,27 @@ func (w Worker) copyStage(ctx context.Context, job *Job) (copyState, error) {
 			return copyState{}, err
 		}
 		tag = "" // The replica is bound to the generation even if the primary has changed.
+	} else if expectedHash == "" {
+		// A primary that no longer matches its upload fails verification instead of being replicated.
+		expectedHash = uploaded
 	}
 	defer src.Close()
 	dst, err := w.Files.Backend(ctx, job.DestinationID)
 	if err != nil {
 		return copyState{}, err
 	}
-	if _, local := dst.(*storage.Local); local && path.Dir(job.ObjectKey) != "." {
-		var dir string
-		for _, part := range strings.Split(path.Dir(job.ObjectKey), "/") {
-			dir = path.Join(dir, part)
-			if err := dst.Mkdir(ctx, dir); err != nil && !errors.Is(err, fs.ErrExist) {
-				return copyState{}, err
-			}
+	written, prefix := job.ObjectKey, ""
+	if job.Action == "copy" && !flatKey(job.ObjectKey, job.GenerationID) {
+		if err := w.Queue.DB.QueryRow(ctx, "SELECT COALESCE(destination_prefix,'') FROM slm_jobs WHERE id=?", job.ID).Scan(&prefix); err != nil {
+			return copyState{}, err
 		}
+		written = stagingKey(prefix, job.ID)
+	}
+	if err := mkdirParents(ctx, dst, written); err != nil {
+		return copyState{}, err
 	}
 	if multipart, ok := dst.(storage.Multipart); ok && expectedSize >= 16<<20 {
-		digest, err := w.copyMultipart(ctx, job, src, multipart, expectedSize)
+		digest, err := w.copyMultipart(ctx, job, written, src, multipart, expectedSize)
 		if err != nil {
 			return copyState{}, err
 		}
@@ -345,22 +366,23 @@ func (w Worker) copyStage(ctx context.Context, job *Job) (copyState, error) {
 		}
 	} else {
 		hash := sha256.New()
-		if _, err := dst.Write(ctx, job.ObjectKey, io.TeeReader(src, hash), expectedSize, time.Time{}); err != nil {
+		if _, err := dst.Write(ctx, written, io.TeeReader(src, hash), expectedSize, time.Time{}); err != nil {
 			return copyState{}, err
 		}
 		if expectedHash == "" {
 			expectedHash = hex.EncodeToString(hash.Sum(nil))
 		}
 	}
-	if err := verify(ctx, dst, job.ObjectKey, expectedSize, expectedHash); err != nil {
+	if err := verify(ctx, dst, written, expectedSize, expectedHash); err != nil {
 		return copyState{}, err
 	}
-	return copyState{sourceStorage: sourceStorage, sourcePath: sourcePath, expectedHash: expectedHash, tag: tag, expectedSize: expectedSize, dst: dst}, nil
+	return copyState{sourceStorage: sourceStorage, sourcePath: sourcePath, expectedHash: expectedHash, tag: tag, expectedSize: expectedSize, dst: dst, written: written, prefix: prefix}, nil
 }
 
 // commit records a staged copy as verified in the database. Its file must already be flushed.
 func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 	sourceStorage, sourcePath, expectedHash, tag := st.sourceStorage, st.sourcePath, st.expectedHash, st.tag
+	final := job.ObjectKey
 	err := w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
 		if tag != "" {
 			if err := tx.Lock(ctx, sourceStorage); err != nil {
@@ -398,27 +420,36 @@ func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 			expectedHash, job.GenerationID, expectedHash).Scan(&revision); err != nil {
 			return err
 		}
+		if st.written != job.ObjectKey {
+			key, err := publish(ctx, tx, job, st.dst, st.written, st.prefix)
+			if err != nil {
+				return err
+			}
+			final = key
+		}
 		var copyID int64
 		if err := tx.QueryRow(ctx, `INSERT INTO slm_copies
 			(generation_id, storage_id, object_key, object_version, role, state, verified_at, method)
 			VALUES (?, ?, ?, ?, 'replica', 'verified', ?, 'sha256-readback')
 			ON CONFLICT (storage_id, object_key, object_version) DO UPDATE SET state = excluded.state, verified_at = excluded.verified_at, method = excluded.method
-			RETURNING id`, job.GenerationID, job.DestinationID, job.ObjectKey, "", time.Now().Unix()).Scan(&copyID); err != nil {
+			RETURNING id`, job.GenerationID, job.DestinationID, final, "", time.Now().Unix()).Scan(&copyID); err != nil {
 			return err
 		}
-		payload, err := json.Marshal(map[string]any{"copy_id": copyID, "generation_id": job.GenerationID, "storage_id": job.DestinationID, "object_key": job.ObjectKey, "state": "verified"})
+		payload, err := json.Marshal(map[string]any{"copy_id": copyID, "generation_id": job.GenerationID, "storage_id": job.DestinationID, "object_key": final, "state": "verified"})
 		if err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO slm_manifest_events (generation_id, revision, payload, published_at) VALUES (?, ?, ?, ?) ON CONFLICT (generation_id, revision) DO NOTHING`, job.GenerationID, revision, string(payload), time.Now().Unix())
 		return err
 	})
-	if errors.Is(err, errSuperseded) {
-		if cleanupErr := st.dst.Remove(ctx, job.ObjectKey); cleanupErr != nil {
+	// A staged copy of a tree key is never published; removing it cannot touch a verified copy.
+	if errors.Is(err, errSuperseded) || errors.Is(err, ErrStaleJob) && st.written != job.ObjectKey {
+		if cleanupErr := st.dst.Remove(ctx, st.written); cleanupErr != nil {
 			return cleanupErr
 		}
 	}
 	if err == nil {
+		job.ObjectKey = final
 		slmBytes.Add(ctx, st.expectedSize, metric.WithAttributes(attribute.String("action", job.Action)))
 	}
 	return err
@@ -464,10 +495,10 @@ func (w Worker) replicaSource(ctx context.Context, job *Job, size int64, digest 
 
 const multipartPartSize int64 = 16 << 20
 
-func (w Worker) copyMultipart(ctx context.Context, job *Job, src io.ReadSeeker, dst storage.Multipart, size int64) (string, error) {
+func (w Worker) copyMultipart(ctx context.Context, job *Job, key string, src io.ReadSeeker, dst storage.Multipart, size int64) (string, error) {
 	upload, err := w.Queue.Upload(ctx, job.ID)
 	if errors.Is(err, sql.ErrNoRows) {
-		uploadID, beginErr := dst.BeginMultipart(ctx, job.ObjectKey)
+		uploadID, beginErr := dst.BeginMultipart(ctx, key)
 		if beginErr != nil {
 			return "", beginErr
 		}
@@ -501,7 +532,7 @@ func (w Worker) copyMultipart(ctx context.Context, job *Job, src io.ReadSeeker, 
 		fullHash.Write(data)
 		part, exists := parts[number]
 		if !exists || part.Offset != offset || part.Size != partSize || part.SHA256 != hexDigest {
-			etag, err := dst.UploadPart(ctx, job.ObjectKey, upload.UploadID, number, bytes.NewReader(data), partSize, hexDigest)
+			etag, err := dst.UploadPart(ctx, key, upload.UploadID, number, bytes.NewReader(data), partSize, hexDigest)
 			if err != nil {
 				return "", err
 			}
@@ -512,7 +543,7 @@ func (w Worker) copyMultipart(ctx context.Context, job *Job, src io.ReadSeeker, 
 		}
 		complete = append(complete, storage.MultipartPart{Number: number, ETag: part.ETag})
 	}
-	if err := dst.CompleteMultipart(ctx, job.ObjectKey, upload.UploadID, complete); err != nil {
+	if err := dst.CompleteMultipart(ctx, key, upload.UploadID, complete); err != nil {
 		return "", err
 	}
 	// A completed upload ID cannot be resumed on a later repair or verification retry.

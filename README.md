@@ -49,7 +49,7 @@ The copy runs in one PostgreSQL transaction. Row counts and content digests of e
 
 `ncclone -config config.yaml user list|add|passwd|delete|enable|disable|admin`. It reads the database directly, so it works with the server stopped or running. Lost the admin password: `ncclone -config config.yaml user passwd admin`.
 
-`ncclone -config config.yaml mount list` shows the mounts; `mount rescan [id|all]` reads a mount's whole tree now. Outside watched local mirror sources, external edits appear as users open folders or run a rescan.
+`ncclone -config config.yaml mount list` shows the mounts; `mount rescan [id|all]` reads a mount's whole tree now. Outside watched local mirror sources, external edits appear as users open folders or run a rescan. `ncclone scan [-user NAME | -mount NAME|ID | -storage ID] [-path PATH]` (server stopped) also reads every file of the chosen home, mount or storage, or only those under PATH, records its SHA-256 and lists files that no longer match it.
 
 ## Storage Lifecycle Management
 
@@ -88,6 +88,7 @@ telemetry:
   traces_sampler_arg: 1.0                  # OTEL_TRACES_SAMPLER_ARG, 0 to 1, for the traceidratio samplers
 slm:
   time_scale: 1                            # test only: 288 makes one policy day five minutes (env NCCLONE_SLM_TIME_SCALE)
+  verify_interval: 1m                      # time between full replica read-backs, one file each
 ```
 
 Credentials and paths stay environment-only: `NCCLONE_CONFIG`, `NCCLONE_ADMIN_USER`, `NCCLONE_ADMIN_PASSWORD`, `NCCLONE_PASSWORD`.
@@ -107,6 +108,8 @@ Adding a destination backfills matching files after approval. Reordering leaves 
 With **Restore missing files from mirror** enabled, an approved policy checks for missing source files at worker startup and roughly every ten minutes. While recovery is pending, the web UI and WebDAV keep a missing file visible and readable if its parent folder remains and the current approved policy revision has a verified copy of that version. This also applies to intentional deletions directly on disk. If the newest replica is missing, corrupt or quarantined, recovery tries other copies of that version before older verified copies from that policy. The restored file may lack recent edits.
 
 Approved continuous mirrors react to uploads, copies, moves and restores as soon as ncclone commits them. The worker checks for new local source roots every five seconds and groups filesystem events until a path stays quiet for 400 ms. Copy time depends on the worker backlog. The worker also scans filecache at startup and every minute in pages of 1,000 files. Refresh the folder or run a mount rescan for external bucket edits or local changes missed while watches were offline or overloaded. The optional destination prefix is relative to the storage root. Different prefixes can share one destination.
+
+A mirror keeps the source folders and file names under `<destination prefix>/<mount name>/` (homes under `home/<user>/`, group folders under `groups/<name>/`), so files can be copied straight back. When a file changes, the previous copy moves to `.versions/` with a number appended.
 
 Overwrites and renames create new replicas. Deleting a source keeps its backups. Monitor retained bytes in Admin because older replicas remain until explicit cleanup. Tiering and retirement stay manual.
 

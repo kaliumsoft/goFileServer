@@ -140,7 +140,73 @@ const mirrorTarget = ` FROM slm_jobs j
 
 const currentTarget = `p.revision=j.policy_revision AND NOT p.deleting AND d.storage_id IS NOT NULL`
 
+// claimAhead is how many job ids one ordering query hands out before it runs again.
+const claimAhead = 100
+
+// claimCache holds the next job ids in claim order. Ordering every pending job costs tens of milliseconds on a
+// large queue, so a worker does it once per claimAhead jobs; a newly queued higher priority job waits that long.
+type claimCache struct {
+	ids     []int64
+	expired time.Time
+}
+
+// Claim retires obsolete jobs and leases the next ready one, or returns nil.
 func (q Queue) Claim(ctx context.Context, owner string, lease time.Duration) (*Job, error) {
+	return q.claim(ctx, &claimCache{}, owner, lease)
+}
+
+func (q Queue) claim(ctx context.Context, cache *claimCache, owner string, lease time.Duration) (*Job, error) {
+	// Claiming checks eligibility itself; retiring obsolete jobs only has to happen now and then.
+	if time.Since(cache.expired) > 5*time.Second {
+		if err := q.expire(ctx); err != nil {
+			return nil, err
+		}
+		cache.expired = time.Now()
+	}
+	for refilled := false; ; {
+		if len(cache.ids) == 0 {
+			if refilled {
+				return nil, nil
+			}
+			if err := q.refill(ctx, cache); err != nil {
+				return nil, err
+			}
+			refilled = true
+			continue
+		}
+		id := cache.ids[0]
+		cache.ids = cache.ids[1:]
+		job, err := q.claimID(ctx, id, owner, lease)
+		if err != nil || job != nil {
+			return job, err
+		}
+	}
+}
+
+// claimable selects ready jobs; its arguments are the current time, twice.
+const claimable = mirrorTarget + `
+	WHERE ((j.state='pending' AND j.next_run<=?) OR (j.state='running' AND j.lease_until<=?))
+	AND (j.action<>'copy' OR j.policy_id IS NULL OR (p.enabled AND ` + currentTarget + `))`
+
+func (q Queue) refill(ctx context.Context, cache *claimCache) error {
+	now := time.Now().Unix()
+	rows, err := q.DB.Query(ctx, `SELECT j.id`+claimable+`
+		ORDER BY CASE d.role WHEN 'secondary' THEN 1 WHEN 'optional' THEN 2 ELSE 0 END, COALESCE(d.priority,0),j.id LIMIT ?`, now, now, claimAhead)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		cache.ids = append(cache.ids, id)
+	}
+	return rows.Err()
+}
+
+func (q Queue) expire(ctx context.Context) error {
 	now := time.Now().Unix()
 	// Obsolete jobs must not block mirror deletion. Paused jobs keep their retry state.
 	if _, err := q.DB.Exec(ctx, `UPDATE slm_jobs SET state='failed',finished_at=?,last_error='mirror target removed or superseded',
@@ -148,20 +214,22 @@ func (q Queue) Claim(ctx context.Context, owner string, lease time.Duration) (*J
 		WHERE j.action='copy' AND (j.state='pending' OR (j.state='running' AND j.lease_until<=?))
 		AND ((j.policy_id IS NOT NULL AND NOT (`+currentTarget+`))
 		OR (j.policy_id IS NULL AND EXISTS(SELECT 1 FROM slm_generations g WHERE g.id=j.generation_id AND g.source_etag<>''))))`, now, now, now); err != nil {
-		return nil, err
+		return err
 	}
+	return nil
+}
+
+// claimID leases job id if it is still ready.
+func (q Queue) claimID(ctx context.Context, id int64, owner string, lease time.Duration) (*Job, error) {
+	now := time.Now().Unix()
 	var job Job
 	row := q.DB.QueryRow(ctx, `UPDATE slm_jobs SET state = 'running', attempts = attempts + 1,
 		lease_owner = ?, lease_until = ?, fence = fence + 1
-		WHERE id = (SELECT j.id`+mirrorTarget+`
-			WHERE ((j.state='pending' AND j.next_run<=?) OR (j.state='running' AND j.lease_until<=?))
-			AND (j.action<>'copy' OR j.policy_id IS NULL OR (p.enabled AND `+currentTarget+`))
-			ORDER BY CASE d.role WHEN 'secondary' THEN 1 WHEN 'optional' THEN 2 ELSE 0 END,
-				COALESCE(d.priority,0),j.id LIMIT 1)
+		WHERE id = (SELECT j.id`+claimable+` AND j.id=?)
 		AND ((state = 'pending' AND next_run <= ?) OR (state = 'running' AND lease_until <= ?))
 		RETURNING id, dedupe_key, generation_id, action, destination_id,
 		policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key, COALESCE(policy_id, 0)`,
-		owner, time.Now().Add(lease).Unix(), now, now, now, now)
+		owner, time.Now().Add(lease).Unix(), now, now, id, now, now)
 	err := scanJob(row, &job)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

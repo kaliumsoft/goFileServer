@@ -1,6 +1,7 @@
 package slm
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -19,6 +20,8 @@ const checkPageSize = 1000
 func (w Worker) checkReplicas(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	verify := time.NewTicker(cmp.Or(w.VerifyInterval, time.Minute))
+	defer verify.Stop()
 	var cursor, sampleCursor int64
 	for {
 		select {
@@ -30,7 +33,9 @@ func (w Worker) checkReplicas(ctx context.Context) {
 				slog.Warn("mirror replica scan", "err", err)
 			}
 			cursor = next
-			// One full read-back a minute catches same-size corruption that a stat cannot see.
+		case <-verify.C:
+			// A full read-back catches same-size corruption that a stat cannot see.
+			var err error
 			sampleCursor, err = w.sampleReplica(ctx, sampleCursor)
 			if err != nil {
 				slog.Warn("mirror replica sample", "err", err)

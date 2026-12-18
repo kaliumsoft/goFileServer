@@ -238,6 +238,9 @@ details[open] > summary .chev { transform: rotate(90deg); }
 :is(.slm-table, .slm-jobs) .badge { white-space: nowrap; }
 :is(.slm-table, .slm-jobs) td[data-label="Status"] { overflow-wrap: normal; }
 .slm-table small, .slm-jobs small { display: block; margin-top: .35rem; color: var(--color-text-muted); }
+.perf-grid { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); margin-bottom: var(--space-5); }
+.perf-card { margin: 0; padding: var(--space-4); border: 1px solid var(--panel-border); border-radius: var(--input-radius); background: var(--color-surface); }
+.perf-card svg { display: block; width: 100%; height: 4rem; margin: var(--space-3) 0; }
 .slm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .slm-actions button { padding: .55rem .75rem; }
 .slm-actions summary { cursor: pointer; }

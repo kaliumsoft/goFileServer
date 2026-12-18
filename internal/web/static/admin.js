@@ -374,3 +374,46 @@ document.querySelectorAll("form.slm-purge").forEach(function (form) {
     });
   });
 })();
+
+// The Performance tab reloads its figures while the page is visible.
+(function () {
+  const panel = document.getElementById("perf");
+  if (!panel) return;
+  let loading = false;
+  setInterval(function () {
+    if (document.hidden || loading) return;
+    loading = true;
+    fetch(panel.dataset.src, { credentials: "same-origin" }).then(function (response) {
+      // Signed out or no longer an admin: reload, which shows the right page.
+      if (response.status === 403) { window.location.reload(); return null; }
+      return response.ok ? response.text() : null;
+    }).then(function (html) {
+      if (html) panel.innerHTML = html;
+    }).catch(function () {}).then(function () { loading = false; });
+  }, 5000);
+})();
+
+// Progress and status of running policy jobs reload while the page is visible.
+// Only those two spans are replaced, so open error lists and row controls stay as they are.
+(function () {
+  const running = function () {
+    return Array.from(document.querySelectorAll("[data-job-status]")).some(function (el) { return el.textContent.trim() === "Running"; });
+  };
+  let loading = false;
+  setInterval(function () {
+    if (document.hidden || loading || !running()) return;
+    loading = true;
+    fetch(window.location.href, { credentials: "same-origin" }).then(function (response) {
+      if (response.status === 403) { window.location.reload(); return null; }
+      return response.ok ? response.text() : null;
+    }).then(function (html) {
+      if (!html) return;
+      const fresh = new DOMParser().parseFromString(html, "text/html");
+      document.querySelectorAll("[data-job-progress], [data-job-status]").forEach(function (el) {
+        const key = el.hasAttribute("data-job-progress") ? "data-job-progress" : "data-job-status";
+        const next = fresh.querySelector("[" + key + '="' + el.getAttribute(key) + '"]');
+        if (next) el.innerHTML = next.innerHTML;
+      });
+    }).catch(function () {}).then(function () { loading = false; });
+  }, 5000);
+})();
