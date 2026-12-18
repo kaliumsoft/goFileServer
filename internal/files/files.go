@@ -77,7 +77,7 @@ type Service struct {
 	backends map[int64]storage.Backend
 
 	skipMu  sync.Mutex
-	skipped map[skipRef]bool // unreadable folders, cached empty until RetrySkipped reads them
+	skipped map[skipRef]bool // folders cached empty until RetrySkipped reads them
 }
 
 type skipRef struct {
@@ -505,7 +505,11 @@ func (s *Service) Get(ctx context.Context, sid int64, p string) (*Entry, error) 
 	return row(ctx, s.DB, sid, p)
 }
 
-// EnsureFolder indexes one folder, and its parents, without reading what is inside: its contents are read when it is listed.
+// unreadFolder is the storage_mtime of a folder indexed without its contents; RetrySkipped reads them and clears it.
+const unreadFolder = -1
+
+// EnsureFolder indexes one folder, and its parents, without reading what is inside: its contents are read when it is
+// listed, or by RetrySkipped in the background.
 func (s *Service) EnsureFolder(ctx context.Context, sid int64, p string) (*Entry, error) {
 	if e, err := row(ctx, s.DB, sid, p); err == nil {
 		return e, nil
@@ -535,7 +539,7 @@ func (s *Service) EnsureFolder(ctx context.Context, sid int64, p string) (*Entry
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO filecache (storage_id, path, parent_id, name, is_dir, size, mtime, storage_mtime, etag)
-			VALUES (?, ?, ?, ?, TRUE, 0, ?, ?, ?) ON CONFLICT DO NOTHING`, sid, p, parent.ID, path.Base(p), info.MTime.Unix(), info.MTime.Unix(), newETag())
+			VALUES (?, ?, ?, ?, TRUE, 0, ?, ?, ?) ON CONFLICT DO NOTHING`, sid, p, parent.ID, path.Base(p), info.MTime.Unix(), unreadFolder, newETag())
 		return err
 	})
 	if err != nil {
@@ -559,8 +563,12 @@ func (s *Service) noteSkipped(sid int64, paths []string) {
 }
 
 // RetrySkipped reads again the folders that were skipped as unreadable. A folder that reads now is reconciled
-// (its children are indexed); one still unreadable stays queued. Called from the background janitor.
+// (its children are indexed); one still unreadable stays queued. It also reads the folders EnsureFolder indexed
+// without their contents, which the mirror and folder sizes would miss otherwise. Called from the background janitor.
 func (s *Service) RetrySkipped(ctx context.Context) {
+	if err := s.queueUnread(ctx); err != nil && ctx.Err() == nil {
+		slog.Warn("list folders not read yet", "err", err)
+	}
 	s.skipMu.Lock()
 	todo := make([]skipRef, 0, len(s.skipped))
 	for r := range s.skipped {
@@ -583,9 +591,32 @@ func (s *Service) RetrySkipped(ctx context.Context) {
 		if err := s.reconcile(ctx, e); err != nil {
 			continue // still unreadable
 		}
+		if e.StorageMTime == unreadFolder {
+			if _, err := s.DB.Exec(ctx, `UPDATE filecache SET storage_mtime = mtime WHERE id = ?`, e.ID); err != nil {
+				slog.Warn("mark folder as read", "path", r.path, "err", err)
+				continue
+			}
+		}
 		s.forgetSkip(r)
-		slog.Info("unreadable folder readable again, indexed", "path", r.path)
+		slog.Info("skipped folder indexed", "path", r.path)
 	}
+}
+
+// queueUnread queues the folders indexed without their contents. The mark is in the database, so a restart keeps it.
+func (s *Service) queueUnread(ctx context.Context) error {
+	rows, err := s.DB.Query(ctx, `SELECT storage_id, path FROM filecache WHERE is_dir AND storage_mtime = ?`, unreadFolder)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r skipRef
+		if err := rows.Scan(&r.sid, &r.path); err != nil {
+			return err
+		}
+		s.noteSkipped(r.sid, []string{r.path})
+	}
+	return rows.Err()
 }
 
 func (s *Service) forgetSkip(r skipRef) {
@@ -785,7 +816,8 @@ func (s *Service) parentDir(ctx context.Context, sid int64, p string) (*Entry, e
 	return parent, nil
 }
 
-// Put writes a file. mtime 0 means now. Returns the entry and whether it was newly created.
+// Put writes a file. mtime 0 means now. Returns the entry and whether it was newly created. The caller must serialize
+// writes to one path, as vfs does: the bytes and the index row are written in two steps.
 var filesTracer = otel.Tracer("ncclone/files")
 
 func (s *Service) Put(ctx context.Context, sid int64, p string, r io.Reader, size, mtime int64, checksum string) (*Entry, bool, error) {

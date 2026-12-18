@@ -1160,3 +1160,22 @@ func TestPerUserFolderExistingFiles(t *testing.T) {
 		t.Fatal("bob sees alice's file")
 	}
 }
+
+// Files already in a per-user folder are indexed in the background, without anyone opening the folder.
+func TestPerUserFolderIndexedInBackground(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	f.must(os.MkdirAll(filepath.Join(dir, "alice"), 0o755))
+	f.must(os.WriteFile(filepath.Join(dir, "alice", "old.txt"), []byte("12345"), 0o644))
+	f.must(f.s.AddMount(f.ctx, "Private", filepath.Join(dir, "{username}"), "all", "", false, false))
+	_, err := f.s.Stat(f.ctx, f.a, "")
+	f.must(err)
+	f.s.Files.RetrySkipped(f.ctx)
+	var files, size, unread int
+	f.must(f.s.Files.DB.QueryRow(f.ctx, `SELECT COUNT(*) FROM filecache WHERE path='alice/old.txt'`).Scan(&files))
+	f.must(f.s.Files.DB.QueryRow(f.ctx, `SELECT size FROM filecache WHERE path='alice'`).Scan(&size))
+	f.must(f.s.Files.DB.QueryRow(f.ctx, `SELECT COUNT(*) FROM filecache WHERE storage_mtime=-1`).Scan(&unread))
+	if files != 1 || size != 5 || unread != 0 {
+		t.Fatalf("indexed files %d, folder size %d, folders still unread %d", files, size, unread)
+	}
+}
