@@ -140,7 +140,7 @@ func restoreOne(ctx context.Context, w Worker, p Policy, c recoverCandidate) err
 			transient = true
 			continue
 		}
-		if _, err := w.Queue.DB.Exec(ctx, `UPDATE slm_copies SET state = 'quarantined' WHERE id = ? AND state = 'verified'`, c.copyID); err != nil {
+		if _, err := w.Queue.DB.Exec(ctx, `UPDATE slm_copies SET state = 'quarantined' WHERE id = ? AND object_key = ? AND state = 'verified'`, c.copyID, c.objectKey); err != nil {
 			return err
 		}
 	}

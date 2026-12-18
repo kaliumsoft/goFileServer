@@ -282,7 +282,7 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 			f.Close()
 		}
 		slog.Warn("mirror replica failed verification, quarantined", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "copy", copyID)
-		_, _ = s.DB.Exec(ctx, `UPDATE slm_copies SET state='quarantined' WHERE id=? AND state='verified'`, copyID)
+		_, _ = s.DB.Exec(ctx, `UPDATE slm_copies SET state='quarantined' WHERE id=? AND object_key=? AND state='verified'`, copyID, objectKey)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

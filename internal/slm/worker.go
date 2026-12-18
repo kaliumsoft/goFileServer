@@ -385,8 +385,10 @@ func (w Worker) copyStage(ctx context.Context, job *Job) (copyState, error) {
 func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 	sourceStorage, sourcePath, expectedHash, tag := st.sourceStorage, st.sourcePath, st.expectedHash, st.tag
 	final := job.ObjectKey
-	err := w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
-		if tag != "" {
+	// check validates the job and, with source, that its file has not changed since it was read.
+	check := func(tx *db.Tx, source bool) error {
+		source = source && tag != ""
+		if source {
 			if err := tx.Lock(ctx, sourceStorage); err != nil {
 				return err
 			}
@@ -397,8 +399,7 @@ func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 		} else if err != nil {
 			return err
 		}
-
-		if tag != "" {
+		if source {
 			if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM filecache WHERE storage_id=? AND path=? AND etag=?)", sourceStorage, sourcePath, tag).Scan(&valid); err != nil {
 				return err
 			}
@@ -415,19 +416,16 @@ func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 				return ErrStaleJob
 			}
 		}
+		return tx.QueryRow(ctx, "SELECT TRUE FROM slm_generations WHERE id=? AND (sha256='' OR sha256=?) AND state<>'retired'", job.GenerationID, expectedHash).Scan(&valid)
+	}
+	record := func(tx *db.Tx, key string) error {
+		final = key
 		// The first verified writer fixes the hash for every destination.
 		var revision int64
 		if err := tx.QueryRow(ctx, `UPDATE slm_generations SET sha256=?,manifest_revision=manifest_revision+1
 			WHERE id=? AND (sha256='' OR sha256=?) AND state<>'retired' RETURNING manifest_revision`,
 			expectedHash, job.GenerationID, expectedHash).Scan(&revision); err != nil {
 			return err
-		}
-		if st.written != job.ObjectKey {
-			key, err := publish(ctx, tx, job, st.dst, st.written, st.prefix)
-			if err != nil {
-				return err
-			}
-			final = key
 		}
 		var copyID int64
 		if err := tx.QueryRow(ctx, `INSERT INTO slm_copies
@@ -443,7 +441,18 @@ func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO slm_manifest_events (generation_id, revision, payload, published_at) VALUES (?, ?, ?, ?) ON CONFLICT (generation_id, revision) DO NOTHING`, job.GenerationID, revision, string(payload), time.Now().Unix())
 		return err
-	})
+	}
+	var err error
+	if st.written != job.ObjectKey {
+		err = publish(ctx, w.Queue.DB, job, st.dst, st.written, st.prefix, check, record)
+	} else {
+		err = w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
+			if err := check(tx, true); err != nil {
+				return err
+			}
+			return record(tx, final)
+		})
+	}
 	// A staged copy of a tree key is never published; removing it cannot touch a verified copy.
 	if errors.Is(err, errSuperseded) || errors.Is(err, ErrStaleJob) && st.written != job.ObjectKey {
 		if cleanupErr := st.dst.Remove(ctx, st.written); cleanupErr != nil {

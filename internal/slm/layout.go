@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"path"
 	"strings"
+	"sync"
 
 	"ncclone/internal/db"
 	"ncclone/internal/storage"
@@ -95,83 +97,125 @@ func exists(ctx context.Context, b storage.Backend, key string) (bool, error) {
 	return err == nil, err
 }
 
-// publish renames the checked copy at written into its place and returns that key. Every step can be repeated, so a
-// crash before the commit is finished by the retried job.
-func publish(ctx context.Context, tx *db.Tx, job *Job, dst storage.Backend, written, prefix string) (string, error) {
-	if err := tx.Lock(ctx, job.DestinationID); err != nil {
-		return "", err
+// moveMu lets one mirror file move at a time. Copying and deleting objects is slow, so it must not happen inside a
+// transaction, which would block every other write on SQLite and uploads to the locked storage on PostgreSQL.
+var moveMu sync.Mutex
+
+// moveObject moves an object and runs record in a short transaction; the caller holds moveMu. Except for a local
+// rename, the old object goes last, so the database always names one that exists.
+// shortcut: a crash before that delete leaves the old object on the mirror; sweep unrecorded objects if they add up.
+func moveObject(ctx context.Context, d *db.DB, dst storage.Backend, from, to string, record func(*db.Tx) error) error {
+	if err := mkdirParents(ctx, dst, to); err != nil {
+		return err
 	}
+	_, local := dst.(*storage.Local)
+	if local {
+		if err := dst.Rename(ctx, from, to); err != nil {
+			return err
+		}
+	} else {
+		if strings.HasPrefix(to, from+"/") { // removing from would remove to with it
+			return fmt.Errorf("cannot move %q into itself: %w", from, fs.ErrInvalid)
+		}
+		if err := dst.Copy(ctx, from, to); err != nil {
+			return err
+		}
+	}
+	if err := d.InTx(ctx, record); err != nil || local {
+		return err
+	}
+	if err := dst.Remove(ctx, from); err != nil {
+		slog.Warn("mirror object left at its old name", "object", from, "moved_to", to, "err", err)
+	}
+	return nil
+}
+
+// publish moves the checked copy at written into its place. check validates the job in a transaction; record stores the
+// copy under its key. Every step can be repeated, so a crash in between is finished by the retried job.
+func publish(ctx context.Context, d *db.DB, job *Job, dst storage.Backend, written, prefix string, check func(tx *db.Tx, source bool) error, record func(*db.Tx, string) error) error {
+	moveMu.Lock()
+	defer moveMu.Unlock()
 	// The source may have been renamed while this job copied it: take the key as it is now.
 	var key string
-	if err := tx.QueryRow(ctx, "SELECT object_key FROM slm_jobs WHERE id=?", job.ID).Scan(&key); err != nil {
-		return "", err
-	}
-	rows, err := tx.Query(ctx, `SELECT DISTINCT generation_id FROM slm_copies WHERE storage_id=? AND object_key=? AND generation_id<>?`, job.DestinationID, key, job.GenerationID)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
 	var older []int64
 	newer := false
-	for rows.Next() {
-		var g int64
-		if err := rows.Scan(&g); err != nil {
-			return "", err
+	if err := d.InTx(ctx, func(tx *db.Tx) error {
+		if err := check(tx, true); err != nil {
+			return err
 		}
-		if g > job.GenerationID {
-			newer = true
-		} else {
-			older = append(older, g)
+		if err := tx.QueryRow(ctx, "SELECT object_key FROM slm_jobs WHERE id=?", job.ID).Scan(&key); err != nil {
+			return err
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", err
-	}
-	rows.Close()
-	move := func(generation int64, from, to string) error {
-		for _, table := range []string{"slm_copies SET object_key=? WHERE storage_id=?", "slm_jobs SET object_key=? WHERE destination_id=?"} {
-			if _, err := tx.Exec(ctx, "UPDATE "+table+" AND object_key=? AND generation_id=?", to, job.DestinationID, from, generation); err != nil {
+		rows, err := tx.Query(ctx, `SELECT DISTINCT generation_id FROM slm_copies WHERE storage_id=? AND object_key=? AND generation_id<>?`, job.DestinationID, key, job.GenerationID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var g int64
+			if err := rows.Scan(&g); err != nil {
 				return err
 			}
+			if g > job.GenerationID {
+				newer = true
+			} else {
+				older = append(older, g)
+			}
 		}
-		return nil
+		return rows.Err()
+	}); err != nil {
+		return err
 	}
+	final := key
 	if newer { // a late copy of an old version never takes the place of a newer one
-		to := versionKey(prefix, key, job.GenerationID)
-		if err := move(job.GenerationID, key, to); err != nil {
-			return "", err
-		}
-		key = to
+		final = versionKey(prefix, key, job.GenerationID)
 	} else {
 		for _, g := range older {
 			to := versionKey(prefix, key, g)
+			repointed := func(tx *db.Tx) error {
+				return repoint(ctx, tx, mirrored{generation: g, dst: job.DestinationID, key: key}, to)
+			}
 			moved, err := exists(ctx, dst, to)
 			if err != nil {
-				return "", err
+				return err
 			}
 			present, err := exists(ctx, dst, key)
 			if err != nil {
-				return "", err
+				return err
 			}
 			if !moved && present {
-				if err := mkdirParents(ctx, dst, to); err != nil {
-					return "", err
-				}
-				if err := dst.Rename(ctx, key, to); err != nil {
-					return "", err
-				}
+				err = moveObject(ctx, d, dst, key, to, repointed)
+			} else {
+				err = d.InTx(ctx, repointed)
 			}
-			if err := move(g, key, to); err != nil {
-				return "", err
+			if err != nil {
+				return err
 			}
 		}
 	}
-	if err := mkdirParents(ctx, dst, key); err != nil {
-		return "", err
+	err := moveObject(ctx, d, dst, written, final, func(tx *db.Tx) error {
+		// The source may have changed during the move. The copy is still a true one of its version, so it is kept.
+		if err := check(tx, false); err != nil {
+			return err
+		}
+		if final != key {
+			if err := repoint(ctx, tx, mirrored{generation: job.GenerationID, dst: job.DestinationID, key: key}, final); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, "UPDATE slm_jobs SET object_key=? WHERE id=?", final, job.ID); err != nil {
+			return err
+		}
+		return record(tx, final)
+	})
+	if errors.Is(err, ErrStaleJob) { // the mirror was removed during the move: take back an object nothing names
+		var used bool
+		if qerr := d.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM slm_copies WHERE storage_id=? AND object_key=?)", job.DestinationID, final).Scan(&used); qerr != nil {
+			return errors.Join(err, qerr)
+		}
+		if !used {
+			err = errors.Join(err, dst.Remove(ctx, final))
+		}
 	}
-	if err := dst.Rename(ctx, written, key); err != nil {
-		return "", err
-	}
-	_, err = tx.Exec(ctx, "UPDATE slm_jobs SET object_key=? WHERE id=?", key, job.ID)
-	return key, err
+	return err
 }

@@ -12,8 +12,8 @@ Last updated: 2026-12-18. The long change log up to that date is in git: `git sh
 
 ## Open work
 
-### Audit of 2026-12-18 (A1 to A4 fixed, the rest open)
-Details, fixes and consequences: [audit.md](audit.md).
+### Audit of 2026-12-18 (A1 to A4 and A6 fixed, the rest open)
+Details, fixes and consequences are in `docs/audit.md`, which stays uncommitted until the security findings are fixed (the repository is public).
 
 Reproduced with throwaway tests:
 - A1. Fixed: `files.checkDisk` refuses a local storage that looks unmounted, see Decisions.
@@ -23,7 +23,7 @@ Reproduced with throwaway tests:
 
 From reading the code:
 - A5. On S3 servers that ignore MinIO's metadata listing option (AWS), `List` returns `LastModified`, while `Put` stored the client mtime. The first listing marks each upload as changed: new ETag, checksum and SHA-256 cleared.
-- A6. `slm.publish`, `follow` and `purge` do S3 copies and deletes inside a database transaction. On SQLite that blocks every other write.
+- A6. Fixed: mirror objects move outside database transactions, see Decisions.
 - A7. A move inside one storage copies all bytes, then deletes the source (`files.transfer`). `Trash` already renames.
 - A8. Rescans and `RetrySkipped` run without the vfs path locks. A file saved between the folder listing and the index read loses its row, and its shares and versions.
 - A9. `drain` stops for a second after every failed job, so an offline destination starves the healthy ones.
@@ -74,6 +74,7 @@ From reading the code:
 - A delete or restore that cannot be recorded in the database is moved back on disk at once (`files.finishOrUndo`).
 - `Recover` puts a deleted item whose index rows were dropped into the trash of the user who deleted it, with new IDs and dated at the repair. A newer file at the old path is kept. An interrupted restore gets its original rows back if names and sizes match and the newly listed rows have no shares or versions. Otherwise the new rows stay, and a file also keeps its old versions; a folder does not.
 - `Recover` continues after a failed operation. One that lost both paths keeps its row and is logged at every start, because a wrong bucket looks the same.
+- Mirror objects move under one process-wide lock (`slm.moveMu`), each recorded in its own short transaction. On S3 the order is copy, record, delete, so the database always names an object that exists; a crash before the delete leaves the old object on the mirror and nothing removes it. A failing destination does not stop the others.
 - Auto-recover restores files lost from the source, never files deleted or renamed in ncclone.
 - The account-wide login ceiling and showing a link URL only once reverse earlier choices, on purpose.
 - OIDC admin rights lapse 24 hours after the last OIDC login. Local admins are not affected.

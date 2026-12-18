@@ -161,6 +161,8 @@ func (w Worker) follow(ctx context.Context, s sourceFile, online map[int64]bool,
 			return nil
 		}
 	}
+	moveMu.Lock()
+	defer moveMu.Unlock()
 	rows, err := w.Queue.DB.Query(ctx, `SELECT DISTINCT c.id,c.generation_id,c.storage_id,c.object_key,j.destination_prefix,p.id,c.deleted_at`+
 		ownedCopies+` AND g.source_storage_id=? AND g.source_path=? AND g.source_file_id=? ORDER BY c.generation_id`, s.storage, s.path, s.file)
 	if err != nil {
@@ -179,82 +181,44 @@ func (w Worker) follow(ctx context.Context, s sourceFile, online map[int64]bool,
 		return err
 	}
 	rows.Close()
-	return w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
-		label := ""
-		if found {
+	label := ""
+	if found {
+		if err := w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
 			labels, err := sourceLabels(ctx, tx, []any{target.storage})
-			if err != nil {
-				return err
-			}
-			if label = labels[target.storage]; label == "" {
-				label = fmt.Sprintf("storage-%d", target.storage)
-			}
+			label = labels[target.storage]
+			return err
+		}); err != nil {
+			return err
 		}
-		// The newest copy on each destination takes the file's name; older ones are its versions.
-		type place struct {
-			dst    int64
-			prefix string
+		if label == "" {
+			label = fmt.Sprintf("storage-%d", target.storage)
 		}
-		newest := map[place]int64{}
-		for _, c := range copies {
-			newest[place{c.dst, c.prefix}] = c.generation
+	}
+	// The newest copy on each destination takes the file's name; older ones are its versions.
+	type place struct {
+		dst    int64
+		prefix string
+	}
+	newest := map[place]int64{}
+	for _, c := range copies {
+		newest[place{c.dst, c.prefix}] = c.generation
+	}
+	// Each copy is recorded as it moves. A failing destination is left for the next run and does not stop the others.
+	failed := map[int64]error{}
+	var errs []error
+	for _, c := range copies {
+		if failed[c.dst] != nil {
+			continue
 		}
-		for _, c := range copies {
-			dst, err := w.Files.Backend(ctx, c.dst)
-			if err != nil {
-				return err
-			}
-			if err := tx.Lock(ctx, c.dst); err != nil {
-				return err
-			}
-			prefix := path.Join(c.prefix)
-			rel := c.key
-			if prefix != "" {
-				rel = strings.TrimPrefix(c.key, prefix+"/")
-			}
-			to, deletedAt := c.key, c.deletedAt
-			switch {
-			case found:
-				deletedAt = 0
-				if !flatKey(c.key, c.generation) {
-					to = path.Join(prefix, label, target.path)
-					if c.generation != newest[place{c.dst, c.prefix}] {
-						to = versionKey(prefix, to, c.generation)
-					}
-					if err := makeRoom(ctx, tx, dst, c, to, prefix); err != nil {
-						return err
-					}
-				}
-			case c.deletedAt > 0:
-				continue
-			case days[c.policy] < 0:
-				if err := dst.Remove(ctx, c.key); err != nil {
-					return err
-				}
-				if err := forget(ctx, tx, c); err != nil {
-					return err
-				}
-				slog.Info("mirror copy of deleted file removed", "destination_storage", c.dst, "object", c.key)
-				continue
-			default:
-				deletedAt = time.Now().Unix()
-				if version, ok := strings.CutPrefix(rel, versionsDir+"/"); ok {
-					to = path.Join(prefix, trashDir, version)
-				} else {
-					to = path.Join(prefix, trashDir, fmt.Sprintf("%s.%d", rel, c.generation))
-				}
-			}
-			if err := shift(ctx, tx, dst, c, to); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, "UPDATE slm_copies SET deleted_at=? WHERE id=?", deletedAt, c.id); err != nil {
-				return err
-			}
-			slog.Info("mirror copy followed its source", "destination_storage", c.dst, "from", c.key, "to", to, "deleted", deletedAt > 0)
+		if err := w.followCopy(ctx, c, found, label, target.path, c.generation == newest[place{c.dst, c.prefix}], days[c.policy]); err != nil {
+			failed[c.dst] = err
+			errs = append(errs, fmt.Errorf("destination %d: %w", c.dst, err))
 		}
-		if !found {
-			return nil
-		}
+	}
+	if len(errs) > 0 || !found {
+		return errors.Join(errs...)
+	}
+	return w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
 		if err := retargetJobs(ctx, tx, s, label, target.path); err != nil {
 			return err
 		}
@@ -263,6 +227,59 @@ func (w Worker) follow(ctx context.Context, s sourceFile, online map[int64]bool,
 			target.storage, target.path, s.storage, s.path, s.file)
 		return err
 	})
+}
+
+// followCopy moves one copy after its source: to the file's new name when found, else to the trash of the mirror.
+func (w Worker) followCopy(ctx context.Context, c mirrored, found bool, label, target string, newest bool, days int) error {
+	dst, err := w.Files.Backend(ctx, c.dst)
+	if err != nil {
+		return err
+	}
+	prefix := path.Join(c.prefix)
+	to, deletedAt := c.key, c.deletedAt
+	switch {
+	case found:
+		deletedAt = 0
+		if !flatKey(c.key, c.generation) {
+			to = path.Join(prefix, label, target)
+			if !newest {
+				to = versionKey(prefix, to, c.generation)
+			}
+			if err := makeRoom(ctx, w.Queue.DB, dst, c, to, prefix); err != nil {
+				return err
+			}
+		}
+	case c.deletedAt > 0:
+		return nil
+	case days < 0:
+		if err := dst.Remove(ctx, c.key); err != nil {
+			return err
+		}
+		if err := w.Queue.DB.InTx(ctx, func(tx *db.Tx) error { return forget(ctx, tx, c) }); err != nil {
+			return err
+		}
+		slog.Info("mirror copy of deleted file removed", "destination_storage", c.dst, "object", c.key)
+		return nil
+	default:
+		deletedAt = time.Now().Unix()
+		rel := c.key
+		if prefix != "" {
+			rel = strings.TrimPrefix(c.key, prefix+"/")
+		}
+		if version, ok := strings.CutPrefix(rel, versionsDir+"/"); ok {
+			to = path.Join(prefix, trashDir, version)
+		} else {
+			to = path.Join(prefix, trashDir, fmt.Sprintf("%s.%d", rel, c.generation))
+		}
+	}
+	if to == c.key && deletedAt == c.deletedAt {
+		return nil // done by an earlier run
+	}
+	if err := shift(ctx, w.Queue.DB, dst, c, to, deletedAt); err != nil {
+		return err
+	}
+	slog.Info("mirror copy followed its source", "destination_storage", c.dst, "from", c.key, "to", to, "deleted", deletedAt > 0)
+	return nil
 }
 
 // retargetJobs points a file's unfinished copy jobs at its new name.
@@ -303,13 +320,13 @@ func retargetJobs(ctx context.Context, tx *db.Tx, s sourceFile, label, target st
 }
 
 // makeRoom moves another file's copy at to into .versions, as when a file is renamed over another one.
-func makeRoom(ctx context.Context, tx *db.Tx, dst storage.Backend, c mirrored, to, prefix string) error {
+func makeRoom(ctx context.Context, d *db.DB, dst storage.Backend, c mirrored, to, prefix string) error {
 	if to == c.key {
 		return nil
 	}
 	other := mirrored{dst: c.dst, key: to}
-	err := tx.QueryRow(ctx, "SELECT id,generation_id FROM slm_copies WHERE storage_id=? AND object_key=? AND generation_id<>? ORDER BY id LIMIT 1", c.dst, to, c.generation).
-		Scan(&other.id, &other.generation)
+	err := d.QueryRow(ctx, "SELECT id,generation_id,deleted_at FROM slm_copies WHERE storage_id=? AND object_key=? AND generation_id<>? ORDER BY id LIMIT 1", c.dst, to, c.generation).
+		Scan(&other.id, &other.generation, &other.deletedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -323,33 +340,37 @@ func makeRoom(ctx context.Context, tx *db.Tx, dst storage.Backend, c mirrored, t
 		return err
 	}
 	if moved {
-		return repoint(ctx, tx, other, old)
+		return d.InTx(ctx, func(tx *db.Tx) error { return repoint(ctx, tx, other, old) })
 	}
-	return shift(ctx, tx, dst, other, old)
+	return shift(ctx, d, dst, other, old, other.deletedAt)
 }
 
-// shift renames one copy and its rows. It can be repeated: a rename already done only updates the rows.
-func shift(ctx context.Context, tx *db.Tx, dst storage.Backend, c mirrored, to string) error {
-	if to == c.key {
-		return nil
-	}
-	present, err := exists(ctx, dst, c.key)
-	if err != nil {
+// shift moves one copy and records its key and deletion time. It can be repeated: a move already done only updates the rows.
+func shift(ctx context.Context, d *db.DB, dst storage.Backend, c mirrored, to string, deletedAt int64) error {
+	record := func(tx *db.Tx) error {
+		if err := repoint(ctx, tx, c, to); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "UPDATE slm_copies SET deleted_at=? WHERE id=?", deletedAt, c.id)
 		return err
 	}
-	if present {
-		if err := mkdirParents(ctx, dst, to); err != nil {
+	if to != c.key {
+		present, err := exists(ctx, dst, c.key)
+		if err != nil {
 			return err
 		}
-		if err := dst.Rename(ctx, c.key, to); err != nil {
-			return err
+		if present {
+			return moveObject(ctx, d, dst, c.key, to, record)
 		}
 	}
-	return repoint(ctx, tx, c, to)
+	return d.InTx(ctx, record)
 }
 
 // repoint records the new key of one copy.
 func repoint(ctx context.Context, tx *db.Tx, c mirrored, to string) error {
+	if err := tx.Lock(ctx, c.dst); err != nil {
+		return err
+	}
 	for _, table := range []string{"slm_copies SET object_key=? WHERE storage_id=?", "slm_jobs SET object_key=? WHERE destination_id=?"} {
 		if _, err := tx.Exec(ctx, "UPDATE "+table+" AND object_key=? AND generation_id=?", to, c.dst, c.key, c.generation); err != nil {
 			return err
@@ -436,19 +457,16 @@ func (w Worker) purge(ctx context.Context, c mirrored) error {
 	if err != nil {
 		return err
 	}
-	return w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
-		if err := tx.Lock(ctx, c.dst); err != nil {
-			return err
-		}
-		// A follower may have restored the file since the list was read.
-		var due int
-		if err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM slm_copies WHERE id=? AND object_key=? AND deleted_at>0", c.id, c.key).Scan(&due); err != nil || due == 0 {
-			return err
-		}
-		if err := dst.Remove(ctx, c.key); err != nil {
-			return err
-		}
-		slog.Info("mirror copy of deleted file purged", "destination_storage", c.dst, "object", c.key)
-		return forget(ctx, tx, c)
-	})
+	moveMu.Lock()
+	defer moveMu.Unlock()
+	// A follower may have restored the file since the list was read.
+	var due int
+	if err := w.Queue.DB.QueryRow(ctx, "SELECT COUNT(*) FROM slm_copies WHERE id=? AND object_key=? AND deleted_at>0", c.id, c.key).Scan(&due); err != nil || due == 0 {
+		return err
+	}
+	if err := dst.Remove(ctx, c.key); err != nil {
+		return err
+	}
+	slog.Info("mirror copy of deleted file purged", "destination_storage", c.dst, "object", c.key)
+	return w.Queue.DB.InTx(ctx, func(tx *db.Tx) error { return forget(ctx, tx, c) })
 }
