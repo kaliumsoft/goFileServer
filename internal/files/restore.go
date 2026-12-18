@@ -30,6 +30,10 @@ func (s *Service) RestoreMissing(ctx context.Context, sid int64, p string, r io.
 	if mtime == 0 {
 		mtime = time.Now().Unix()
 	}
+	r, digest, err := hashed(r)
+	if err != nil {
+		return nil, err
+	}
 	info, err := be.Write(ctx, p, r, size, time.Unix(mtime, 0))
 	if err != nil {
 		return nil, err
@@ -43,13 +47,13 @@ func (s *Service) RestoreMissing(ctx context.Context, sid int64, p string, r io.
 		switch {
 		case errors.Is(err, ErrNotExist):
 			delta = info.Size
-			_, err = tx.Exec(ctx, `INSERT INTO filecache (storage_id, path, parent_id, name, is_dir, size, mtime, storage_mtime, etag, checksum)
-				VALUES (?, ?, ?, ?, FALSE, ?, ?, ?, ?, ?)`,
-				sid, p, parent.ID, path.Base(p), info.Size, mtime, info.MTime.Unix(), newETag(), checksum)
+			_, err = tx.Exec(ctx, `INSERT INTO filecache (storage_id, path, parent_id, name, is_dir, size, mtime, storage_mtime, etag, checksum, sha256)
+				VALUES (?, ?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?)`,
+				sid, p, parent.ID, path.Base(p), info.Size, mtime, info.MTime.Unix(), newETag(), checksum, digest())
 		case err == nil:
 			delta = info.Size - old.Size
-			_, err = tx.Exec(ctx, `UPDATE filecache SET size = ?, mtime = ?, storage_mtime = ?, etag = ?, checksum = ? WHERE id = ?`,
-				info.Size, mtime, info.MTime.Unix(), newETag(), checksum, old.ID)
+			_, err = tx.Exec(ctx, `UPDATE filecache SET size = ?, mtime = ?, storage_mtime = ?, etag = ?, checksum = ?, sha256 = ? WHERE id = ?`,
+				info.Size, mtime, info.MTime.Unix(), newETag(), checksum, digest(), old.ID)
 		}
 		if err != nil {
 			return err

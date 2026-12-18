@@ -3,11 +3,52 @@ package slm
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"ncclone/internal/db"
 	"ncclone/internal/files"
 )
+
+// Health reads every file, so a result is reused for a short while. A policy change gets a new key.
+const healthTTL = 30 * time.Second
+
+type healthKey struct {
+	db           *db.DB
+	id, revision int64
+	enabled      bool
+	scanError    string
+}
+
+type healthValue struct {
+	at           time.Time
+	health       string
+	destinations []string
+}
+
+var healthCache sync.Map // healthKey -> healthValue
+
+func cachedMirrorHealth(ctx context.Context, d *db.DB, p *Policy) error {
+	key := healthKey{d, p.ID, p.Revision, p.Enabled, p.ScanError}
+	if v, ok := healthCache.Load(key); ok {
+		if c := v.(healthValue); time.Since(c.at) < healthTTL && len(c.destinations) == len(p.Destinations) {
+			p.Health = c.health
+			for i := range p.Destinations {
+				p.Destinations[i].Health = c.destinations[i]
+			}
+			return nil
+		}
+	}
+	if err := populateMirrorHealth(ctx, d, p); err != nil {
+		return err
+	}
+	c := healthValue{at: time.Now(), health: p.Health}
+	for _, dst := range p.Destinations {
+		c.destinations = append(c.destinations, dst.Health)
+	}
+	healthCache.Store(key, c)
+	return nil
+}
 
 func populateMirrorHealth(ctx context.Context, d *db.DB, p *Policy) error {
 	if p.Action != "mirror" {

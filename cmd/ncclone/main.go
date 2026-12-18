@@ -37,6 +37,7 @@ const usage = `usage: ncclone [-config FILE] <command>
   server stop     Request graceful shutdown
   user            Manage users
   mount           List or rescan mounts
+  scan            Read all files, pick up outside changes and record or check their hashes
   db migrate-sqlite -from PATH [-dry-run]
                   Copy SQLite data to PostgreSQL`
 
@@ -61,6 +62,8 @@ func main() {
 		err = userCmd(*cfgPath, flag.Args()[1:], os.Stdin, os.Stdout)
 	case "mount":
 		err = mountCmd(*cfgPath, flag.Args()[1:], os.Stdout)
+	case "scan":
+		err = scanCmd(*cfgPath, flag.Args()[1:], os.Stdout)
 	case "db":
 		err = dbCmd(*cfgPath, flag.Args()[1:], os.Stdout)
 	case "slm":
@@ -130,7 +133,7 @@ func run(cfgPath string) error {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				(slm.Worker{Queue: slm.Queue{DB: d}, Files: ap.files}).Run(ctx, ap.files.InstanceID)
+				(slm.Worker{Queue: slm.Queue{DB: d}, Files: ap.files, VerifyInterval: cfg.SLM.VerifyInterval}).Run(ctx, ap.files.InstanceID)
 			}()
 			defer func() { <-done }()
 		}

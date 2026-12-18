@@ -12,7 +12,10 @@
   <a href="{{.BasePath}}/admin?tab=mounts"{{if eq .Tab "mounts"}} aria-current="page"{{end}}>Mounts</a>
   <a href="{{.BasePath}}/admin?tab=sso"{{if eq .Tab "sso"}} aria-current="page"{{end}}>Single sign-on</a>
   <a href="{{.BasePath}}/admin?tab=slm"{{if eq .Tab "slm"}} aria-current="page"{{end}}>Storage lifecycle</a>
+  <a href="{{.BasePath}}/admin?tab=perf"{{if eq .Tab "perf"}} aria-current="page"{{end}}>Performance</a>
 </nav>
+
+{{if eq .Tab "perf"}}<section aria-label="Performance" id="perf" data-src="{{.BasePath}}/admin/perf">{{template "perf" .Perf}}</section>{{end}}
 
 {{if eq .Tab "slm"}}
 <section aria-label="Storage lifecycle management">
@@ -75,8 +78,8 @@
 <button type="submit" class="danger">Delete</button></form>{{end}}</div></details>{{end}}</div>{{end}}</td></tr>{{end}}
 </tbody></table></div>{{else}}<div class="slm-empty"><strong>No policies yet</strong><span class="muted">Create one above to define what should be mirrored or tiered.</span></div>{{end}}
 {{if .SLMPlans}}<h3>Policy jobs</h3><div class="table-wrap slm-jobs"><table class="data-table" aria-label="Policy jobs"><thead><tr><th>Job</th><th>Policy</th><th>Revision</th><th>Run date</th><th>Matches</th><th>Progress</th><th>Status</th><th>Controls</th></tr></thead><tbody>
-{{range .SLMPlans}}<tr><td>{{.ID}}</td><td>{{.PolicyID}}</td><td>{{.PolicyRevision}}</td><td>{{.RunDate}}</td><td>{{.DecisionCount}}</td><td><strong>{{.JobDone}} copied</strong> · {{.JobRunning}} running · {{.JobPending}} queued<small>{{.JobSkipped}} skipped · {{.JobFailed}} failed</small>
-{{if .JobErrors}}<details><summary>Job errors for job #{{.ID}}</summary><ul>{{range .JobErrors}}<li>{{.}}</li>{{end}}</ul></details>{{end}}<small>Digest <a class="slm-policy-json" href="{{$.BasePath}}/api/admin/slm/plans/{{.ID}}/policy" target="_blank" rel="noopener" title="Policy #{{.PolicyID}} as used by job #{{.ID}}"><code>{{printf "%.12s" .ScopeDigest}}</code></a></small></td><td>{{if .Obsolete}}<span class="badge off">Obsolete</span>{{else if not .ApprovedAt}}<span class="badge badge-pending">Not run</span>{{else if or (gt .JobRunning 0) (gt .JobPending 0)}}<span class="badge badge-approved">Running</span>{{else if gt .JobFailed 0}}<span class="badge badge-pending">Finished with failures</span>{{else}}<span class="badge badge-approved">Finished</span>{{end}}</td><td>{{if and (not .ApprovedAt) (not .Obsolete)}}<form method="post" action="{{$.BasePath}}/api/admin/slm/plans/{{.ID}}/approve"><button type="submit">Run job</button></form>{{end}}<form method="post" action="{{$.BasePath}}/api/admin/slm/plans/{{.ID}}/delete"><button class="quiet" type="submit">Remove job</button></form></td></tr>{{end}}
+{{range .SLMPlans}}<tr><td>{{.ID}}</td><td>{{.PolicyID}}</td><td>{{.PolicyRevision}}</td><td>{{.RunDate}}</td><td>{{.DecisionCount}}</td><td><span data-job-progress="{{.ID}}"><strong>{{.JobDone}} copied</strong> · {{.JobRunning}} running · {{.JobPending}} queued<small>{{.JobSkipped}} skipped · {{.JobFailed}} failed</small></span>
+{{if .JobErrors}}<details><summary>Job errors for job #{{.ID}}</summary><ul>{{range .JobErrors}}<li>{{.}}</li>{{end}}</ul></details>{{end}}<small>Digest <a class="slm-policy-json" href="{{$.BasePath}}/api/admin/slm/plans/{{.ID}}/policy" target="_blank" rel="noopener" title="Policy #{{.PolicyID}} as used by job #{{.ID}}"><code>{{printf "%.12s" .ScopeDigest}}</code></a></small></td><td><span data-job-status="{{.ID}}">{{if .Obsolete}}<span class="badge off">Obsolete</span>{{else if not .ApprovedAt}}<span class="badge badge-pending">Not run</span>{{else if or (gt .JobRunning 0) (gt .JobPending 0)}}<span class="badge badge-approved">Running</span>{{else if gt .JobFailed 0}}<span class="badge badge-pending">Finished with failures</span>{{else}}<span class="badge badge-approved">Finished</span>{{end}}</span></td><td>{{if and (not .ApprovedAt) (not .Obsolete)}}<form method="post" action="{{$.BasePath}}/api/admin/slm/plans/{{.ID}}/approve"><button type="submit">Run job</button></form>{{end}}<form method="post" action="{{$.BasePath}}/api/admin/slm/plans/{{.ID}}/delete"><button class="quiet" type="submit">Remove job</button></form></td></tr>{{end}}
 </tbody></table></div><dialog id="policy-json-dialog" class="policy-json" aria-labelledby="policy-json-title"><h2 id="policy-json-title">Policy JSON</h2><pre id="policy-json-body" class="policy-json-body"></pre><div class="dialog-actions"><button type="button" id="policy-json-close" class="secondary">Close</button></div></dialog>{{end}}
 <p class="muted slm-api-note">API: <code>/api/admin/slm/</code>. All controls require an administrator session.</p>
 </section>
@@ -280,5 +283,5 @@
   <div class="form-actions"><button type="submit">Save provider</button></div>
 </form>{{end}}
 </main>
-{{if or (eq .Tab "mounts") (eq .Tab "slm")}}<script src="{{.BasePath}}/static/admin.js" defer></script>{{end}}
+{{if or (eq .Tab "mounts") (eq .Tab "slm") (eq .Tab "perf")}}<script src="{{.BasePath}}/static/admin.js" defer></script>{{end}}
 {{template "foot"}}

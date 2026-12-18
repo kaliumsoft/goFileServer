@@ -1,0 +1,230 @@
+package web
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"ncclone/internal/db"
+)
+
+const (
+	perfEvery = 5 * time.Second
+	perfKeep  = 60 // five minutes of samples
+)
+
+type perfSample struct {
+	cpu  float64 // percent of one core
+	mem  uint64  // bytes held by the Go runtime
+	db   db.Latency
+	span time.Duration // time the sample covers
+}
+
+// The samples are about the whole process, so every handler shares them.
+var (
+	perfOnce    sync.Once
+	perfMu      sync.Mutex
+	perfSamples []perfSample
+	perfStarted = time.Now()
+)
+
+func startPerfSampler() {
+	perfOnce.Do(func() {
+		go func() {
+			last, at := cpuTime(), time.Now()
+			for range time.Tick(perfEvery) {
+				now, used := time.Now(), cpuTime()
+				span := now.Sub(at)
+				addPerfSample(perfSample{cpu: 100 * float64(used-last) / float64(span), mem: memoryHeld(), db: db.TakeLatency(), span: span})
+				last, at = used, now
+			}
+		}()
+	})
+}
+
+func addPerfSample(s perfSample) {
+	perfMu.Lock()
+	defer perfMu.Unlock()
+	if perfSamples = append(perfSamples, s); len(perfSamples) > perfKeep {
+		perfSamples = perfSamples[len(perfSamples)-perfKeep:]
+	}
+}
+
+func memoryHeld() uint64 {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return m.Sys - m.HeapReleased
+}
+
+type perfGraph struct {
+	Title              string
+	Now, Average, Peak string
+	Points             string // SVG polyline in a 300x60 box, oldest first
+}
+
+func graph(title string, values []float64, format func(float64) string) perfGraph {
+	if len(values) == 0 {
+		return perfGraph{Title: title, Now: "collecting", Average: "collecting", Peak: "collecting"}
+	}
+	var sum, peak float64
+	for _, v := range values {
+		sum, peak = sum+v, max(peak, v)
+	}
+	var points strings.Builder
+	for i, v := range values {
+		// Newest on the right edge.
+		x := 300 - float64(len(values)-1-i)*300/float64(perfKeep-1)
+		y := 58.0
+		if peak > 0 {
+			y -= v / peak * 56
+		}
+		fmt.Fprintf(&points, "%.1f,%.1f ", x, y)
+	}
+	return perfGraph{Title: title, Now: format(values[len(values)-1]), Average: format(sum / float64(len(values))), Peak: format(peak), Points: points.String()}
+}
+
+type perfRate struct{ Window, Files, FilesPerSecond, BytesPerSecond string }
+
+type perfQueries struct{ Window, Queries, PerSecond, P50, P95, P99 string }
+
+// queryStats sums the newest samples covering window.
+func queryStats(label string, samples []perfSample, window time.Duration) perfQueries {
+	var l db.Latency
+	var span time.Duration
+	for i := len(samples) - 1; i >= 0 && span < window-perfEvery/2; i-- {
+		l.Add(samples[i].db)
+		span += samples[i].span
+	}
+	if span == 0 || l.Count() == 0 {
+		return perfQueries{label, "0", "0", "-", "-", "-"}
+	}
+	ms := func(p float64) string {
+		return fmt.Sprintf("%.2f ms", float64(l.Percentile(p))/float64(time.Millisecond))
+	}
+	return perfQueries{label, fmt.Sprint(l.Count()), fmt.Sprintf("%.0f", float64(l.Count())/span.Seconds()), ms(0.5), ms(0.95), ms(0.99)}
+}
+
+type perfJob struct {
+	ID, Destination, Attempts int64
+	Action, Path, Size, Error string
+}
+
+type perfData struct {
+	CPU, Memory, QueryRate         perfGraph
+	Queries                        []perfQueries
+	Goroutines, DBInUse, DBOpen    int
+	Uptime, Remaining              string
+	Pending, Running, Done, Failed int64
+	Rates                          []perfRate
+	Active, Errors                 []perfJob
+}
+
+// perfStats reads this node's process figures and the job queue, which all nodes share.
+// shortcut: the rate queries walk every finished job (about 100 ms at 200k); index (state, finished_at) if that shows.
+func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
+	perfMu.Lock()
+	samples := append([]perfSample(nil), perfSamples...)
+	perfMu.Unlock()
+	var cpu, mem, rate []float64
+	for _, s := range samples {
+		cpu, mem = append(cpu, s.cpu), append(mem, float64(s.mem))
+		if s.span > 0 {
+			rate = append(rate, float64(s.db.Count())/s.span.Seconds())
+		}
+	}
+	base := h.Files.DB
+	pool := base.Stats()
+	d := &perfData{
+		CPU:        graph(fmt.Sprintf("CPU (100%% = one of %d cores)", runtime.NumCPU()), cpu, func(v float64) string { return fmt.Sprintf("%.0f%%", v) }),
+		Memory:     graph("Memory", mem, func(v float64) string { return sizeText(int64(v)) }),
+		QueryRate:  graph("Database queries per second", rate, func(v float64) string { return fmt.Sprintf("%.0f", v) }),
+		Queries:    []perfQueries{queryStats("Last minute", samples, time.Minute), queryStats("Last 5 minutes", samples, 5*time.Minute)},
+		Goroutines: runtime.NumGoroutine(), DBInUse: pool.InUse, DBOpen: pool.OpenConnections,
+		Uptime: time.Since(perfStarted).Round(time.Second).String(),
+	}
+	rows, err := base.Query(ctx, `SELECT state, COUNT(*) FROM slm_jobs GROUP BY state`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var state string
+		var n int64
+		if err := rows.Scan(&state, &n); err != nil {
+			return nil, err
+		}
+		switch state {
+		case "pending":
+			d.Pending = n
+		case "running":
+			d.Running = n
+		case "done":
+			d.Done = n
+		case "failed":
+			d.Failed = n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, w := range []struct {
+		label   string
+		seconds int64
+	}{{"Last minute", 60}, {"Last 5 minutes", 300}} {
+		var files, bytes int64
+		if err := base.QueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(g.size),0) FROM slm_jobs j JOIN slm_generations g ON g.id=j.generation_id
+			WHERE j.state='done' AND j.action='copy' AND j.finished_at>?`, time.Now().Unix()-w.seconds).Scan(&files, &bytes); err != nil {
+			return nil, err
+		}
+		perSecond := float64(files) / float64(w.seconds)
+		d.Rates = append(d.Rates, perfRate{w.label, fmt.Sprint(files), fmt.Sprintf("%.1f", perSecond), sizeText(bytes / w.seconds)})
+		if w.seconds == 300 && files > 0 && d.Pending+d.Running > 0 {
+			d.Remaining = time.Duration(float64(d.Pending+d.Running) / perSecond * float64(time.Second)).Round(time.Second).String()
+		}
+	}
+	list := func(where, order string, limit int) ([]perfJob, error) {
+		rows, err := base.Query(ctx, `SELECT j.id, j.action, j.destination_id, j.attempts, g.source_path, g.size, j.last_error
+			FROM slm_jobs j JOIN slm_generations g ON g.id=j.generation_id WHERE `+where+` ORDER BY `+order+` LIMIT ?`, limit)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []perfJob
+		for rows.Next() {
+			var j perfJob
+			var size int64
+			if err := rows.Scan(&j.ID, &j.Action, &j.Destination, &j.Attempts, &j.Path, &size, &j.Error); err != nil {
+				return nil, err
+			}
+			j.Size = sizeText(size)
+			out = append(out, j)
+		}
+		return out, rows.Err()
+	}
+	if d.Active, err = list(`j.state='running'`, `j.id`, 20); err != nil {
+		return nil, err
+	}
+	if d.Errors, err = list(`j.state IN ('failed','pending') AND j.last_error<>''`, `j.finished_at DESC`, 10); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// perfFragment is the part of the Performance tab the page reloads by itself.
+func (h *Handler) perfFragment(w http.ResponseWriter, r *http.Request) {
+	id := h.session(r)
+	if id == nil || !id.User.IsAdmin {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	d, err := h.perfStats(r.Context())
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+		return
+	}
+	render(w, http.StatusOK, "perf", d)
+}

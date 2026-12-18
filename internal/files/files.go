@@ -697,7 +697,7 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 				continue
 			}
 			mt := i.MTime.Unix()
-			if _, err := tx.Exec(ctx, `UPDATE filecache SET size = ?, mtime = ?, storage_mtime = ?, etag = ?, checksum = '' WHERE id = ?`,
+			if _, err := tx.Exec(ctx, `UPDATE filecache SET size = ?, mtime = ?, storage_mtime = ?, etag = ?, checksum = '', sha256 = '' WHERE id = ?`,
 				i.Size, mt, mt, newETag(), c.ID); err != nil {
 				return err
 			}
@@ -769,7 +769,11 @@ func (s *Service) Put(ctx context.Context, sid int64, p string, r io.Reader, siz
 			return nil, false, err
 		}
 	}
-	info, err := be.Write(ctx, p, r, size, time.Unix(mtime, 0))
+	var info storage.Info
+	r, digest, err := hashed(r)
+	if err == nil {
+		info, err = be.Write(ctx, p, r, size, time.Unix(mtime, 0))
+	}
 	if err != nil {
 		if version != nil {
 			s.removeVersion(context.WithoutCancel(ctx), *version)
@@ -788,13 +792,13 @@ func (s *Service) Put(ctx context.Context, sid int64, p string, r io.Reader, siz
 		case err == ErrNotExist:
 			created = true
 			delta = info.Size
-			_, err = tx.Exec(ctx, `INSERT INTO filecache (storage_id, path, parent_id, name, is_dir, size, mtime, storage_mtime, etag, checksum)
-				VALUES (?, ?, ?, ?, FALSE, ?, ?, ?, ?, ?)`,
-				sid, p, parent.ID, path.Base(p), info.Size, mtime, info.MTime.Unix(), newETag(), checksum)
+			_, err = tx.Exec(ctx, `INSERT INTO filecache (storage_id, path, parent_id, name, is_dir, size, mtime, storage_mtime, etag, checksum, sha256)
+				VALUES (?, ?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?)`,
+				sid, p, parent.ID, path.Base(p), info.Size, mtime, info.MTime.Unix(), newETag(), checksum, digest())
 		case err == nil:
 			delta = info.Size - old.Size
-			_, err = tx.Exec(ctx, `UPDATE filecache SET size = ?, mtime = ?, storage_mtime = ?, etag = ?, checksum = ? WHERE id = ?`,
-				info.Size, mtime, info.MTime.Unix(), newETag(), checksum, old.ID)
+			_, err = tx.Exec(ctx, `UPDATE filecache SET size = ?, mtime = ?, storage_mtime = ?, etag = ?, checksum = ?, sha256 = ? WHERE id = ?`,
+				info.Size, mtime, info.MTime.Unix(), newETag(), checksum, digest(), old.ID)
 		}
 		if err != nil {
 			return err

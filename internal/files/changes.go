@@ -66,7 +66,7 @@ func (s *Service) RefreshLocal(ctx context.Context, c Change, written bool) erro
 			return err
 		}
 		mt := i.MTime.Unix()
-		res, err := tx.Exec(ctx, `UPDATE filecache SET size=?,mtime=?,storage_mtime=?,etag=?,checksum='' WHERE id=? AND etag=?`, i.Size, mt, mt, newETag(), e.ID, e.ETag)
+		res, err := tx.Exec(ctx, `UPDATE filecache SET size=?,mtime=?,storage_mtime=?,etag=?,checksum='',sha256='' WHERE id=? AND etag=?`, i.Size, mt, mt, newETag(), e.ID, e.ETag)
 		if err != nil {
 			return err
 		}

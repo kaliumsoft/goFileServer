@@ -1,0 +1,28 @@
+{{define "perf"}}
+<p class="muted">Updated {{.Uptime}} after start. CPU and memory are this ncclone process only, not the database; job figures cover all nodes.</p>
+<div class="perf-grid">
+{{template "perf-graph" .CPU}}
+{{template "perf-graph" .Memory}}
+</div>
+<h3>Database queries</h3>
+<div class="perf-grid">{{template "perf-graph" .QueryRate}}</div>
+<div class="table-wrap slm-table"><table class="data-table"><thead><tr><th>Period</th><th>Queries</th><th>Queries/s</th><th>p50</th><th>p95</th><th>p99</th></tr></thead><tbody>
+{{range .Queries}}<tr><td data-label="Period">{{.Window}}</td><td data-label="Queries">{{.Queries}}</td><td data-label="Queries/s">{{.PerSecond}}</td><td data-label="p50">{{.P50}}</td><td data-label="p95">{{.P95}}</td><td data-label="p99">{{.P99}}</td></tr>{{end}}
+</tbody></table></div>
+<p class="muted">Queries from this process. p95 means 95 of 100 queries were faster; times are up to 25% high and exclude reading further rows.</p>
+<h3>Copy jobs</h3>
+<p><strong>{{.Running}}</strong> running · <strong>{{.Pending}}</strong> waiting · <strong>{{.Done}}</strong> done · <strong>{{.Failed}}</strong> failed{{if .Remaining}} · about <strong>{{.Remaining}}</strong> left{{end}}</p>
+<div class="table-wrap slm-table"><table class="data-table"><thead><tr><th>Period</th><th>Files</th><th>Files/s</th><th>Data/s</th></tr></thead><tbody>
+{{range .Rates}}<tr><td data-label="Period">{{.Window}}</td><td data-label="Files">{{.Files}}</td><td data-label="Files/s">{{.FilesPerSecond}}</td><td data-label="Data/s">{{.BytesPerSecond}}</td></tr>{{end}}
+</tbody></table></div>
+<h3>Running now</h3>
+{{if .Active}}<div class="table-wrap slm-table"><table class="data-table"><thead><tr><th>Job</th><th>File</th><th>Size</th><th>Storage</th><th>Attempt</th></tr></thead><tbody>
+{{range .Active}}<tr><td data-label="Job">{{.ID}} {{.Action}}</td><td data-label="File">{{.Path}}</td><td data-label="Size">{{.Size}}</td><td data-label="Storage">{{.Destination}}</td><td data-label="Attempt">{{.Attempts}}</td></tr>{{end}}
+</tbody></table></div>{{else}}<p class="muted">No jobs are running.</p>{{end}}
+{{if .Errors}}<h3>Latest errors</h3><ul>{{range .Errors}}<li>Job {{.ID}}, storage {{.Destination}}, {{.Path}}: {{.Error}}</li>{{end}}</ul>{{end}}
+<h3>Server</h3>
+<p>Goroutines {{.Goroutines}} · database connections {{.DBInUse}} in use of {{.DBOpen}} open</p>
+{{end}}
+{{define "perf-graph"}}<figure class="perf-card"><figcaption><strong>{{.Title}}</strong></figcaption>
+<svg viewBox="0 0 300 60" preserveAspectRatio="none" role="img" aria-label="Last 5 minutes"><polyline points="{{.Points}}" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>
+<p>Now {{.Now}} · 5 min average {{.Average}} · peak {{.Peak}}</p></figure>{{end}}

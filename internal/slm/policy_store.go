@@ -50,7 +50,7 @@ func listPolicies(ctx context.Context, d *db.DB, enabledOnly bool) ([]Policy, er
 			}
 		}
 		if !enabledOnly && p.Action == "mirror" {
-			if err := populateMirrorHealth(ctx, d, &p); err != nil {
+			if err := cachedMirrorHealth(ctx, d, &p); err != nil {
 				return nil, err
 			}
 			if p.Retained, err = retainedCopies(ctx, d, p); err != nil {
