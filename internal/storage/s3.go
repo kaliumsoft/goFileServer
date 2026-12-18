@@ -326,8 +326,8 @@ func (s *S3) Copy(ctx context.Context, from, to string) error {
 		return fs.ErrNotExist
 	}
 	for _, k := range keys {
-		// shortcut: single CopyObject call, limited to 5 GiB per object; use ComposeObject if larger files appear.
-		info, err := s.c.CopyObject(ctx,
+		// ComposeObject is CopyObject for objects up to 5 GiB and a multipart server-side copy above that.
+		info, err := s.c.ComposeObject(ctx,
 			minio.CopyDestOptions{Bucket: s.bucket, Object: tk + strings.TrimPrefix(k, fk)},
 			minio.CopySrcOptions{Bucket: s.bucket, Object: k})
 		if err != nil {
