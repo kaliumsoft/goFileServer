@@ -24,7 +24,7 @@ func TestMirrorCommittedChanges(t *testing.T) {
 	done := make(chan struct{})
 	wake := make(chan struct{}, 1)
 	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
-	go func() { defer close(done); w.processChanges(ctx, wake) }()
+	go func() { defer close(done); w.processChanges(ctx, wake, make(chan struct{}, 1)) }()
 	defer func() { cancel(); <-done }()
 	check := func(want int) {
 		t.Helper()
@@ -52,9 +52,9 @@ func TestMirrorCommittedChanges(t *testing.T) {
 	if _, _, err := f.fs.Move(ctx, copied, "c.txt", false); err != nil {
 		t.Fatal(err)
 	}
-	check(3)
+	check(2) // the rename moves b's copy instead of copying the file again
 	f.fs.Changes <- files.Change{StorageID: f.source, Path: "c.txt"}
-	check(3)
+	check(2)
 }
 
 func TestMirrorLocalWatch(t *testing.T) {

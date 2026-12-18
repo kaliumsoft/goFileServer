@@ -1,0 +1,184 @@
+package slm
+
+import (
+	"fmt"
+	"io"
+	"testing"
+
+	"ncclone/internal/db"
+)
+
+func TestMirrorFollowsRenameDeleteAndPurge(t *testing.T) {
+	f := newMirrorFixture(t)
+	f.put(t, "keep", "keep", 10) // the source must not look like an unmounted disk
+	f.put(t, "a.txt", "data", 10)
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", DestinationID: f.destA, TrashDays: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runMirror(t, p); err != nil {
+		t.Fatal(err)
+	}
+	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
+	b, err := f.fs.Backend(f.ctx, f.destA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	label := fmt.Sprintf("storage-%d", f.source)
+	var generation int64
+	if err := f.d.QueryRow(f.ctx, "SELECT id FROM slm_generations WHERE source_path='a.txt'").Scan(&generation); err != nil {
+		t.Fatal(err)
+	}
+	check := func(step, key string, rows int) {
+		t.Helper()
+		if err := w.followSources(f.ctx); err != nil {
+			t.Fatal(step, err)
+		}
+		if err := w.purgeDeleted(f.ctx); err != nil {
+			t.Fatal(step, err)
+		}
+		var n int
+		if err := f.d.QueryRow(f.ctx, "SELECT COUNT(*) FROM slm_copies WHERE generation_id=? AND object_key=?", generation, key).Scan(&n); err != nil || n != rows {
+			t.Fatalf("%s: %d rows at %s, want %d (%v)", step, n, key, rows, err)
+		}
+		if found, err := exists(f.ctx, b, key); err != nil || found != (rows == 1) {
+			t.Fatalf("%s: file at %s = %v %v", step, key, found, err)
+		}
+	}
+	e, err := f.fs.Get(f.ctx, f.source, "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, _, err := f.fs.MoveTo(f.ctx, e, f.source, "b.txt", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("rename", label+"/b.txt", 1)
+	if err := f.fs.Delete(f.ctx, moved); err != nil {
+		t.Fatal(err)
+	}
+	trashed := fmt.Sprintf(".trash/%s/b.txt.%d", label, generation)
+	check("delete", trashed, 1)
+	if _, err := f.d.Exec(f.ctx, "UPDATE slm_copies SET deleted_at=deleted_at-31*86400 WHERE generation_id=?", generation); err != nil {
+		t.Fatal(err)
+	}
+	check("purge", trashed, 0)
+}
+
+func TestMirrorFollowsFileIdentity(t *testing.T) {
+	f := newMirrorFixture(t)
+	f.put(t, "keep", "keep", 10)
+	f.put(t, "a.txt", "old", 10)
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", DestinationID: f.destA, TrashDays: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runMirror(t, p); err != nil {
+		t.Fatal(err)
+	}
+	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
+	b, err := f.fs.Backend(f.ctx, f.destA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	label := fmt.Sprintf("storage-%d", f.source)
+	follow := func(key string) {
+		t.Helper()
+		if err := w.followSources(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if found, err := exists(f.ctx, b, key); err != nil || !found {
+			t.Fatalf("no copy at %s: %v", key, err)
+		}
+	}
+	move := func(from, to string) {
+		t.Helper()
+		e, err := f.fs.Get(f.ctx, f.source, from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := f.fs.MoveTo(f.ctx, e, f.source, to, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Edited and renamed before the new content is copied: still a rename, and a new file at the old name is left alone.
+	f.put(t, "a.txt", "edited", 11)
+	move("a.txt", "b.txt")
+	f.put(t, "a.txt", "other", 12)
+	follow(label + "/b.txt")
+
+	// A deleted file's copy is removed; restored from the trash, it is copied again.
+	e, err := f.fs.Get(f.ctx, f.source, "b.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var owner int64
+	if err := f.d.QueryRow(f.ctx, "INSERT INTO users(username,display_name,password_hash,created_at) VALUES ('u','u','',0) RETURNING id").Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	trashed, err := f.fs.Trash(f.ctx, e, owner, "b.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.followSources(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if found, _ := exists(f.ctx, b, label+"/b.txt"); found {
+		t.Fatal("copy of deleted file kept")
+	}
+	if _, err := f.fs.RestoreItem(f.ctx, owner, trashed); err != nil {
+		t.Fatal(err)
+	}
+	if p, err = LoadPolicy(f.ctx, f.d, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scanPage(f.ctx, f.d, p, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	for ok := true; ok; {
+		if ok, err = w.RunOnce(f.ctx, "mirror-test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	follow(label + "/b.txt")
+
+	// A retry after a rollback finds the other file already moved aside and must not overwrite it.
+	other := label + "/a.txt"
+	var c mirrored
+	if err := f.d.QueryRow(f.ctx, "SELECT generation_id,storage_id,object_key FROM slm_copies WHERE object_key=?", label+"/b.txt").Scan(&c.generation, &c.dst, &c.key); err != nil {
+		t.Fatal(err)
+	}
+	var generation int64
+	if err := f.d.QueryRow(f.ctx, "SELECT generation_id FROM slm_copies WHERE object_key=?", other).Scan(&generation); err != nil {
+		t.Fatal(err)
+	}
+	aside := versionKey("", other, generation)
+	if err := mkdirParents(f.ctx, b, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Rename(f.ctx, other, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Rename(f.ctx, c.key, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.d.InTx(f.ctx, func(tx *db.Tx) error {
+		if err := makeRoom(f.ctx, tx, b, c, other, ""); err != nil {
+			return err
+		}
+		return shift(f.ctx, tx, b, c, other)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{aside: "other", other: "edited"} {
+		r, err := b.Open(f.ctx, key)
+		if err != nil {
+			t.Fatal(key, err)
+		}
+		got, err := io.ReadAll(r)
+		r.Close()
+		if err != nil || string(got) != want {
+			t.Fatalf("%s = %q %v, want %q", key, got, err, want)
+		}
+	}
+}

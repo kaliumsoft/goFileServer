@@ -31,7 +31,6 @@ var tmplFS embed.FS
 
 var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 	// css inlines the one stylesheet: no extra request and no base-path handling on nested routes.
-	"urlq":     url.QueryEscape,
 	"bytes":    sizeText,
 	"unixDate": func(t int64) string { return time.Unix(t, 0).UTC().Format("2006-01-02 15:04") },
 	"css":      func() template.CSS { b, _ := tmplFS.ReadFile("static/app.css"); return template.CSS(b) },
@@ -52,6 +51,7 @@ type Handler struct {
 	ThumbRetryAfter, ThumbGiveUpAfter time.Duration
 	thumbFlight                       singleflight.Group
 	jobs                              jobSet
+	rescan                            rescanState
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {
@@ -236,16 +236,22 @@ func (h *Handler) home(w http.ResponseWriter, r *http.Request) {
 	data := map[string]any{"Active": "files", "User": id.User, "BasePath": h.basePath(), "Items": items, "Crumbs": crumbs, "CurrentDAV": currentDAV, "DAVRoot": davRoot, "ViewPath": strings.Trim(p, "/"),
 		"Total": total, "Page": page, "Pages": pages, "Query": q, "SortKey": key, "SortDesc": desc,
 		"SortName": sortLink("name"), "SortSize": sortLink("size"), "SortMTime": sortLink("mtime")}
+	pageURL := func(n int) string {
+		s := st
+		s.Page = n
+		return h.listURL(s)
+	}
 	if page > 1 {
-		prev := st
-		prev.Page = page - 1
-		data["PrevURL"] = h.listURL(prev)
+		data["FirstURL"], data["PrevURL"] = pageURL(1), pageURL(page-1)
 	}
 	if page < pages {
-		next := st
-		next.Page = page + 1
-		data["NextURL"] = h.listURL(next)
+		data["NextURL"], data["LastURL"] = pageURL(page+1), pageURL(pages)
 	}
+	var links []pageLink
+	for _, n := range pageNumbers(page, pages) {
+		links = append(links, pageLink{N: n, URL: pageURL(n), Current: n == page})
+	}
+	data["PageLinks"] = links
 	if used, quota, err := h.FS.Usage(r.Context(), id.User); err == nil {
 		data["UsedText"] = sizeText(used)
 		if held := h.FS.Held(id.User); held > 0 {
@@ -256,6 +262,13 @@ func (h *Handler) home(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.render(w, http.StatusOK, "home.html", data)
+}
+
+// pageLink is one number in the pager; N 0 is a gap.
+type pageLink struct {
+	N       int
+	URL     string
+	Current bool
 }
 
 type breadcrumb struct {

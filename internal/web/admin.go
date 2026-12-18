@@ -32,7 +32,7 @@ func (h *Handler) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/folders/{id}/delete", h.adminDo(h.folderDelete))
 	mux.HandleFunc("POST /admin/mounts", h.adminDoN(h.mountCreate))
 	mux.HandleFunc("POST /admin/mounts/{id}/rescan", h.adminDoN(h.mountRescan))
-	mux.HandleFunc("POST /admin/mounts/rescan", h.adminDoN(h.mountRescanAll))
+	mux.HandleFunc("POST /admin/mounts/rescan", h.adminDo(h.mountRescanAll))
 	mux.HandleFunc("POST /admin/mounts/{id}", h.adminDo(h.mountUpdate))
 	mux.HandleFunc("POST /admin/oidc", h.adminDo(h.oidcSave))
 	mux.HandleFunc("POST /admin/oidc/{id}/delete", h.adminDo(h.oidcDelete))
@@ -201,7 +201,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		}
 		rows = append(rows, row)
 	}
-	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "SLMNames": slmNames, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Perf": perf})
+	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "SLMNames": slmNames, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
 }
 
 func pathID(r *http.Request) (int64, error) {
@@ -290,7 +290,7 @@ func (h *Handler) mountCreate(r *http.Request) (int, error) {
 	return h.FS.RescanMount(r.Context(), newest.ID)
 }
 
-// mountRescan and mountRescanAll read the whole tree now, not folder by folder as users open them.
+// mountRescan reads the whole tree now, not folder by folder as users open them.
 // shortcut: runs inside the request, so a huge bucket can outlast the HTTP timeout; use `ncclone mount rescan` for those.
 func (h *Handler) mountRescan(r *http.Request) (int, error) {
 	id, err := pathID(r)
@@ -299,8 +299,6 @@ func (h *Handler) mountRescan(r *http.Request) (int, error) {
 	}
 	return h.FS.RescanMount(r.Context(), id)
 }
-
-func (h *Handler) mountRescanAll(r *http.Request) (int, error) { return h.FS.RescanAll(r.Context()) }
 
 func (h *Handler) mountDelete(r *http.Request) error {
 	id, err := pathID(r)

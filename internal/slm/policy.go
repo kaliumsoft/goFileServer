@@ -38,6 +38,7 @@ type Policy struct {
 	Selector                           Selector
 	MinimumCopies                      int
 	GraceDays                          int
+	TrashDays                          int // mirror: days to keep copies of deleted files; -1 none, 0 for good
 	AutoRecover                        bool
 }
 
@@ -107,12 +108,30 @@ func BuildPlan(policy Policy, entries []files.Entry) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	b, err := json.Marshal(decisions)
+	b, err := json.Marshal(struct {
+		Policy    Policy
+		Decisions []Decision
+	}{policy.settings(), decisions})
 	if err != nil {
 		return Plan{}, err
 	}
 	h := sha256.Sum256(b)
 	return Plan{PolicyID: policy.ID, PolicyRevision: policy.Revision, ScopeDigest: hex.EncodeToString(h[:]), Decisions: decisions}, nil
+}
+
+// settings is the policy as configured, without state that changes while it runs, for the plan digest.
+func (p Policy) settings() Policy {
+	p.Revision, p.ApprovedRevision, p.Cursor, p.LastScan = 0, 0, 0, 0
+	p.Enabled, p.Deleting, p.Deleted = false, false, false
+	p.ScanError, p.Health, p.Breaking, p.Retained = "", "", "", nil
+	p.Destinations = append([]Destination(nil), p.Destinations...)
+	for i := range p.Destinations {
+		p.Destinations[i].Health = ""
+	}
+	if len(p.Exclude) == 0 {
+		p.Exclude = nil
+	}
+	return p
 }
 
 func (p Plan) Approve(policy Policy, entries []files.Entry) error {

@@ -18,14 +18,13 @@ func (w Worker) reconcile(ctx context.Context) {
 	pass := 0
 	for {
 		pass++
-		policies, err := ListPolicies(ctx, w.Queue.DB)
+		policies, err := liveMirrors(ctx, w.Queue.DB)
 		if err != nil {
-			slog.Warn("list mirror policies", "err", err)
+			if ctx.Err() == nil { // not a failure: the server is stopping
+				slog.Warn("list mirror policies", "err", err)
+			}
 		}
 		for _, p := range policies {
-			if p.Action != "mirror" || p.ApprovedRevision != p.Revision {
-				continue
-			}
 			for ctx.Err() == nil {
 				next, err := mirrorPage(ctx, w.Queue.DB, p)
 				if err != nil {
@@ -33,7 +32,7 @@ func (w Worker) reconcile(ctx context.Context) {
 						break
 					}
 					slog.Warn("mirror scan", "policy", p.ID, "err", err)
-					if _, saveErr := w.Queue.DB.Exec(ctx, "UPDATE slm_policies SET scan_error=? WHERE id=? AND revision=?", err.Error(), p.ID, p.Revision); saveErr != nil {
+					if _, saveErr := w.Queue.DB.Exec(ctx, "UPDATE slm_policies SET scan_error=? WHERE id=? AND approved_revision=?", err.Error(), p.ID, p.Revision); saveErr != nil {
 						slog.Warn("record mirror error", "err", saveErr)
 					}
 					break
@@ -46,7 +45,9 @@ func (w Worker) reconcile(ctx context.Context) {
 			// Recovery reads every mirrored path, so it runs on the first pass and then every tenth.
 			if p.AutoRecover && pass%10 == 1 {
 				if err := recoverMissing(ctx, w, p); err != nil {
-					slog.Warn("auto-recover", "policy", p.ID, "err", err)
+					if ctx.Err() == nil { // not a failure: the server is stopping
+						slog.Warn("auto-recover", "policy", p.ID, "err", err)
+					}
 				}
 			}
 		}

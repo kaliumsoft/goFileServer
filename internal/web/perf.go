@@ -113,7 +113,12 @@ type perfJob struct {
 	Action, Path, Size, Error string
 }
 
+// perfTransfer is one user's move, copy or delete. File names are left out: the tab is about load, not content.
+type perfTransfer struct{ User, Op, Items, Files, Data string }
+
 type perfData struct {
+	Transfers                      []perfTransfer
+	Rescan                         string // progress of "Rescan all mounts"; "" when none runs
 	CPU, Memory, QueryRate         perfGraph
 	Queries                        []perfQueries
 	Goroutines, DBInUse, DBOpen    int
@@ -138,7 +143,23 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 	}
 	base := h.Files.DB
 	pool := base.Stats()
+	rescan := h.rescan.progress()
+	if rescan == "" && h.rescan.get() == "Running" {
+		rescan = "starting"
+	}
+	var transfers []perfTransfer
+	for _, j := range h.jobs.running() {
+		name := fmt.Sprintf("user %d", j.userID)
+		if u, err := h.Auth.Users.ByID(ctx, j.userID); err == nil {
+			name = u.Username
+		}
+		transfers = append(transfers, perfTransfer{User: name, Op: j.Op,
+			Items: fmt.Sprintf("%d of %d", j.Done, j.Total), Files: fmt.Sprintf("%d of %d", j.FilesDone, j.Files),
+			Data: sizeText(j.BytesDone) + " of " + sizeText(j.Bytes)})
+	}
 	d := &perfData{
+		Transfers:  transfers,
+		Rescan:     rescan,
 		CPU:        graph(fmt.Sprintf("CPU (100%% = one of %d cores)", runtime.NumCPU()), cpu, func(v float64) string { return fmt.Sprintf("%.0f%%", v) }),
 		Memory:     graph("Memory", mem, func(v float64) string { return sizeText(int64(v)) }),
 		QueryRate:  graph("Database queries per second", rate, func(v float64) string { return fmt.Sprintf("%.0f", v) }),

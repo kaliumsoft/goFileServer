@@ -50,10 +50,12 @@ func (w Worker) Run(ctx context.Context, owner string) {
 	background.Go(func() { w.reconcile(ctx) })
 	background.Go(func() { w.checkReplicas(ctx) })
 	wake := make(chan struct{}, 1)
+	follow := make(chan struct{}, 1) // one pending signal stands for any number of changes
 	if w.Files.Changes != nil {
 		background.Go(func() { w.watchLocal(ctx) })
-		background.Go(func() { w.processChanges(ctx, wake) })
+		background.Go(func() { w.processChanges(ctx, wake, follow) })
 	}
+	background.Go(func() { w.follower(ctx, follow) })
 	defer background.Wait()
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
@@ -458,7 +460,7 @@ func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 func (w Worker) replicaSource(ctx context.Context, job *Job, size int64, digest string, sourceErr error) (io.ReadSeekCloser, error) {
 	rows, err := w.Queue.DB.Query(ctx, `SELECT c.storage_id,c.object_key FROM slm_copies c
  LEFT JOIN slm_policy_destinations d ON d.storage_id=c.storage_id AND d.policy_id=?
- WHERE c.generation_id=? AND c.storage_id<>? AND c.role='replica' AND c.state='verified'
+ WHERE c.generation_id=? AND c.storage_id<>? AND c.role='replica' AND c.state='verified' AND c.deleted_at=0
  AND (?=0 OR EXISTS(SELECT 1 FROM slm_jobs j WHERE j.policy_id=d.policy_id AND j.generation_id=c.generation_id
  AND j.destination_id=d.storage_id AND j.destination_prefix=d.prefix AND j.object_key=c.object_key AND j.action='copy'))
  ORDER BY d.priority,c.id`, job.PolicyID, job.GenerationID, job.DestinationID, job.PolicyID)

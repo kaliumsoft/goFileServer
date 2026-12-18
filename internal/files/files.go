@@ -177,7 +177,7 @@ func (s *Service) recoveryGeneration(ctx context.Context, e *Entry) (int64, erro
 		JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=b.storage_id AND d.prefix=j.destination_prefix
 		WHERE g.source_storage_id=? AND g.source_path=? AND g.source_etag=? AND g.size=? AND g.sha256<>''
 		AND b.state='verified' AND j.action='copy' AND p.enabled AND p.auto_recover AND p.action='mirror'
-		AND p.approved_revision=p.revision ORDER BY g.id DESC LIMIT 1`, e.StorageID, e.Path, e.ETag, e.Size).Scan(&id)
+		AND p.approved_revision IS NOT NULL ORDER BY g.id DESC LIMIT 1`, e.StorageID, e.Path, e.ETag, e.Size).Scan(&id)
 	return id, err
 }
 
@@ -216,9 +216,9 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 		JOIN slm_generations g ON g.id=c.generation_id JOIN slm_generations latest ON latest.id=?
 		LEFT JOIN slm_jobs j ON j.generation_id=g.id AND j.destination_id=c.storage_id
 			AND j.object_key=c.object_key AND j.action='copy' AND j.policy_id IS NOT NULL
-		LEFT JOIN slm_policies p ON p.id=j.policy_id AND p.enabled AND p.approved_revision=p.revision
+		LEFT JOIN slm_policies p ON p.id=j.policy_id AND p.enabled AND p.approved_revision IS NOT NULL
 		LEFT JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=c.storage_id AND d.prefix=j.destination_prefix
-		WHERE c.state='verified' AND (j.policy_id IS NULL OR d.policy_id IS NOT NULL) AND (g.id=latest.id OR
+		WHERE c.state='verified' AND c.deleted_at=0 AND (j.policy_id IS NULL OR d.policy_id IS NOT NULL) AND (g.id=latest.id OR
 			(latest.source_etag<>'' AND g.source_etag=latest.source_etag AND g.source_storage_id=latest.source_storage_id
 			AND g.source_path=latest.source_path AND g.sha256=latest.sha256 AND g.size=latest.size))
 		GROUP BY g.id,c.id,c.storage_id,c.object_key ORDER BY g.id DESC,MIN(d.priority) NULLS LAST,c.id`, generation)
@@ -583,7 +583,7 @@ func (s *Service) CachedChildren(ctx context.Context, dir *Entry) ([]*Entry, err
 
 // Rescan reconciles every folder of a storage with its backend, so files added, changed or removed
 // behind our back show up everywhere now instead of when each folder is next opened. It returns the folders read.
-func (s *Service) Rescan(ctx context.Context, sid int64) (int, error) {
+func (s *Service) Rescan(ctx context.Context, sid int64, progress ...func(dir string, files int)) (int, error) {
 	root, err := s.Get(ctx, sid, "")
 	if err != nil {
 		return 0, err
@@ -600,10 +600,16 @@ func (s *Service) Rescan(ctx context.Context, sid int64) (int, error) {
 			return n, err
 		}
 		n++
+		found := 0
 		for _, k := range kids {
 			if k.IsDir {
 				queue = append(queue, k)
+			} else {
+				found++
 			}
+		}
+		for _, p := range progress {
+			p(dir.Path, found)
 		}
 	}
 	return n, nil

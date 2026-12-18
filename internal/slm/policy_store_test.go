@@ -3,6 +3,7 @@ package slm
 import (
 	"context"
 	"testing"
+	"time"
 
 	"ncclone/internal/dbtest"
 	"ncclone/internal/files"
@@ -108,5 +109,100 @@ func TestNewerPlanMarksOlderPlanObsolete(t *testing.T) {
 	}
 	if !obsolete[older.ID] || obsolete[newer.ID] {
 		t.Fatalf("obsolete flags wrong: %v", obsolete)
+	}
+}
+
+func TestEditedPolicyKeepsRunningJobUntilNewOneRuns(t *testing.T) {
+	f := newMirrorFixture(t)
+	f.put(t, "a.txt", "data", 10)
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", DestinationID: f.destA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(p Policy) int64 {
+		t.Helper()
+		entries, err := mirrorTestEntries(f.ctx, f.d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := CreatePlan(f.ctx, f.d, p, entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ApprovePlan(f.ctx, f.d, plan.ID, p, entries, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := EnqueueApprovedPlan(f.ctx, f.d, plan.ID); err != nil {
+			t.Fatal(err)
+		}
+		return plan.ID
+	}
+	state := func(id int64) StoredPlan {
+		t.Helper()
+		plans, err := ListPlans(f.ctx, f.d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pl := range plans {
+			if pl.ID == id {
+				return pl
+			}
+		}
+		t.Fatalf("no plan %d", id)
+		return StoredPlan{}
+	}
+	old := run(p)
+	p.TrashDays = 7
+	if p, err = SavePolicy(f.ctx, f.d, p); err != nil {
+		t.Fatal(err)
+	}
+	q := Queue{DB: f.d}
+	if err := q.expire(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The edited mirror has not been run: the old settings stay live, also for new files.
+	live, err := liveMirrors(f.ctx, f.d)
+	if err != nil || len(live) != 1 || live[0].TrashDays != 0 || live[0].Revision == p.Revision {
+		t.Fatalf("live mirror after edit: %+v %v", live, err)
+	}
+	f.put(t, "late.txt", "new", 10)
+	if _, err := mirrorPage(f.ctx, f.d, live[0]); err != nil {
+		t.Fatal(err)
+	}
+	var queued int
+	if err := f.d.QueryRow(f.ctx, "SELECT COUNT(*) FROM slm_jobs j JOIN slm_generations g ON g.id=j.generation_id WHERE g.source_path='late.txt' AND j.state='pending'").Scan(&queued); err != nil || queued != 1 {
+		t.Fatalf("new file after edit: %d jobs %v", queued, err)
+	}
+	if !state(old).Continuous {
+		t.Fatal("old job not continuous after edit")
+	}
+	if _, err := f.d.Exec(f.ctx, "DELETE FROM slm_jobs WHERE generation_id IN (SELECT id FROM slm_generations WHERE source_path='late.txt')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.fs.Delete(f.ctx, func() *files.Entry {
+		e, err := f.fs.Get(f.ctx, f.source, "late.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}()); err != nil {
+		t.Fatal(err)
+	}
+	if pl := state(old); !pl.Obsolete || pl.JobPending != 1 {
+		t.Fatalf("after edit: obsolete=%v pending=%d", pl.Obsolete, pl.JobPending)
+	}
+	job, err := q.Claim(f.ctx, "test", time.Minute)
+	if err != nil || job == nil {
+		t.Fatalf("old job not claimable after edit: %v %v", job, err)
+	}
+	if _, err := f.d.Exec(f.ctx, "UPDATE slm_jobs SET state='pending', lease_until=0 WHERE id=?", job.ID); err != nil {
+		t.Fatal(err)
+	}
+	current := run(p)
+	if !state(current).Continuous || state(old).Continuous {
+		t.Fatal("only the job that was just run is continuous")
+	}
+	if pl := state(old); !pl.Obsolete || pl.JobPending != 0 || pl.JobFailed != 1 {
+		t.Fatalf("after new run: pending=%d failed=%d", pl.JobPending, pl.JobFailed)
 	}
 }

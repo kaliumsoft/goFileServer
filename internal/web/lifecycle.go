@@ -1,11 +1,15 @@
 package web
 
 import (
+	"encoding/json"
 	"errors"
+	"log/slog"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	"ncclone/internal/files"
@@ -18,7 +22,11 @@ func (h *Handler) registerLifecycle(mux *http.ServeMux) {
 	mux.HandleFunc("POST /trash/{id}/purge", h.trashPurge)
 	mux.HandleFunc("POST /trash/empty", h.trashEmpty)
 	mux.HandleFunc("GET /versions", h.versionsPage)
+	mux.HandleFunc("GET /info", h.itemInfo)
 	mux.HandleFunc("POST /versions/restore", h.versionRestore)
+	mux.HandleFunc("GET /versions/list", h.versionList)
+	mux.HandleFunc("GET /versions/download", h.versionDownload)
+	mux.HandleFunc("POST /versions/delete", h.versionDelete)
 }
 
 func when(unix int64) string { return time.Unix(unix, 0).UTC().Format("02 Jan 2006, 15:04") }
@@ -131,9 +139,92 @@ func (h *Handler) versionRestore(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = h.FS.RestoreVersion(r.Context(), id.User, p, vid)
 	}
+	if r.Header.Get("Accept") == "application/json" { // the file list's dialog
+		versionReply(w, err)
+		return
+	}
 	msg := "Version restored."
 	if err != nil {
 		msg = "Could not restore: " + err.Error()
 	}
 	http.Redirect(w, r, h.basePath()+"/versions?"+url.Values{"path": {p}, "m": {msg}}.Encode(), http.StatusSeeOther)
+}
+
+func versionReply(w http.ResponseWriter, err error) {
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, vfs.ErrForbidden):
+		http.Error(w, "you are not allowed to do that", http.StatusForbidden)
+	case errors.Is(err, files.ErrNotExist) || errors.Is(err, files.ErrIsDir):
+		http.Error(w, "the file or version no longer exists", http.StatusNotFound)
+	default:
+		slog.Warn("file version", "err", err)
+		http.Error(w, "the request failed", http.StatusInternalServerError)
+	}
+}
+
+func (h *Handler) versionList(w http.ResponseWriter, r *http.Request) {
+	id := h.session(r)
+	if id == nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	_, vs, err := h.FS.Versions(r.Context(), id.User, r.URL.Query().Get("path"))
+	if err != nil {
+		versionReply(w, err)
+		return
+	}
+	type row struct {
+		ID    int64  `json:"id"`
+		Saved string `json:"saved"`
+		Size  string `json:"size"`
+	}
+	rows := make([]row, 0, len(vs))
+	for _, v := range vs {
+		rows = append(rows, row{ID: v.ID, Saved: when(v.CreatedAt), Size: sizeText(v.Size)})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	json.NewEncoder(w).Encode(rows)
+}
+
+func (h *Handler) versionDownload(w http.ResponseWriter, r *http.Request) {
+	id := h.session(r)
+	if id == nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	n, err := h.FS.Stat(r.Context(), id.User, r.URL.Query().Get("path"))
+	if err != nil {
+		versionReply(w, err)
+		return
+	}
+	vid, _ := strconv.ParseInt(r.URL.Query().Get("version"), 10, 64)
+	f, v, err := h.FS.OpenVersion(r.Context(), id.User, n.Entry.ID, vid)
+	if err != nil {
+		versionReply(w, err)
+		return
+	}
+	defer f.Close()
+	ext := path.Ext(n.Entry.Name)
+	name := strings.TrimSuffix(n.Entry.Name, ext) + " (" + time.Unix(v.CreatedAt, 0).UTC().Format("2006-01-02 150405") + ")" + ext
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, "", time.Unix(v.MTime, 0), f)
+}
+
+func (h *Handler) versionDelete(w http.ResponseWriter, r *http.Request) {
+	id := h.session(r)
+	if id == nil || !h.Auth.SameOrigin(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	vid, err := strconv.ParseInt(r.FormValue("version"), 10, 64)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	versionReply(w, h.FS.DeleteVersion(r.Context(), id.User, r.FormValue("path"), vid))
 }

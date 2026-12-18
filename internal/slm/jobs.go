@@ -42,11 +42,11 @@ func (q Queue) RepairQuarantined(ctx context.Context) error {
 		LEFT JOIN slm_jobs j ON j.id=(SELECT MAX(o.id) FROM slm_jobs o
 			WHERE o.generation_id=c.generation_id AND o.destination_id=c.storage_id
 			AND o.object_key=c.object_key AND o.action IN ('copy','tier'))
-		WHERE c.state IN ('quarantined','missing','corrupt') AND c.role='replica' AND g.state<>'retired'
+		WHERE c.state IN ('quarantined','missing','corrupt') AND c.role='replica' AND c.deleted_at=0 AND g.state<>'retired'
 		AND (j.id IS NULL OR j.state='done')
 		AND (j.policy_id IS NULL AND g.source_etag='' OR EXISTS(
 			SELECT 1 FROM slm_policies p JOIN slm_policy_destinations d ON d.policy_id=p.id
-			WHERE p.id=j.policy_id AND p.enabled AND NOT p.deleting AND p.approved_revision=p.revision
+			WHERE p.id=j.policy_id AND p.enabled AND NOT p.deleting AND p.approved_revision IS NOT NULL
 			AND d.storage_id=c.storage_id AND d.prefix=j.destination_prefix))
 		ON CONFLICT(dedupe_key) DO UPDATE SET state='pending',policy_revision=excluded.policy_revision,next_run=0,attempts=0,finished_at=0
 		WHERE slm_jobs.state='done'`)
@@ -138,7 +138,9 @@ const mirrorTarget = ` FROM slm_jobs j
 	LEFT JOIN slm_policies p ON p.id=j.policy_id
 	LEFT JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=j.destination_id AND d.prefix=j.destination_prefix `
 
-const currentTarget = `p.revision=j.policy_revision AND NOT p.deleting AND d.storage_id IS NOT NULL`
+// An edit does not stop the job that was run: its copies stay current until a job of a newer revision is run.
+const currentTarget = `j.policy_revision>=COALESCE((SELECT MAX(a.policy_revision) FROM slm_plans a WHERE a.policy_id=p.id AND a.approved_at IS NOT NULL),p.revision)
+	AND NOT p.deleting AND d.storage_id IS NOT NULL`
 
 // claimAhead is how many job ids one ordering query hands out before it runs again.
 const claimAhead = 100

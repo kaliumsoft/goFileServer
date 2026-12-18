@@ -96,6 +96,20 @@ func (s *Service) removeVersion(ctx context.Context, v Version) error {
 	return err
 }
 
+// DeleteVersion removes one stored version for good. Authorization belongs to the caller's VFS.
+func (s *Service) DeleteVersion(ctx context.Context, fileID, versionID int64) error {
+	versions, err := s.Versions(ctx, fileID)
+	if err != nil {
+		return err
+	}
+	for _, v := range versions {
+		if v.ID == versionID {
+			return s.removeVersion(ctx, v)
+		}
+	}
+	return ErrNotExist
+}
+
 // Versions returns newest first. Authorization belongs to the caller's VFS.
 func (s *Service) Versions(ctx context.Context, fileID int64) ([]Version, error) {
 	rows, err := s.DB.Query(ctx, `SELECT id, file_id, storage_id, blob_path, size, mtime, checksum, created_at

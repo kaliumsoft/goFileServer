@@ -53,16 +53,6 @@ func listPolicies(ctx context.Context, d *db.DB, enabledOnly bool) ([]Policy, er
 			if err := cachedMirrorHealth(ctx, d, &p); err != nil {
 				return nil, err
 			}
-			if p.Retained, err = retainedCopies(ctx, d, p); err != nil {
-				return nil, err
-			}
-			var copies, bytes int64
-			for _, r := range p.Retained {
-				copies, bytes = copies+r.Copies, bytes+r.Bytes
-			}
-			if copies > 0 {
-				p.Health += fmt.Sprintf(" · %d retained replicas (%d bytes)", copies, bytes)
-			}
 			if err := populateBreakProgress(ctx, d, &p); err != nil {
 				return nil, err
 			}
@@ -76,6 +66,7 @@ type StoredPlan struct {
 	Plan
 	ApprovedAt    int64 `json:"approved_at"`
 	Obsolete      bool  `json:"obsolete"`
+	Continuous    bool  `json:"continuous"` // the job a live mirror runs on, even once obsolete: new files are still copied
 	DecisionCount int   `json:"decision_count"`
 	JobPending    int
 	JobRunning    int
@@ -87,7 +78,12 @@ type StoredPlan struct {
 }
 
 func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
-	rows, err := d.Query(ctx, `SELECT id, policy_id, policy_revision, scope_digest, approved_at, obsolete_at FROM slm_plans ORDER BY id DESC`)
+	// A plan is obsolete once a newer plan exists or the policy was edited.
+	rows, err := d.Query(ctx, `SELECT l.id, l.policy_id, l.policy_revision, l.scope_digest, l.approved_at, l.decision_count,
+		CASE WHEN l.obsolete_at<>0 OR p.revision<>l.policy_revision THEN 1 ELSE 0 END,
+		CASE WHEN l.approved_at IS NOT NULL AND p.enabled AND NOT p.deleting AND p.approved_revision=l.policy_revision
+			AND l.id=(SELECT MAX(a.id) FROM slm_plans a WHERE a.policy_id=l.policy_id AND a.approved_at IS NOT NULL) THEN 1 ELSE 0 END
+		FROM slm_plans l LEFT JOIN slm_policies p ON p.id=l.policy_id ORDER BY l.id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -96,46 +92,38 @@ func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
 	for rows.Next() {
 		var p StoredPlan
 		var approved sql.NullInt64
-		var obsolete int64
-		if err := rows.Scan(&p.ID, &p.PolicyID, &p.PolicyRevision, &p.ScopeDigest, &approved, &obsolete); err != nil {
+		var obsolete, continuous int64
+		if err := rows.Scan(&p.ID, &p.PolicyID, &p.PolicyRevision, &p.ScopeDigest, &approved, &p.DecisionCount, &obsolete, &continuous); err != nil {
 			return nil, err
 		}
 		p.ApprovedAt = approved.Int64
 		p.Obsolete = obsolete != 0
+		p.Continuous = continuous != 0
 		if approved.Valid {
 			p.RunDate = time.Unix(approved.Int64, 0).UTC().Format("2006-01-02 15:04 UTC")
 		}
-		var summary string
-		if err := d.QueryRow(ctx, `SELECT summary FROM slm_plans WHERE id = ?`, p.ID).Scan(&summary); err != nil {
-			return nil, err
-		}
-		var decisions []Decision
-		if err := json.Unmarshal([]byte(summary), &decisions); err != nil {
-			return nil, err
-		}
-		p.DecisionCount = len(decisions)
-		jobRows, err := d.Query(ctx, `SELECT state, last_error FROM slm_jobs WHERE dedupe_key LIKE ? ORDER BY id`, fmt.Sprintf("slm-plan-%d-%%", p.ID))
+		// Counted in the database: a plan of a large tree has hundreds of thousands of jobs.
+		like := fmt.Sprintf("slm-plan-%d-%%", p.ID)
+		jobRows, err := d.Query(ctx, `SELECT state, COUNT(*) FROM slm_jobs WHERE policy_id=? AND dedupe_key LIKE ? GROUP BY state`, p.PolicyID, like)
 		if err != nil {
 			return nil, err
 		}
 		for jobRows.Next() {
-			var state, lastError string
-			if err := jobRows.Scan(&state, &lastError); err != nil {
+			var state string
+			var n int
+			if err := jobRows.Scan(&state, &n); err != nil {
 				jobRows.Close()
 				return nil, err
 			}
 			switch state {
 			case StatePending:
-				p.JobPending++
+				p.JobPending = n
 			case StateRunning:
-				p.JobRunning++
+				p.JobRunning = n
 			case StateDone:
-				p.JobDone++
+				p.JobDone = n
 			case StateFailed:
-				p.JobFailed++
-			}
-			if lastError != "" && len(p.JobErrors) < 5 {
-				p.JobErrors = append(p.JobErrors, lastError)
+				p.JobFailed = n
 			}
 		}
 		if err := jobRows.Err(); err != nil {
@@ -143,6 +131,23 @@ func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
 			return nil, err
 		}
 		jobRows.Close()
+		errorRows, err := d.Query(ctx, `SELECT last_error FROM slm_jobs WHERE policy_id=? AND dedupe_key LIKE ? AND last_error<>'' ORDER BY id LIMIT 5`, p.PolicyID, like)
+		if err != nil {
+			return nil, err
+		}
+		for errorRows.Next() {
+			var message string
+			if err := errorRows.Scan(&message); err != nil {
+				errorRows.Close()
+				return nil, err
+			}
+			p.JobErrors = append(p.JobErrors, message)
+		}
+		if err := errorRows.Err(); err != nil {
+			errorRows.Close()
+			return nil, err
+		}
+		errorRows.Close()
 		p.JobSkipped = p.DecisionCount - p.JobPending - p.JobRunning - p.JobDone - p.JobFailed
 		if p.JobSkipped < 0 {
 			p.JobSkipped = 0
@@ -212,14 +217,17 @@ func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
 			}
 		}
 		p.DestinationID, p.DestinationPrefix = targets[0].StorageID, targets[0].Prefix
+		if p.TrashDays < -1 {
+			return errors.New("days to keep deleted files must be -1 or more")
+		}
 		if p.ID == 0 {
 			p.Revision = 1
 			err = tx.QueryRow(ctx, `INSERT INTO slm_policies
-			(revision, enabled, source_scope, priority, storage_id, destination_storage_id, destination_prefix, path_prefix, glob, exclude_json, size_gte, action, selector_json, minimum_copies, grace_days, auto_recover)
-			VALUES (?, TRUE, ?, ?, NULLIF(?, 0), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, p.Revision, p.SourceScope, p.Priority, p.StorageID, p.DestinationID, p.DestinationPrefix, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies, p.GraceDays, p.AutoRecover).Scan(&p.ID)
+			(revision, enabled, source_scope, priority, storage_id, destination_storage_id, destination_prefix, path_prefix, glob, exclude_json, size_gte, action, selector_json, minimum_copies, grace_days, auto_recover, trash_days)
+			VALUES (?, TRUE, ?, ?, NULLIF(?, 0), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, p.Revision, p.SourceScope, p.Priority, p.StorageID, p.DestinationID, p.DestinationPrefix, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies, p.GraceDays, p.AutoRecover, p.TrashDays).Scan(&p.ID)
 		} else {
 			err = tx.QueryRow(ctx, `UPDATE slm_policies SET revision = revision + 1, scan_cursor = 0, last_scan=0, scan_error='', source_scope = ?, priority = ?, storage_id = NULLIF(?, 0), destination_storage_id = NULLIF(?, 0),
-		destination_prefix = ?, path_prefix = ?, glob = ?, exclude_json = ?, size_gte = ?, action = ?, selector_json = ?, minimum_copies = ?, grace_days = ?, auto_recover = ? WHERE id = ? AND NOT deleting RETURNING revision`, p.SourceScope, p.Priority, p.StorageID, p.DestinationID, p.DestinationPrefix, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies, p.GraceDays, p.AutoRecover, p.ID).Scan(&p.Revision)
+		destination_prefix = ?, path_prefix = ?, glob = ?, exclude_json = ?, size_gte = ?, action = ?, selector_json = ?, minimum_copies = ?, grace_days = ?, auto_recover = ?, trash_days = ? WHERE id = ? AND NOT deleting RETURNING revision`, p.SourceScope, p.Priority, p.StorageID, p.DestinationID, p.DestinationPrefix, p.PathPrefix, p.Glob, string(excludes), p.SizeGTE, p.Action, string(selector), p.MinimumCopies, p.GraceDays, p.AutoRecover, p.TrashDays, p.ID).Scan(&p.Revision)
 		}
 		if err != nil {
 			return err
@@ -249,7 +257,7 @@ func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
 	var excludes string
 	var selector string
 	err := d.QueryRow(ctx, `SELECT id, revision, enabled, source_scope, priority, COALESCE(storage_id, 0), COALESCE(destination_storage_id, 0), destination_prefix, COALESCE(approved_revision,0), scan_cursor,last_scan,scan_error,path_prefix, glob, exclude_json, size_gte, action,
-		selector_json, minimum_copies, grace_days, auto_recover FROM slm_policies WHERE id = ?`, id).Scan(&p.ID, &p.Revision, &p.Enabled, &p.SourceScope, &p.Priority, &storage, &p.DestinationID, &p.DestinationPrefix, &p.ApprovedRevision, &p.Cursor, &p.LastScan, &p.ScanError, &p.PathPrefix, &p.Glob, &excludes, &p.SizeGTE, &p.Action, &selector, &p.MinimumCopies, &p.GraceDays, &p.AutoRecover)
+		selector_json, minimum_copies, grace_days, auto_recover, trash_days FROM slm_policies WHERE id = ?`, id).Scan(&p.ID, &p.Revision, &p.Enabled, &p.SourceScope, &p.Priority, &storage, &p.DestinationID, &p.DestinationPrefix, &p.ApprovedRevision, &p.Cursor, &p.LastScan, &p.ScanError, &p.PathPrefix, &p.Glob, &excludes, &p.SizeGTE, &p.Action, &selector, &p.MinimumCopies, &p.GraceDays, &p.AutoRecover, &p.TrashDays)
 	if err != nil {
 		return Policy{}, err
 	}
@@ -452,18 +460,12 @@ func CreatePlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) 
 		return Plan{}, err
 	}
 	err = d.InTx(ctx, func(tx *db.Tx) error {
-		if err := tx.QueryRow(ctx, `INSERT INTO slm_plans (policy_id, policy_revision, scope_digest, summary, policy_json)
-		VALUES (?, ?, ?, ?, ?) RETURNING id`, plan.PolicyID, plan.PolicyRevision, plan.ScopeDigest, string(summary), string(policyJSON)).Scan(&plan.ID); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO slm_plans (policy_id, policy_revision, scope_digest, summary, policy_json, decision_count)
+		VALUES (?, ?, ?, ?, ?, ?) RETURNING id`, plan.PolicyID, plan.PolicyRevision, plan.ScopeDigest, string(summary), string(policyJSON), len(plan.Decisions)).Scan(&plan.ID); err != nil {
 			return err
 		}
-		// A newer plan replaces every older plan of this policy: mark them obsolete and fail their queued copies.
-		now := time.Now().Unix()
-		if _, err := tx.Exec(ctx, `UPDATE slm_plans SET obsolete_at=? WHERE policy_id=? AND id<>? AND obsolete_at=0`, now, plan.PolicyID, plan.ID); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `UPDATE slm_jobs SET state='failed', finished_at=?, last_error=?, lease_owner='', lease_until=0
-		WHERE policy_id=? AND action='copy' AND state='pending' AND dedupe_key LIKE ? AND dedupe_key NOT LIKE ?`,
-			now, fmt.Sprintf("superseded by plan %d", plan.ID), plan.PolicyID, "slm-plan-%", fmt.Sprintf("slm-plan-%d-%%", plan.ID))
+		// A newer plan replaces every older plan of this policy. Their copies go on until the newer one is run.
+		_, err := tx.Exec(ctx, `UPDATE slm_plans SET obsolete_at=? WHERE policy_id=? AND id<>? AND obsolete_at=0`, time.Now().Unix(), plan.PolicyID, plan.ID)
 		return err
 	})
 	if err != nil {
@@ -499,9 +501,19 @@ func ApprovePlan(ctx context.Context, d *db.DB, planID int64, p Policy, entries 
 			if _, err := tx.Exec(ctx, "UPDATE slm_policies SET approved_revision=revision WHERE id=?", p.ID); err != nil {
 				return err
 			}
+		} else if _, err := tx.Exec(ctx, "UPDATE slm_policies SET approved_revision=NULL WHERE id=?", p.ID); err != nil {
+			return err // a job of another action ends the mirror
 		}
 		var id int64
-		return tx.QueryRow(ctx, `UPDATE slm_plans SET approved_by=?, approved_at=? WHERE id=? AND approved_at IS NULL RETURNING id`, actor, time.Now().Unix(), planID).Scan(&id)
+		now := time.Now().Unix()
+		if err := tx.QueryRow(ctx, `UPDATE slm_plans SET approved_by=?, approved_at=? WHERE id=? AND approved_at IS NULL RETURNING id`, actor, now, planID).Scan(&id); err != nil {
+			return err
+		}
+		// This job takes over: what older jobs still had queued is dropped before this one is queued.
+		_, err := tx.Exec(ctx, `UPDATE slm_jobs SET state='failed', finished_at=?, last_error=?, lease_owner='', lease_until=0
+		WHERE policy_id=? AND action='copy' AND state='pending' AND dedupe_key LIKE ? AND dedupe_key NOT LIKE ?`,
+			now, fmt.Sprintf("superseded by plan %d", planID), p.ID, "slm-plan-%", fmt.Sprintf("slm-plan-%d-%%", planID))
+		return err
 	})
 }
 

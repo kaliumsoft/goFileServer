@@ -141,12 +141,12 @@ type root struct {
 // so the most specific root wins in statWithRoots. Duplicate mount points keep the first row.
 func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 	rows, err := s.Files.DB.Query(ctx, validSharesCTE+`
-		SELECT 'm' || MIN(m.id), m.mount_point, m.storage_id, '', 0, MAX(CASE WHEN m.read_only THEN 1 ELSE 15 END), 0
+		SELECT 'm' || MIN(m.id), m.mount_point, m.storage_id, m.subpath, 0, MAX(CASE WHEN m.read_only THEN 1 ELSE 15 END), 0
 		  FROM mounts m JOIN storages st ON st.id = m.storage_id
 		 WHERE (NOT st.slm_only OR EXISTS (SELECT 1 FROM users debug_admin WHERE debug_admin.id = ? AND debug_admin.is_admin))
 		   AND ((m.user_id IS NULL AND m.group_id IS NULL) OR m.user_id = ?
 		    OR m.group_id IN (SELECT group_id FROM group_members WHERE user_id = ?))
-		 GROUP BY m.mount_point, m.storage_id
+		 GROUP BY m.mount_point, m.storage_id, m.subpath
 		UNION ALL
 		SELECT 's' || sh.id, sh.target_name, f.storage_id, f.path, sh.owner_id, sh.permissions, f.id
 		  FROM shares sh JOIN filecache f ON f.id = sh.file_id
@@ -187,6 +187,13 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 	}
 	kept := out[:0]
 	for _, r := range out {
+		if strings.HasPrefix(r.key, "m") && r.physical != "" {
+			// Usernames are a safe charset that cannot start with '.', so this stays inside the storage.
+			r.physical = strings.ReplaceAll(r.physical, userVar, u.Username)
+			if err := s.makeUserFolder(ctx, r.sid, r.physical); err != nil {
+				return nil, err
+			}
+		}
 		e, err := s.Files.Get(ctx, r.sid, r.physical)
 		if errors.Is(err, files.ErrNotExist) {
 			continue // shared file vanished from disk; the share stays until its owner removes it

@@ -25,7 +25,7 @@ func (w Worker) localSources(ctx context.Context) (map[int64]string, error) {
  AND (EXISTS(SELECT 1 FROM mounts WHERE storage_id=s.id)
  OR EXISTS(SELECT 1 FROM users WHERE home_storage_id=s.id)
  OR EXISTS(SELECT 1 FROM group_folders WHERE storage_id=s.id))
- AND EXISTS(SELECT 1 FROM slm_policies p WHERE p.enabled AND p.action='mirror' AND p.approved_revision=p.revision
+ AND EXISTS(SELECT 1 FROM slm_policies p WHERE p.enabled AND p.action='mirror' AND p.approved_revision IS NOT NULL
  AND (p.source_scope='any' OR (p.source_scope='storage' AND p.storage_id=s.id)
  OR (p.source_scope='home' AND EXISTS(SELECT 1 FROM users WHERE home_storage_id=s.id))))`)
 	if err != nil {
@@ -200,19 +200,25 @@ func (w Worker) watchLocal(ctx context.Context) {
 	}
 }
 
-func (w Worker) processChanges(ctx context.Context, wake chan<- struct{}) {
+func (w Worker) processChanges(ctx context.Context, wake, follow chan<- struct{}) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case c := <-w.Files.Changes:
-			policies, err := ListPolicies(ctx, w.Queue.DB)
+			if w.renamedFile(ctx, c) {
+				select {
+				case follow <- struct{}{}:
+				default:
+				}
+			}
+			policies, err := liveMirrors(ctx, w.Queue.DB)
 			if err != nil {
 				slog.Warn("mirror event policies", "err", err)
 				continue
 			}
 			for _, p := range policies {
-				if p.Action != "mirror" || p.ApprovedRevision != p.Revision || p.SourceScope == "storage" && p.StorageID != c.StorageID {
+				if p.SourceScope == "storage" && p.StorageID != c.StorageID {
 					continue
 				}
 				var cursor int64

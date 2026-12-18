@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"hash/fnv"
@@ -243,6 +244,7 @@ func (a *Auth) Authenticate(r *http.Request) (*Identity, error) {
 			return &Identity{User: u, AppPassword: pass}, nil
 		}
 		// Held from the throttle check to the failure record, so this address's attempts run one at a time.
+		start := time.Now()
 		mu := attemptLock(a.ClientIP(r))
 		mu.Lock()
 		defer mu.Unlock()
@@ -250,8 +252,7 @@ func (a *Auth) Authenticate(r *http.Request) (*Identity, error) {
 		// App passwords above and session cookies below are not affected.
 		blocked, err := a.throttleState(r, name)
 		if err != nil {
-			kvFailed(err)
-			return nil, ErrUnavailable
+			return nil, a.checkFailed(r, "sign-in", start, err)
 		}
 		if blocked {
 			return nil, ErrThrottled
@@ -263,18 +264,33 @@ func (a *Auth) Authenticate(r *http.Request) (*Identity, error) {
 		a.Fail(r, name)
 		return nil, ErrNoAuth
 	}
+	if id, ok := ctx.Value(gateKey{}).(*Identity); ok {
+		return id, nil
+	}
 	if c, err := r.Cookie(cookieName); err == nil {
+		// Only a missing session signs the browser out; any other error means it could not be checked.
+		start := time.Now()
 		v, err := a.KV.Get(ctx, "sess:"+hash(c.Value))
-		if err != nil {
+		if errors.Is(err, kv.ErrNotFound) {
 			return nil, ErrNoAuth
+		} else if err != nil {
+			return nil, a.checkFailed(r, "session", start, err)
 		}
 		uid, _ := strconv.ParseInt(v, 10, 64)
 		var owner int64 // a session whose row was deleted (admin password reset, revoke) is over
-		if err := a.Users.DB.QueryRow(ctx, `SELECT user_id FROM sessions WHERE token_hash = ?`, hash(c.Value)).Scan(&owner); err != nil || owner != uid {
+		if err := a.Users.DB.QueryRow(ctx, `SELECT user_id FROM sessions WHERE token_hash = ?`, hash(c.Value)).Scan(&owner); errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNoAuth
+		} else if err != nil {
+			return nil, a.checkFailed(r, "session", start, err)
+		} else if owner != uid {
 			return nil, ErrNoAuth
 		}
 		u, err := a.Users.ByID(ctx, uid)
-		if err != nil || u.Disabled {
+		if errors.Is(err, users.ErrNotFound) {
+			return nil, ErrNoAuth
+		} else if err != nil {
+			return nil, a.checkFailed(r, "session", start, err)
+		} else if u.Disabled {
 			return nil, ErrNoAuth
 		}
 		return &Identity{User: u, Cookie: true}, nil

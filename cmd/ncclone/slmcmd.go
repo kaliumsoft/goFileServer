@@ -112,13 +112,14 @@ func slmPolicy(cfgPath string, args []string, out io.Writer) error {
 		priority := fs.Int("priority", 0, "policy priority")
 		grace := fs.Int("grace-days", 14, "retirement grace after last access")
 		autoRecover := fs.Bool("auto-recover", false, "restore a mirrored file to its source path when it is missing and its replica verifies")
+		trashDays := fs.Int("trash-days", 30, "mirror: days to keep copies of deleted files; -1 none, 0 for good")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		if *action == "" {
 			return errors.New("-action is required")
 		}
-		p, err := slm.SavePolicy(ctx, d, slm.Policy{Action: *action, Glob: *glob, PathPrefix: *prefix, DestinationID: *destination, DestinationPrefix: *destinationPrefix, SizeGTE: *size, Priority: *priority, GraceDays: *grace, AutoRecover: *autoRecover})
+		p, err := slm.SavePolicy(ctx, d, slm.Policy{Action: *action, Glob: *glob, PathPrefix: *prefix, DestinationID: *destination, DestinationPrefix: *destinationPrefix, SizeGTE: *size, Priority: *priority, GraceDays: *grace, AutoRecover: *autoRecover, TrashDays: *trashDays})
 		if err != nil {
 			return err
 		}
