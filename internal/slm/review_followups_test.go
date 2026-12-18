@@ -71,6 +71,14 @@ func TestLiveJobCannotBeRemoved(t *testing.T) {
 	if err := DeletePlan(f.ctx, f.d, job); !errors.Is(err, ErrPlanLive) {
 		t.Fatalf("live job removed: %v", err)
 	}
+	// An edit that is not run yet, even to another action, leaves the mirror running on that job.
+	p.Action = "tier"
+	if _, err := SavePolicy(f.ctx, f.d, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeletePlan(f.ctx, f.d, job); !errors.Is(err, ErrPlanLive) {
+		t.Fatalf("live job removed after an edit: %v", err)
+	}
 	if err := DeletePlan(f.ctx, f.d, job+1000); err != nil {
 		t.Fatalf("missing job: %v", err)
 	}
@@ -108,5 +116,35 @@ func TestWatchKeepsLiveSourceAfterUnrunEdit(t *testing.T) {
 	roots, err := w.localSources(f.ctx)
 	if err != nil || len(roots) != 1 {
 		t.Fatalf("watched after unrun edit: %v %v", roots, err)
+	}
+}
+
+// The last folder of a storage, deleted in ncclone, takes the copies of the files inside to the mirror trash.
+func TestDeletingLastFolderIsMirrored(t *testing.T) {
+	f := newMirrorFixture(t)
+	if _, err := f.fs.Mkdir(f.ctx, f.source, "dir"); err != nil {
+		t.Fatal(err)
+	}
+	f.put(t, "dir/a.txt", "aaa", 10)
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", DestinationID: f.destA, TrashDays: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runMirror(t, p); err != nil {
+		t.Fatal(err)
+	}
+	var uid int64
+	if err := f.d.QueryRow(f.ctx, `INSERT INTO users (username, display_name, home_storage_id, created_at) VALUES ('u','u',?,0) RETURNING id`, f.source).Scan(&uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.fs.Trash(f.ctx, followupEntry(t, f, "dir"), uid, "dir"); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Worker{Queue: Queue{DB: f.d}, Files: f.fs}).followSources(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	var marked int
+	if err := f.d.QueryRow(f.ctx, `SELECT COUNT(*) FROM slm_copies WHERE deleted_at>0`).Scan(&marked); err != nil || marked != 1 {
+		t.Fatalf("copies marked deleted = %d, %v", marked, err)
 	}
 }

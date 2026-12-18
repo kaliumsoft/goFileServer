@@ -151,13 +151,15 @@ func (w Worker) follow(ctx context.Context, s sourceFile, online map[int64]bool,
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	// A file deleted in ncclone is in its trash, so an empty source is not an unplugged disk.
-	var trashed bool
-	if err := w.Queue.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM trash WHERE root_file_id=?)`, s.file).Scan(&trashed); err != nil {
-		return err
-	}
-	if !found && !trashed && !w.sourceOnline(ctx, s.storage, online) {
-		return nil
+	if !found {
+		// A file deleted in ncclone, alone or with its folder, is in its trash: an empty source is then no unplugged disk.
+		var trashed bool
+		if err := w.Queue.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM filecache WHERE id=? AND path LIKE '`+storage.Internal+`/trash/%')`, s.file).Scan(&trashed); err != nil {
+			return err
+		}
+		if !trashed && !w.sourceOnline(ctx, s.storage, online) {
+			return nil
+		}
 	}
 	rows, err := w.Queue.DB.Query(ctx, `SELECT DISTINCT c.id,c.generation_id,c.storage_id,c.object_key,j.destination_prefix,p.id,c.deleted_at`+
 		ownedCopies+` AND g.source_storage_id=? AND g.source_path=? AND g.source_file_id=? ORDER BY c.generation_id`, s.storage, s.path, s.file)
