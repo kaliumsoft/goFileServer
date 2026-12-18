@@ -25,7 +25,7 @@ From reading the code:
 - A5. Fixed: S3 `Stat` and `List` report the backend's `LastModified`, the only time a listing on AWS returns. The client's time stays in `mtime`.
 - A6. Fixed: mirror objects move outside database transactions, see Decisions.
 - A7. A move inside one storage copies all bytes, then deletes the source (`files.transfer`). `Trash` already renames.
-- A8. Rescans and `RetrySkipped` run without the vfs path locks. A file saved between the folder listing and the index read loses its row, and its shares and versions.
+- A8. Fixed: a rescan checks the disk again under the storage lock before it removes a row.
 - A9. `drain` stops for a second after every failed job, so an offline destination starves the healthy ones.
 - A10. Fixed: a reused username gets a new home folder `home/<name>-xxxxxxxx`, see Decisions.
 - A11. `HashLegacyLinkTokens` is never called outside tests. Link tokens from before hashing stay in clear and their URLs do not work.
