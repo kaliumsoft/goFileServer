@@ -19,10 +19,16 @@ type Local struct{ root *os.Root }
 
 func (l *Local) Close() error { return l.root.Close() }
 
-func NewLocal(root, dataDir string) (*Local, error) {
-	if !filepath.IsAbs(root) {
-		root = filepath.Join(dataDir, root)
+// LocalRoot is the directory of a local storage; dataDir anchors a relative root.
+func LocalRoot(root, dataDir string) string {
+	if filepath.IsAbs(root) {
+		return root
 	}
+	return filepath.Join(dataDir, root)
+}
+
+func NewLocal(root, dataDir string) (*Local, error) {
+	root = LocalRoot(root, dataDir)
 	if err := os.MkdirAll(filepath.Join(root, Internal, "tmp"), 0o750); err != nil {
 		return nil, err
 	}
