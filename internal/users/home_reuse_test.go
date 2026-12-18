@@ -1,6 +1,7 @@
 package users
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -22,8 +23,14 @@ func TestReusedUsernameGetsNewHome(t *testing.T) {
 	if _, err := s.Files.Get(ctx, again.HomeStorageID, "secret.txt"); err == nil {
 		t.Fatal("new account sees the deleted account's file")
 	}
-	var root string
-	if err := s.DB.QueryRow(ctx, `SELECT json_extract(config, '$.root') FROM storages WHERE id = ?`, again.HomeStorageID).Scan(&root); err != nil || !strings.HasPrefix(root, "home/anna-") {
-		t.Fatalf("new home root %q: %v", root, err)
+	var cfg string
+	if err := s.DB.QueryRow(ctx, `SELECT config FROM storages WHERE id = ?`, again.HomeStorageID).Scan(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	var c struct {
+		Root string `json:"root"`
+	}
+	if err := json.Unmarshal([]byte(cfg), &c); err != nil || !strings.HasPrefix(c.Root, "home/anna-") {
+		t.Fatalf("new home root %q: %v", c.Root, err)
 	}
 }
