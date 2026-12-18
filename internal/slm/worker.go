@@ -96,6 +96,10 @@ func (w Worker) drain(ctx context.Context, owner string) {
 func (w Worker) fill(ctx context.Context, owner string, batch *copyBatch) (bool, error) {
 	for len(batch.items) < copyBatchSize {
 		ok, err := w.runNext(ctx, owner, batch)
+		if err != nil && ok {
+			slog.Warn("mirror job failed; other destinations continue", "err", err)
+			continue
+		}
 		if err != nil || !ok {
 			return false, err
 		}
@@ -200,7 +204,14 @@ func (w Worker) runNext(ctx context.Context, owner string, batch *copyBatch) (bo
 		slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
 		return true, w.Queue.Fail(ctx, job, retryAt(), err.Error())
 	}
-	return true, w.stage(ctx, job, batch)
+	err = w.stage(ctx, job, batch)
+	if err != nil {
+		// Other destinations are not held up by this one: its failed job already has a retry time.
+		if w.claims != nil { // RunOnce has no drain to skip the destination in
+			w.claims.failed = append(w.claims.failed, job.DestinationID)
+		}
+	}
+	return true, err
 }
 
 func (w Worker) delete(ctx context.Context, job *Job) error {

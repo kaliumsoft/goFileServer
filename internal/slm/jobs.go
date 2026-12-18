@@ -150,6 +150,7 @@ const claimAhead = 100
 type claimCache struct {
 	ids     []int64
 	expired time.Time
+	failed  []int64 // destinations that failed during this drain: their jobs wait for the next one
 }
 
 // Claim retires obsolete jobs and leases the next ready one, or returns nil.
@@ -192,8 +193,14 @@ const claimable = mirrorTarget + `
 
 func (q Queue) refill(ctx context.Context, cache *claimCache) error {
 	now := time.Now().Unix()
-	rows, err := q.DB.Query(ctx, `SELECT j.id`+claimable+`
-		ORDER BY CASE d.role WHEN 'secondary' THEN 1 WHEN 'optional' THEN 2 ELSE 0 END, COALESCE(d.priority,0),j.id LIMIT ?`, now, now, claimAhead)
+	args := []any{now, now}
+	skip := ""
+	for _, d := range cache.failed {
+		skip += " AND j.destination_id<>?"
+		args = append(args, d)
+	}
+	rows, err := q.DB.Query(ctx, `SELECT j.id`+claimable+skip+`
+		ORDER BY CASE d.role WHEN 'secondary' THEN 1 WHEN 'optional' THEN 2 ELSE 0 END, COALESCE(d.priority,0),j.id LIMIT ?`, append(args, claimAhead)...)
 	if err != nil {
 		return err
 	}
