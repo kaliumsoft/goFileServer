@@ -29,7 +29,7 @@ From reading the code:
 - A9. `drain` stops for a second after every failed job, so an offline destination starves the healthy ones.
 - A10. Fixed: a reused username gets a new home folder `home/<name>-xxxxxxxx`, see Decisions.
 - A11. `HashLegacyLinkTokens` is never called outside tests. Link tokens from before hashing stay in clear and their URLs do not work.
-- A12. `internal/ocs` has no tests of its own.
+- A12. Fixed: `internal/ocs` has tests for the envelope, routes, date parsing and status mapping.
 
 ### Older backlog (carried forward; needs revalidation)
 - 6. `vfs.children` queries every child again: one query per file.
