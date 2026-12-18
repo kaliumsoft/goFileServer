@@ -28,7 +28,7 @@ From reading the code:
 - A8. Fixed: a rescan checks the disk again under the storage lock before it removes a row.
 - A9. Fixed: a failed mirror job no longer ends the drain; its destination is skipped for the rest of that drain.
 - A10. Fixed: a reused username gets a new home folder `home/<name>-xxxxxxxx`, see Decisions.
-- A11. `HashLegacyLinkTokens` is never called outside tests. Link tokens from before hashing stay in clear and their URLs do not work.
+- A11. Fixed: `HashLegacyLinkTokens` runs at every start, converting clear link tokens; idempotent.
 - A12. Fixed: `internal/ocs` has tests for the envelope, routes, date parsing and status mapping.
 
 ### Older backlog (carried forward; needs revalidation)
