@@ -53,6 +53,10 @@ A mount's local path or S3 prefix may contain `{username}`, for example `homes/{
 
 `ncclone -config config.yaml mount list` shows the mounts; `mount rescan [id|all]` reads a mount's whole tree now. Outside watched local mirror sources, external edits appear as users open folders or run a rescan. `ncclone scan [-user NAME | -mount NAME|ID | -storage ID] [-path PATH]` (server stopped) also reads every file of the chosen home, mount or storage, or only those under PATH, records its SHA-256 and lists files that no longer match it.
 
+A local storage is refused when its folder is empty or has no `.ncc` folder while the database lists files or mirror copies on it, because that is what an unmounted disk looks like. The log names the folder. Mount the disk and the next request works, without a restart.
+
+If you emptied or replaced the disk on purpose, or restored it without `.ncc`, create the file `.ncc/accept-empty` in that folder. The server must be able to write to `.ncc`. It deletes the file when it opens the storage. Files missing from the disk then leave the index, with their shares and versions, when their folder is listed. Open the folder or run `mount rescan` right away: if the server restarts first, a storage that is still empty is refused again.
+
 ## Storage Lifecycle Management
 
 SLM implementation status, phase checklists, operational limits and verification steps are in [`docs/STORAGE-LIFECYCLE.md`](docs/STORAGE-LIFECYCLE.md). The current implementation is on `devel/v1.0.0`; destructive retirement remains explicit and approval-bound.

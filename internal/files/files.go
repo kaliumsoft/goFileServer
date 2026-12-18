@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"os"
 	"path"
 	"strings"
 	"sync"
@@ -135,9 +136,22 @@ func (s *Service) Backend(ctx context.Context, sid int64) (storage.Backend, erro
 	if err := s.DB.QueryRow(ctx, `SELECT kind, config FROM storages WHERE id = ?`, sid).Scan(&kind, &cfg); err != nil {
 		return nil, fmt.Errorf("storage %d: %w", sid, err)
 	}
+	var marker string
+	if kind == "local" {
+		var err error
+		if marker, err = s.checkDisk(ctx, sid, cfg); err != nil {
+			return nil, fmt.Errorf("storage %d: %w", sid, err)
+		}
+	}
 	b, err := storage.Open(kind, cfg, s.DataDir)
 	if err != nil {
 		return nil, fmt.Errorf("storage %d: %w", sid, err)
+	}
+	if marker != "" {
+		if err := os.Remove(marker); err != nil {
+			b.Close()
+			return nil, fmt.Errorf("storage %d: %w", sid, err)
+		}
 	}
 	s.backends[sid] = b
 	return b, nil
@@ -145,11 +159,11 @@ func (s *Service) Backend(ctx context.Context, sid int64) (storage.Backend, erro
 
 // Open opens content through the file service, keeping placement resolution in one seam.
 func (s *Service) Open(ctx context.Context, sid int64, p string) (io.ReadSeekCloser, error) {
+	var f io.ReadSeekCloser
 	b, err := s.Backend(ctx, sid)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		f, err = b.Open(ctx, p)
 	}
-	f, err := b.Open(ctx, p)
 	if err != nil {
 		fallback, fallbackErr := s.openVerifiedReplica(ctx, sid, p)
 		if fallbackErr == nil {

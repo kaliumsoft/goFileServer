@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"io/fs"
+	"log/slog"
 	"path"
 	"sort"
 	"strings"
@@ -277,16 +278,17 @@ func (s *Service) Trash(ctx context.Context, e *Entry, ownerID int64, viewPath s
 	}
 	o := operation{ID: randHex(16), Kind: "trash", FileID: e.ID, SrcSID: e.StorageID,
 		SrcPath: e.Path, DstSID: e.StorageID, ActorID: ownerID,
-		Details: operationDetails{ViewPath: viewPath, Fingerprint: fingerprint(t)}}
+		Details: operationDetails{ViewPath: viewPath, Fingerprint: fingerprint(t), Old: e}}
 	o.DstPath = storage.Internal + "/trash/" + o.ID
 	if err := s.beginOperation(ctx, &o); err != nil {
 		return nil, err
 	}
+	ctx = context.WithoutCancel(ctx) // a client that disconnects now must not leave the item between folder and trash
 	if err := be.Rename(ctx, e.Path, o.DstPath); err != nil {
 		// Keep the intent: a backend may have copied bytes before a failed delete.
 		return nil, err
 	}
-	if err := s.finishTrash(ctx, o); err != nil {
+	if err := s.finishOrUndo(ctx, be, o, s.finishTrash); err != nil {
 		return nil, err
 	}
 	return s.trashByFile(ctx, ownerID, e.ID)
@@ -333,6 +335,40 @@ func (s *Service) TrashItems(ctx context.Context, ownerID int64, sharedStorages 
 	return out, rows.Err()
 }
 
+// finishOrUndo records a trash or restore whose bytes have moved. If that fails it moves them back, so the item stays
+// where the index says it is. What it cannot settle keeps its row for Recover.
+func (s *Service) finishOrUndo(ctx context.Context, be storage.Backend, o operation, finish func(context.Context, operation) error) error {
+	err := finish(ctx, o)
+	if err == nil {
+		return nil
+	}
+	var pending bool
+	if qerr := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM file_operations WHERE id = ?)`, o.ID).Scan(&pending); qerr != nil {
+		return errors.Join(err, qerr)
+	}
+	if !pending {
+		return nil // the commit went through although its answer was lost
+	}
+	if _, serr := be.Stat(ctx, o.SrcPath); !errors.Is(serr, fs.ErrNotExist) {
+		return errors.Join(err, serr) // the old path is taken: do not overwrite it
+	}
+	if uerr := be.Rename(ctx, o.DstPath, o.SrcPath); uerr != nil {
+		return errors.Join(err, uerr)
+	}
+	return errors.Join(err, s.forgetOperation(ctx, o))
+}
+
+func addTrash(ctx context.Context, tx *db.Tx, o operation, e *Entry, deletedAt int64) error {
+	if _, err := tx.Exec(ctx, `INSERT INTO trash
+		(owner_id, root_file_id, storage_id, blob_path, original_path, view_path, is_dir, size, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, o.ActorID, e.ID, e.StorageID, o.DstPath,
+		o.SrcPath, o.Details.ViewPath, e.IsDir, e.Size, deletedAt); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM file_operations WHERE id = ?`, o.ID)
+	return err
+}
+
 func (s *Service) finishTrash(ctx context.Context, o operation) error {
 	return s.DB.InTx(ctx, func(tx *db.Tx) error {
 		e, err := row(ctx, tx, o.SrcSID, o.SrcPath)
@@ -342,17 +378,32 @@ func (s *Service) finishTrash(ctx context.Context, o operation) error {
 		if err := relocate(ctx, tx, e, o.DstSID, o.DstPath, 0); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO trash
-			(owner_id, root_file_id, storage_id, blob_path, original_path, view_path, is_dir, size, deleted_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, o.ActorID, e.ID, e.StorageID, o.DstPath,
-			o.SrcPath, o.Details.ViewPath, e.IsDir, e.Size, o.CreatedAt); err != nil {
-			return err
-		}
 		if err := bump(ctx, tx, e.StorageID, parentOf(e.Path), -e.Size); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `DELETE FROM file_operations WHERE id = ?`, o.ID)
-		return err
+		return addTrash(ctx, tx, o, e, o.CreatedAt)
+	})
+}
+
+// trashUnlisted finishes a trash whose index rows a listing has dropped: the bytes get new rows. The item counts as
+// deleted now, so that Prune does not remove it before its owner can see it.
+func (s *Service) trashUnlisted(ctx context.Context, o operation, t tree) error {
+	return s.DB.InTx(ctx, func(tx *db.Tx) error {
+		root, err := row(ctx, tx, o.DstSID, "")
+		if err != nil {
+			return err
+		}
+		if err := insertTree(ctx, tx, o.DstSID, root.ID, o.DstPath, t); err != nil {
+			return err
+		}
+		e, err := row(ctx, tx, o.DstSID, o.DstPath)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE filecache SET parent_id = NULL WHERE id = ?`, e.ID); err != nil {
+			return err
+		}
+		return addTrash(ctx, tx, o, e, time.Now().Unix())
 	})
 }
 
@@ -397,10 +448,11 @@ func (s *Service) restoreTrash(ctx context.Context, ownerID int64, t *TrashEntry
 	if err := s.beginOperation(ctx, &o); err != nil {
 		return nil, err
 	}
+	ctx = context.WithoutCancel(ctx) // as in Trash
 	if err := be.Rename(ctx, o.SrcPath, o.DstPath); err != nil {
 		return nil, err
 	}
-	if err := s.finishRestore(ctx, o); err != nil {
+	if err := s.finishOrUndo(ctx, be, o, s.finishRestore); err != nil {
 		return nil, err
 	}
 	s.changed(o.DstSID, o.DstPath, t.IsDir)
@@ -415,6 +467,17 @@ func (s *Service) finishRestore(ctx context.Context, o operation) error {
 		}
 		parent, err := row(ctx, tx, o.DstSID, parentOf(o.DstPath))
 		if err != nil {
+			return err
+		}
+		// A listing may have indexed the restored bytes already; the original rows carry the shares and versions.
+		if listed, err := row(ctx, tx, o.DstSID, o.DstPath); err == nil {
+			if err := deleteTree(ctx, tx, o.DstSID, o.DstPath); err != nil {
+				return err
+			}
+			if err := bump(ctx, tx, o.DstSID, parent.Path, -listed.Size); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, ErrNotExist) {
 			return err
 		}
 		if err := relocate(ctx, tx, e, o.DstSID, o.DstPath, parent.ID); err != nil {
@@ -582,7 +645,8 @@ func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst st
 		return nil, false, errors.Join(err, s.rollbackOp(context.WithoutCancel(ctx), o, true))
 	}
 	s.changed(dstSID, dst, src.IsDir)
-	if err := s.cleanupTransfer(ctx, o); err != nil {
+	// The move is saved: a client that disconnects now must not leave the source behind.
+	if err := s.cleanupTransfer(context.WithoutCancel(ctx), o, false); err != nil {
 		return nil, false, err
 	}
 	e, err = s.Get(ctx, dstSID, dst)
@@ -696,8 +760,34 @@ func (s *Service) commitTransfer(ctx context.Context, o *operation, staged tree)
 	})
 }
 
+// rollbackTransfer undoes a transfer at startup. An undo that failed while the server ran leaves its row, and users may
+// have saved to DstPath since: then that entry is kept, and the item the transfer had set aside returns under a new name.
 func (s *Service) rollbackTransfer(ctx context.Context, o operation) error {
-	return s.rollbackOp(ctx, o, true)
+	old := o.Details.Old
+	cur, err := row(ctx, s.DB, o.DstSID, o.DstPath)
+	if err != nil && !errors.Is(err, ErrNotExist) {
+		return err
+	}
+	if cur == nil || old != nil && cur.ID == old.ID && cur.ETag == old.ETag {
+		return s.rollbackOp(ctx, o, true)
+	}
+	slog.Warn("interrupted transfer: the destination is newer and is kept", "operation", o.ID, "storage", o.DstSID, "path", o.DstPath)
+	if old != nil {
+		be, err := s.Backend(ctx, o.DstSID)
+		if err != nil {
+			return err
+		}
+		ext := path.Ext(o.DstPath)
+		recovered := strings.TrimSuffix(o.DstPath, ext) + " (recovered " + o.ID + ")" + ext
+		if _, err := be.Stat(ctx, o.Details.BackupPath); err == nil {
+			if err := be.Rename(ctx, o.Details.BackupPath, recovered); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return s.rollbackOp(ctx, o, false)
 }
 
 // rollbackOp undoes a transfer. ownDst says the transfer may have written DstPath (it renamed the stage there). A
@@ -730,7 +820,42 @@ func (s *Service) rollbackOp(ctx context.Context, o operation, ownDst bool) erro
 	return s.forgetOperation(ctx, o)
 }
 
-func (s *Service) cleanupTransfer(ctx context.Context, o operation) error {
+// sourceReused reports whether the source path of a committed move holds something other than the moved item's leftover.
+// The move took its index rows away, so a row there was saved or listed since. The fingerprint has only names and sizes.
+func (s *Service) sourceReused(ctx context.Context, o operation) (bool, error) {
+	if _, err := row(ctx, s.DB, o.SrcSID, o.SrcPath); !errors.Is(err, ErrNotExist) {
+		return err == nil, err
+	}
+	be, err := s.Backend(ctx, o.SrcSID)
+	if err != nil {
+		return false, err
+	}
+	t, err := backendTree(ctx, be, o.SrcPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil && fingerprint(t) != o.Details.Fingerprint, err
+}
+
+// removeSource deletes the source of a committed move. A local source first leaves its path in one step, so a crash
+// cannot leave half a folder there.
+func removeSource(ctx context.Context, be storage.Backend, o operation) error {
+	if _, local := be.(*storage.Local); local {
+		if err := ensureDir(ctx, be, parentOf(o.stage())); err != nil {
+			return err
+		}
+		if err := be.Rename(ctx, o.SrcPath, parentOf(o.stage())+"/source"); err == nil || errors.Is(err, fs.ErrNotExist) {
+			return nil // cleanupTransfer removes the staging folder
+		}
+		// Another file system mounted inside the storage cannot be renamed out of it.
+	}
+	if err := be.Remove(ctx, o.SrcPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (s *Service) cleanupTransfer(ctx context.Context, o operation, keepSource bool) error {
 	be, err := s.Backend(ctx, o.DstSID)
 	if err != nil {
 		return err
@@ -740,7 +865,12 @@ func (s *Service) cleanupTransfer(ctx context.Context, o operation) error {
 		if err != nil {
 			return err
 		}
-		if err := src.Remove(ctx, o.SrcPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if !keepSource {
+			if err := removeSource(ctx, src, o); err != nil {
+				return err
+			}
+		}
+		if err := src.Remove(ctx, parentOf(o.stage())); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
@@ -830,7 +960,8 @@ func (s *Service) sweepStaging(ctx context.Context, sid int64, maxAge time.Durat
 	return errors.Join(errs...)
 }
 
-// Recover completes committed transfers and repairs byte/metadata transitions interrupted by a restart.
+// Recover completes committed transfers and repairs byte/metadata transitions interrupted by a restart. An operation
+// that fails keeps its row for the next start and does not stop the others.
 func (s *Service) Recover(ctx context.Context) error {
 	rows, err := s.DB.Query(ctx, `SELECT id, kind, file_id, src_storage_id, src_path, dst_storage_id, dst_path, actor_id, created_at, details
 		FROM file_operations ORDER BY created_at, id`)
@@ -838,6 +969,7 @@ func (s *Service) Recover(ctx context.Context) error {
 		return err
 	}
 	var pending []operation
+	var errs []error
 	for rows.Next() {
 		var o operation
 		var details string
@@ -846,8 +978,8 @@ func (s *Service) Recover(ctx context.Context) error {
 			return err
 		}
 		if err := json.Unmarshal([]byte(details), &o.Details); err != nil {
-			rows.Close()
-			return fmt.Errorf("operation %s: %w", o.ID, err)
+			errs = append(errs, fmt.Errorf("operation %s: %w", o.ID, err))
+			continue
 		}
 		pending = append(pending, o)
 	}
@@ -857,43 +989,144 @@ func (s *Service) Recover(ctx context.Context) error {
 	}
 	rows.Close()
 	for _, o := range pending {
-		var err error
-		switch o.Kind {
-		case "move", "copy":
-			if o.Details.Phase == "committed" {
-				err = s.cleanupTransfer(ctx, o)
-			} else {
-				err = s.rollbackTransfer(ctx, o)
-			}
-		case "trash", "restore":
-			be, openErr := s.Backend(ctx, o.DstSID)
-			if openErr != nil {
-				return openErr
-			}
-			if _, statErr := be.Stat(ctx, o.DstPath); errors.Is(statErr, fs.ErrNotExist) {
-				if _, srcErr := be.Stat(ctx, o.SrcPath); srcErr != nil {
-					return fmt.Errorf("operation %s lost both paths: %w", o.ID, srcErr)
-				}
-				err = s.forgetOperation(ctx, o)
-			} else if statErr != nil {
-				err = statErr
-			} else if _, err = verifyTree(ctx, be, o.DstPath, o.Details.Fingerprint); err == nil {
-				if err = be.Remove(ctx, o.SrcPath); err == nil || errors.Is(err, fs.ErrNotExist) {
-					if o.Kind == "trash" {
-						err = s.finishTrash(ctx, o)
-					} else {
-						err = s.finishRestore(ctx, o)
-					}
-				}
-			}
-		default:
-			err = fmt.Errorf("unknown operation %q", o.Kind)
-		}
-		if err != nil {
-			return fmt.Errorf("recover %s %s: %w", o.Kind, o.ID, err)
+		if err := s.recoverOperation(ctx, o); err != nil {
+			errs = append(errs, fmt.Errorf("recover %s %s: %w", o.Kind, o.ID, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
+}
+
+func (s *Service) recoverOperation(ctx context.Context, o operation) error {
+	switch o.Kind {
+	case "move", "copy":
+		if o.Details.Phase != "committed" {
+			return s.rollbackTransfer(ctx, o)
+		}
+		keep := false
+		if o.Kind == "move" {
+			var err error
+			if keep, err = s.sourceReused(ctx, o); err != nil {
+				return err
+			}
+			if keep {
+				slog.Warn("interrupted move: the source path is in use again and is kept", "operation", o.ID, "storage", o.SrcSID, "path", o.SrcPath)
+			}
+		}
+		return s.cleanupTransfer(ctx, o, keep)
+	case "trash", "restore":
+		be, err := s.Backend(ctx, o.DstSID)
+		if err != nil {
+			return err
+		}
+		_, err = be.Stat(ctx, o.SrcPath)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		srcExists := err == nil
+		moved, err := backendTree(ctx, be, o.DstPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			if !srcExists {
+				return fmt.Errorf("lost both paths: %w", err)
+			}
+			return s.forgetOperation(ctx, o)
+		}
+		if err != nil {
+			return err
+		}
+		if o.Kind == "trash" {
+			return s.recoverTrash(ctx, be, o, moved, srcExists)
+		}
+		return s.recoverRestore(ctx, be, o, moved, srcExists)
+	}
+	return fmt.Errorf("unknown operation %q", o.Kind)
+}
+
+// recoverTrash finishes a trash whose bytes, moved, are in the trash folder. A local rename is one step, so a source
+// that still exists there is a newer item. On S3 it can also be the rest of an unfinished copy and delete.
+func (s *Service) recoverTrash(ctx context.Context, be storage.Backend, o operation, moved tree, srcExists bool) error {
+	_, local := be.(*storage.Local)
+	if srcExists && !local && fingerprint(moved) != o.Details.Fingerprint { // the copy stopped halfway
+		if err := be.Remove(ctx, o.DstPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return s.forgetOperation(ctx, o)
+	}
+	cur, err := row(ctx, s.DB, o.SrcSID, o.SrcPath)
+	if err != nil && !errors.Is(err, ErrNotExist) {
+		return err
+	}
+	old := o.Details.Old // nil in operations from before it was recorded
+	if cur == nil || cur.ID != o.FileID || srcExists && (local || old == nil || cur.ETag != old.ETag) {
+		slog.Warn("interrupted delete: the item is indexed again in the trash", "operation", o.ID, "storage", o.SrcSID, "path", o.SrcPath, "source_kept", srcExists)
+		return s.trashUnlisted(ctx, o, moved)
+	}
+	if srcExists {
+		if err := be.Remove(ctx, o.SrcPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return s.finishTrash(ctx, o)
+}
+
+// recoverRestore finishes a restore whose target path holds moved. srcExists says the bytes are still in the trash too.
+func (s *Service) recoverRestore(ctx context.Context, be storage.Backend, o operation, moved tree, srcExists bool) error {
+	if _, err := s.parentDir(ctx, o.DstSID, o.DstPath); err != nil { // before the lookup: it may index the target
+		return err
+	}
+	cur, err := row(ctx, s.DB, o.DstSID, o.DstPath)
+	if err != nil && !errors.Is(err, ErrNotExist) {
+		return err
+	}
+	same := fingerprint(moved) == o.Details.Fingerprint
+	if srcExists {
+		if _, local := be.(*storage.Local); local || cur != nil {
+			return s.forgetOperation(ctx, o) // the target is another item, or already visible; the trash is whole
+		}
+		// S3: finish or undo the copy.
+		stale := o.SrcPath
+		if !same {
+			stale = o.DstPath
+		}
+		if err := be.Remove(ctx, stale); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if !same {
+			return s.forgetOperation(ctx, o)
+		}
+		return s.finishRestore(ctx, o)
+	}
+	t, err := s.TrashItem(ctx, o.Details.TrashID)
+	if errors.Is(err, ErrNotExist) {
+		return s.forgetOperation(ctx, o) // purged meanwhile; the restored bytes stay as a new item
+	}
+	if err != nil {
+		return err
+	}
+	if cur == nil {
+		return s.finishRestore(ctx, o)
+	}
+	if same {
+		lo, hi := subtree(o.DstPath)
+		const inTree = ` JOIN filecache f ON f.id = x.file_id WHERE f.storage_id = ? AND (f.path = ? OR (f.path >= ? AND f.path < ?)))`
+		var used bool
+		if err := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM shares x`+inTree+` OR EXISTS(SELECT 1 FROM versions x`+inTree,
+			o.DstSID, o.DstPath, lo, hi, o.DstSID, o.DstPath, lo, hi).Scan(&used); err != nil {
+			return err
+		}
+		if !used {
+			return s.finishRestore(ctx, o)
+		}
+	}
+	slog.Warn("interrupted restore: the restored item has changed and keeps its new index entry", "operation", o.ID, "storage", o.DstSID, "path", o.DstPath)
+	if !t.IsDir && !cur.IsDir { // the old version history still belongs to this file
+		if _, err := s.DB.Exec(ctx, `UPDATE versions SET file_id = ? WHERE file_id = ?`, cur.ID, t.RootFileID); err != nil {
+			return err
+		}
+	}
+	if err := s.PurgeTrash(ctx, *t); err != nil {
+		return err
+	}
+	return s.forgetOperation(ctx, o)
 }
 
 // Prune removes expired history in rounds of pruneBatch items (each round walks on by id, so an item that always

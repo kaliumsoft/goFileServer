@@ -1,0 +1,364 @@
+package files
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"strings"
+	"testing"
+	"time"
+
+	"ncclone/internal/storage"
+)
+
+func pendingOperations(t *testing.T, s *Service) int {
+	t.Helper()
+	var n int
+	if err := s.DB.QueryRow(context.Background(), `SELECT COUNT(*) FROM file_operations`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func recoverAll(t *testing.T, s *Service) {
+	t.Helper()
+	if err := s.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := pendingOperations(t, s); n != 0 {
+		t.Fatalf("%d operations left", n)
+	}
+}
+
+// listRoot reads the storage root as a client would, which drops and adds index rows.
+func listRoot(t *testing.T, s *Service, sid int64) map[string]*Entry {
+	t.Helper()
+	root, err := s.Get(context.Background(), sid, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kids, err := s.Children(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]*Entry{}
+	for _, k := range kids {
+		out[k.Name] = k
+	}
+	return out
+}
+
+// halfTrash moves e's bytes to the trash folder without recording it. The operation has no Old entry, like those
+// written before it was added.
+func halfTrash(t *testing.T, s *Service, e *Entry, uid int64) operation {
+	t.Helper()
+	ctx := context.Background()
+	be, err := s.Backend(ctx, e.StorageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := backendTree(ctx, be, e.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := operation{ID: randHex(16), Kind: "trash", FileID: e.ID, SrcSID: e.StorageID, SrcPath: e.Path, DstSID: e.StorageID,
+		ActorID: uid, Details: operationDetails{ViewPath: e.Path, Fingerprint: fingerprint(tr)}}
+	o.DstPath = ".ncc/trash/" + o.ID
+	if err := errors.Join(ensureDir(ctx, be, ".ncc/trash"), s.beginOperation(ctx, &o), be.Rename(ctx, e.Path, o.DstPath)); err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+// halfRestore moves a trash item's bytes back without recording it.
+func halfRestore(t *testing.T, s *Service, item *TrashEntry) {
+	t.Helper()
+	ctx := context.Background()
+	be, err := s.Backend(ctx, item.StorageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := backendTree(ctx, be, item.BlobPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := operation{Kind: "restore", FileID: item.RootFileID, SrcSID: item.StorageID, SrcPath: item.BlobPath, DstSID: item.StorageID,
+		DstPath: item.OriginalPath, ActorID: item.OwnerID, Details: operationDetails{TrashID: item.ID, Fingerprint: fingerprint(tr)}}
+	if err := errors.Join(s.beginOperation(ctx, &o), be.Rename(ctx, item.BlobPath, item.OriginalPath)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecoverTrashAfterListing(t *testing.T) {
+	ctx := context.Background()
+	s, sid, uid := lifecycleService(t)
+	if _, err := s.Mkdir(ctx, sid, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	putText(t, s, sid, "docs/a.txt", "one")
+	dir, err := s.Get(ctx, sid, "docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	halfTrash(t, s, dir, uid)
+	if _, err := s.DB.Exec(ctx, `UPDATE file_operations SET created_at = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if kids := listRoot(t, s, sid); len(kids) != 0 {
+		t.Fatalf("listing: %v", kids)
+	}
+	recoverAll(t, s)
+	if err := s.Prune(ctx, time.Hour, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.TrashItems(ctx, uid)
+	if err != nil || len(items) != 1 || items[0].ViewPath != "docs" || !items[0].IsDir || items[0].Size != 3 {
+		t.Fatalf("trash: %+v, %v", items, err)
+	}
+	if kids := listRoot(t, s, sid); len(kids) != 0 {
+		t.Fatalf("trashed item is listed: %v", kids)
+	}
+	if _, err := s.RestoreTrash(ctx, uid, items[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := readText(t, s, sid, "docs/a.txt"); got != "one" {
+		t.Fatalf("restored %q", got)
+	}
+	if root, err := s.Get(ctx, sid, ""); err != nil || root.Size != 3 {
+		t.Fatalf("root size: %+v, %v", root, err)
+	}
+}
+
+func TestRecoverTrashKeepsNewerFile(t *testing.T) {
+	ctx := context.Background()
+	s, sid, uid := lifecycleService(t)
+	e := putText(t, s, sid, "a.txt", "old")
+	o := halfTrash(t, s, e, uid)
+	be, err := s.Backend(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listRoot(t, s, sid)
+	putText(t, s, sid, "a.txt", "new")
+	recoverAll(t, s)
+	if a, b := readText(t, s, sid, "a.txt"), readText(t, s, sid, o.DstPath); a != "new" || b != "old" {
+		t.Fatalf("a.txt %q, trash %q", a, b)
+	}
+	if _, err := be.Stat(ctx, o.DstPath); err != nil {
+		t.Fatal(err)
+	}
+	if items, err := s.TrashItems(ctx, uid); err != nil || len(items) != 1 {
+		t.Fatalf("trash: %+v, %v", items, err)
+	}
+}
+
+// A file put at the old path outside ncclone: the index still shows the deleted item, unchanged.
+func TestRecoverTrashKeepsOutsideFile(t *testing.T) {
+	ctx := context.Background()
+	s, sid, uid := lifecycleService(t)
+	e := putText(t, s, sid, "a.txt", "old")
+	o := halfTrash(t, s, e, uid)
+	o.Details.Old = e
+	be, err := s.Backend(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, werr := be.Write(ctx, "a.txt", strings.NewReader("outside"), 7, time.Time{})
+	if err := errors.Join(werr, s.forgetOperation(ctx, o), s.beginOperation(ctx, &o)); err != nil {
+		t.Fatal(err)
+	}
+	recoverAll(t, s)
+	if a, b := readText(t, s, sid, "a.txt"), readText(t, s, sid, o.DstPath); a != "outside" || b != "old" {
+		t.Fatalf("a.txt %q, trash %q", a, b)
+	}
+}
+
+func TestRecoverContinuesAfterFailure(t *testing.T) {
+	ctx := context.Background()
+	s, sid, uid := lifecycleService(t)
+	gone := operation{ID: "gone", Kind: "trash", SrcSID: sid, SrcPath: "x", DstSID: sid, DstPath: ".ncc/trash/gone", ActorID: uid}
+	if err := s.beginOperation(ctx, &gone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(ctx, `UPDATE file_operations SET created_at = 1`); err != nil {
+		t.Fatal(err)
+	}
+	e := putText(t, s, sid, "a.txt", "one")
+	halfTrash(t, s, e, uid)
+	if err := s.Recover(ctx); err == nil {
+		t.Fatal("lost operation not reported")
+	}
+	if items, err := s.TrashItems(ctx, uid); err != nil || len(items) != 1 || items[0].RootFileID != e.ID {
+		t.Fatalf("trash: %+v, %v", items, err)
+	}
+	if n := pendingOperations(t, s); n != 1 {
+		t.Fatalf("%d operations, want only the lost one", n)
+	}
+}
+
+func TestRecoverRestoreAfterListing(t *testing.T) {
+	ctx := context.Background()
+	for name, edit := range map[string]bool{"unchanged": false, "edited": true} {
+		t.Run(name, func(t *testing.T) {
+			s, sid, uid := lifecycleService(t)
+			putText(t, s, sid, "a.txt", "v1")
+			e := putText(t, s, sid, "a.txt", "one")
+			item, err := s.Trash(ctx, e, uid, "a.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			halfRestore(t, s, item)
+			listed := listRoot(t, s, sid)["a.txt"]
+			if listed == nil || listed.ID == e.ID {
+				t.Fatalf("listed: %+v", listed)
+			}
+			want, id, versions := "one", e.ID, 1
+			if edit {
+				putText(t, s, sid, "a.txt", "new")
+				want, id, versions = "new", listed.ID, 2 // "one" and the older "v1"
+			}
+			recoverAll(t, s)
+			got := listRoot(t, s, sid)["a.txt"]
+			if got == nil || got.ID != id || readText(t, s, sid, "a.txt") != want {
+				t.Fatalf("got %+v, want ID %d", got, id)
+			}
+			vs, err := s.Versions(ctx, id)
+			if err != nil || len(vs) != versions {
+				t.Fatalf("versions: %+v, %v", vs, err)
+			}
+			for _, v := range vs {
+				readText(t, s, sid, v.BlobPath)
+			}
+			if items, err := s.TrashItems(ctx, uid); err != nil || len(items) != 0 {
+				t.Fatalf("trash: %+v, %v", items, err)
+			}
+			if root, err := s.Get(ctx, sid, ""); err != nil || root.Size != 3 {
+				t.Fatalf("root size: %+v, %v", root, err)
+			}
+		})
+	}
+}
+
+func TestFailedTrashAndRestoreAreUndone(t *testing.T) {
+	ctx := context.Background()
+	s, sid, uid := lifecycleService(t)
+	e := putText(t, s, sid, "a.txt", "one")
+	if _, err := s.Trash(ctx, e, uid+1000, "a.txt"); err == nil { // no such user: recording it fails
+		t.Fatal("trash for a missing user succeeded")
+	}
+	if got := listRoot(t, s, sid)["a.txt"]; got == nil || got.ID != e.ID || readText(t, s, sid, "a.txt") != "one" {
+		t.Fatalf("after the failed delete: %+v", got)
+	}
+	if n := pendingOperations(t, s); n != 0 {
+		t.Fatalf("%d operations left", n)
+	}
+
+	item, err := s.Trash(ctx, e, uid, "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	halfRestore(t, s, item)
+	be, err := s.Backend(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := operation{SrcPath: item.BlobPath, DstPath: "a.txt"}
+	if err := s.DB.QueryRow(ctx, `SELECT id FROM file_operations`).Scan(&o.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.finishOrUndo(ctx, be, o, func(context.Context, operation) error { return errBackend }); !errors.Is(err, errBackend) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := be.Stat(ctx, "a.txt"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("restored file left: %v", err)
+	}
+	if got, err := s.RestoreTrash(ctx, uid, item.ID); err != nil || got.ID != e.ID {
+		t.Fatalf("restore after the failed one: %+v, %v", got, err)
+	}
+}
+
+// cancelOnRename ends the request as soon as the bytes have moved.
+type cancelOnRename struct {
+	storage.Backend
+	cancel func()
+}
+
+func (b cancelOnRename) Rename(ctx context.Context, from, to string) error {
+	err := b.Backend.Rename(ctx, from, to)
+	b.cancel()
+	return err
+}
+
+func TestTrashAndRestoreFinishAfterDisconnect(t *testing.T) {
+	s, sid, uid := lifecycleService(t)
+	e := putText(t, s, sid, "a.txt", "one")
+	be, err := s.Backend(context.Background(), sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.backends[sid] = cancelOnRename{be, cancel}
+	item, err := s.Trash(ctx, e, uid, "a.txt")
+	if err != nil || ctx.Err() == nil {
+		t.Fatalf("trash: %v, context %v", err, ctx.Err())
+	}
+	ctx, cancel = context.WithCancel(context.Background())
+	s.backends[sid] = cancelOnRename{be, cancel}
+	if got, err := s.RestoreTrash(ctx, uid, item.ID); err != nil || got.ID != e.ID || ctx.Err() == nil {
+		t.Fatalf("restore: %+v, %v, context %v", got, err, ctx.Err())
+	}
+}
+
+// remote is a local folder that is not a *storage.Local: recovery must treat it like S3, where a rename is a copy and a delete.
+type remote struct{ storage.Backend }
+
+func TestRecoverUnfinishedRemoteRename(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name          string
+		partial, edit bool
+		live, trash   string
+	}{
+		{"source not deleted", false, false, "", "one"},
+		{"copy halfway", true, false, "one", ""},
+		{"source edited since", false, true, "new", "one"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, sid, uid := lifecycleService(t)
+			e := putText(t, s, sid, "a.txt", "one")
+			o := halfTrash(t, s, e, uid)
+			be, err := s.Backend(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := be.Copy(ctx, o.DstPath, "a.txt"); err != nil {
+				t.Fatal(err)
+			}
+			o.Details.Old = e
+			if tc.partial {
+				o.Details.Fingerprint = "of more bytes"
+			}
+			if err := errors.Join(s.forgetOperation(ctx, o), s.beginOperation(ctx, &o)); err != nil {
+				t.Fatal(err)
+			}
+			if tc.edit {
+				putText(t, s, sid, "a.txt", "new")
+			}
+			s.backends[sid] = remote{be}
+			recoverAll(t, s)
+			for p, want := range map[string]string{"a.txt": tc.live, o.DstPath: tc.trash} {
+				if want == "" {
+					if _, err := be.Stat(ctx, p); !errors.Is(err, fs.ErrNotExist) {
+						t.Fatalf("%s left: %v", p, err)
+					}
+				} else if got := readText(t, s, sid, p); got != want {
+					t.Fatalf("%s is %q, want %q", p, got, want)
+				}
+			}
+			items, err := s.TrashItems(ctx, uid)
+			if err != nil || (len(items) == 1) != (tc.trash != "") {
+				t.Fatalf("trash: %+v, %v", items, err)
+			}
+		})
+	}
+}
