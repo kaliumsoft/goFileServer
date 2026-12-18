@@ -12,14 +12,14 @@ Last updated: 2026-12-18. The long change log up to that date is in git: `git sh
 
 ## Open work
 
-### Audit of 2026-12-18 (A1 to A3 fixed, the rest open)
+### Audit of 2026-12-18 (A1 to A4 fixed, the rest open)
 Details, fixes and consequences: [audit.md](audit.md).
 
 Reproduced with throwaway tests:
 - A1. Fixed: `files.checkDisk` refuses a local storage that looks unmounted, see Decisions.
 - A2. Fixed: `files.Recover` keeps a newer file at the source or destination of an interrupted move or copy, see Decisions.
 - A3. Fixed: deletes and restores finish after a client disconnects, and `files.Recover` repairs the interrupted ones, see Decisions.
-- A4. Each chunk PUT reserves `min(max_chunk, room)` instead of its own length (`reserveStaged`). With less quota left than one maximum chunk (1 GiB), parallel chunks get 507. Chunks are also checked against the home quota when the target is a mount or group folder.
+- A4. Fixed: a chunk PUT reserves its own length of the staging cap. Quota is checked only by the closing MOVE, against the real target, so an upload over quota is refused after its chunks were sent.
 
 From reading the code:
 - A5. On S3 servers that ignore MinIO's metadata listing option (AWS), `List` returns `LastModified`, while `Put` stored the client mtime. The first listing marks each upload as changed: new ETag, checksum and SHA-256 cleared.
