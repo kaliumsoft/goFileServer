@@ -773,6 +773,12 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 		var delta int64
 		for _, name := range gone {
 			p := path.Join(dir.Path, name)
+			// The listing ran before the lock: a file saved since is on disk now, and its row must stay.
+			if _, err := be.Stat(ctx, p); err == nil {
+				continue
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
 			if c, err := row(ctx, tx, dir.StorageID, p); err == nil {
 				delta -= c.Size
 				if err := deleteTree(ctx, tx, dir.StorageID, p); err != nil {
