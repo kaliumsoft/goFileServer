@@ -196,6 +196,38 @@ func TestParallelChunksCannotOverflowStagingCap(t *testing.T) {
 	}
 }
 
+// With less room left than one maximum chunk, small parallel chunks must still fit. The home quota is checked when the
+// upload is finished, because the file may go to a mount or group folder instead.
+func TestParallelChunksReserveTheirLength(t *testing.T) {
+	h, u := uploadHandler(t)
+	if _, err := h.Files.DB.Exec(context.Background(), "UPDATE users SET quota = 8 WHERE id = ?", u.ID); err != nil {
+		t.Fatal(err)
+	}
+	const up = "/remote.php/dav/uploads/alice/quota"
+	const dst = "/remote.php/dav/files/alice/file.txt"
+	uploadRequest(t, h, u, "MKCOL", up, "", http.StatusCreated)
+	body := &afterFirstRead{Reader: strings.NewReader("1234"), fn: func() {
+		uploadRequest(t, h, u, "PUT", up+"/2", "5678", http.StatusCreated)
+	}}
+	r := httptest.NewRequest("PUT", up+"/1", body)
+	r.ContentLength = 4
+	r = r.WithContext(auth.With(r.Context(), &auth.Identity{User: u}))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("first chunk: %d, want 201", w.Code)
+	}
+	uploadRequest(t, h, u, "PUT", up+"/3", "9", http.StatusCreated)
+	uploadRequest(t, h, u, "MOVE", up+"/.file", "", http.StatusInsufficientStorage, "Destination", dst)
+	if err := os.Remove(filepath.Join(h.UploadDir, "1", "quota", "3")); err != nil {
+		t.Fatal(err)
+	}
+	uploadRequest(t, h, u, "MOVE", up+"/.file", "", http.StatusCreated, "Destination", dst)
+	if got := uploadRequest(t, h, u, "GET", dst, "", http.StatusOK); got != "12345678" {
+		t.Fatalf("assembled %q", got)
+	}
+}
+
 func TestMain(m *testing.M) { dbtest.Main(m) }
 
 func TestRcloneChunkRanges(t *testing.T) {
