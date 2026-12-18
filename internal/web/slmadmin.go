@@ -394,8 +394,12 @@ func (h *Handler) slmPlanDeleteAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = approved // Approved previews can be removed when an administrator retires the policy.
-	if _, err := h.Files.DB.Exec(r.Context(), `DELETE FROM slm_plans WHERE id = ?`, id); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	if err := slm.DeletePlan(r.Context(), h.Files.DB, id); err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, slm.ErrPlanLive) {
+			code = http.StatusConflict
+		}
+		http.Error(w, err.Error(), code)
 		return
 	}
 	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)

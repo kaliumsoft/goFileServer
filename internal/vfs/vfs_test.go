@@ -1145,3 +1145,18 @@ func TestPerUserGroupMount(t *testing.T) {
 		t.Fatal("files gone after rejoining the group")
 	}
 }
+
+// A per-user folder that already has files is indexed without reading them, and its files stay visible.
+func TestPerUserFolderExistingFiles(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	f.must(os.MkdirAll(filepath.Join(dir, "alice"), 0o755))
+	f.must(os.WriteFile(filepath.Join(dir, "alice", "old.txt"), []byte("x"), 0o644))
+	f.must(f.s.AddMount(f.ctx, "Private", filepath.Join(dir, "{username}"), "all", "", false, false))
+	if !f.visible(f.a, "Private/old.txt") {
+		t.Fatal("existing file of the user's folder not visible")
+	}
+	if f.visible(f.b, "Private/old.txt") {
+		t.Fatal("bob sees alice's file")
+	}
+}

@@ -31,10 +31,9 @@ func validSubpath(sub string, slmOnly bool) bool {
 	return sub == "" || !slmOnly && validPath(sub) && !hidden(sub)
 }
 
-// makeUserFolder creates a user's folder the first time it is needed.
+// makeUserFolder indexes a user's folder, creating it the first time it is needed. Existing contents are not read here.
 func (s *Service) makeUserFolder(ctx context.Context, sid int64, p string) error {
-	_, err := s.Files.Get(ctx, sid, p)
-	if !errors.Is(err, files.ErrNotExist) {
+	if _, err := s.Files.EnsureFolder(ctx, sid, p); !errors.Is(err, files.ErrNotExist) {
 		return err
 	}
 	if dir := path.Dir(p); dir != "." {
@@ -42,10 +41,9 @@ func (s *Service) makeUserFolder(ctx context.Context, sid int64, p string) error
 			return err
 		}
 	}
-	if _, err := s.Files.Mkdir(ctx, sid, p); err != nil {
-		if _, again := s.Files.Get(ctx, sid, p); again != nil { // not another request creating it first
-			return err
-		}
+	if _, err := s.Files.Mkdir(ctx, sid, p); err != nil && !errors.Is(err, files.ErrExist) {
+		return err
 	}
-	return nil
+	_, err := s.Files.EnsureFolder(ctx, sid, p)
+	return err
 }

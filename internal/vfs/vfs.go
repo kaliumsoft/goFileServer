@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path"
 	"sort"
@@ -191,7 +192,8 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 			// Usernames are a safe charset that cannot start with '.', so this stays inside the storage.
 			r.physical = strings.ReplaceAll(r.physical, userVar, u.Username)
 			if err := s.makeUserFolder(ctx, r.sid, r.physical); err != nil {
-				return nil, err
+				slog.Warn("per-user mount skipped", "mount", r.point, "user", u.Username, "err", err)
+				continue
 			}
 		}
 		e, err := s.Files.Get(ctx, r.sid, r.physical)
