@@ -22,7 +22,7 @@ Reproduced with throwaway tests:
 - A4. Fixed: a chunk PUT reserves its own length of the staging cap. Quota is checked only by the closing MOVE, against the real target, so an upload over quota is refused after its chunks were sent.
 
 From reading the code:
-- A5. On S3 servers that ignore MinIO's metadata listing option (AWS), `List` returns `LastModified`, while `Put` stored the client mtime. The first listing marks each upload as changed: new ETag, checksum and SHA-256 cleared.
+- A5. Fixed: S3 `Stat` and `List` report the backend's `LastModified`, the only time a listing on AWS returns. The client's time stays in `mtime`.
 - A6. Fixed: mirror objects move outside database transactions, see Decisions.
 - A7. A move inside one storage copies all bytes, then deletes the source (`files.transfer`). `Trash` already renames.
 - A8. Rescans and `RetrySkipped` run without the vfs path locks. A file saved between the folder listing and the index read loses its row, and its shares and versions.
