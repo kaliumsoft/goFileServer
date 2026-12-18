@@ -33,7 +33,7 @@ From reading the code:
 
 ### Older backlog (carried forward; needs revalidation)
 - 6. `vfs.children` queries every child again: one query per file.
-- 8. Link password limit: parallel requests all pass the count. Lock per link, like `auth.attemptLock`.
+- 8. Fixed: guesses at one link are serialised, so parallel requests cannot all pass the count.
 - 9. OCS `sharees` gives partial user matches without a rate limit; web search is exact-name, 30 per minute. Needs the owner's yes, because the client stops suggesting names while typing.
 - 10. `EmptyTrash` stops at the first failing item and runs on the request context.
 - 11. `files.Put` returns the `slm.mirror_storages` scheduling error although the file is stored.
