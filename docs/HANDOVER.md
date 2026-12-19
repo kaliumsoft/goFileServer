@@ -37,7 +37,7 @@ From reading the code:
 - P3. Fixed: folder rescan is one pass over the listing (was O(n²) per folder).
 - P4. Fixed: upload staging totals are walked at most once a minute or after an upload ends. A retried chunk is counted again until the next walk (at most a minute); this only refuses early.
 - P5. Fixed: the account password page takes the per-address sign-in lock.
-- P6. Open: the login throttle still fails open on a store error (needs your yes).
+- P6. Fixed: the login throttle, link-guess throttle and Login Flow start limit refuse when their counters cannot be read (a store outage now blocks these, as Basic sign-in already did). Trade-off accepted by the owner.
 
 ### Older backlog (carried forward; needs revalidation)
 - 6. Fixed: `vfs.children` builds ordinary child nodes from the already listed entries, avoiding one DB lookup per file. Mount/share roots still use full path resolution; listings with added roots still sort.
