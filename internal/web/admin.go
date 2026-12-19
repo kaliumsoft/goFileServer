@@ -102,7 +102,7 @@ func adminTab(r *http.Request) string {
 		}
 		return "users"
 	}
-	if t := r.URL.Query().Get("tab"); t == "groups" || t == "folders" || t == "mounts" || t == "sso" || t == "slm" || t == "perf" {
+	if t := r.URL.Query().Get("tab"); t == "groups" || t == "folders" || t == "mounts" || t == "sso" || t == "slm" || t == "quarantine" || t == "perf" {
 		return t
 	}
 	return "users"
@@ -169,6 +169,10 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 			}
 		}
 	}
+	var quarantined []slm.QuarantinedCopy
+	if adminTab(r) == "quarantine" {
+		quarantined, _ = slm.ListQuarantined(ctx, h.Files.DB)
+	}
 	var perf *perfData
 	if adminTab(r) == "perf" {
 		if perf, err = h.perfStats(ctx); err != nil {
@@ -202,7 +206,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		}
 		rows = append(rows, row)
 	}
-	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "SLMNames": slmNames, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
+	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "SLMNames": slmNames, "Quarantined": quarantined, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
 }
 
 func pathID(r *http.Request) (int64, error) {

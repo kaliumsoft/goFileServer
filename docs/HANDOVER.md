@@ -69,6 +69,11 @@ From reading the code:
 
 ## Decisions
 
+- Mirror check (2026-12-19): one hourly pass reads back each verified replica at most once per `slm.recheck_after` (default 24h), up to 2000 per pass (`slm.check_interval`, default 1h). A replica written by a job counts as checked at its write. Files opened through vfs are checked on open (`openVerifiedReplica`); source files are not re-hashed on open.
+- Repairs of quarantined copies run once per check pass, not in the worker loop. Admin tab "Quarantine" lists bad copies with reason and good copies left; actions: requeue repairs, discard copy (state `discarded`, bytes kept). Restoring a source from a mirror is not built: it overwrites the main disk and needs a separate yes.
+- Browser sessions are checked in the `sessions` table only (14-day age check); the `kv` session entry is gone.
+- Still open, needs owner yes: a mirror failure after a saved upload returns an error and makes the client retry (creates a duplicate version). Config `slm.grace_days` and the "Retirement grace days" field do nothing today (source retirement deleted).
+
 - No lock in `files.Put`: `vfs` serializes writes to one path, and a transaction held during an upload exhausted the PostgreSQL connections.
 - ETags stay random.
 - `{username}` mounts share one storage; a reused username sees the old files. They cannot be SLM-only or sit directly under the filesystem root.

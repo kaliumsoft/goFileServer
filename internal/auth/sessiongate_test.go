@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"ncclone/internal/dbtest"
 	"ncclone/internal/files"
@@ -13,7 +14,8 @@ import (
 	"ncclone/internal/users"
 )
 
-func TestSessionStoreErrorIsNotASignOut(t *testing.T) {
+// A browser session lives in the sessions table alone: it works until it is ended, deleted, or older than sessionTTL.
+func TestBrowserSessionEndsWhenRowGoesOrAges(t *testing.T) {
 	ctx := context.Background()
 	d := dbtest.Open(t)
 	if err := d.Migrate(ctx); err != nil {
@@ -29,9 +31,9 @@ func TestSessionStoreErrorIsNotASignOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	working := &Auth{Users: us, KV: kv.New(d)}
+	a := &Auth{Users: us, KV: kv.New(d)}
 	w := httptest.NewRecorder()
-	if err := working.StartSession(w, httptest.NewRequest("POST", "/login", nil), u); err != nil {
+	if err := a.StartSession(w, httptest.NewRequest("POST", "/login", nil), u); err != nil {
 		t.Fatal(err)
 	}
 	cookie := w.Result().Cookies()[0]
@@ -40,26 +42,20 @@ func TestSessionStoreErrorIsNotASignOut(t *testing.T) {
 		r.AddCookie(cookie)
 		return r
 	}
-	broken := &Auth{Users: us, KV: kv.Broken(errors.New("store down"))}
-	if _, err := broken.Authenticate(request()); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("store down: %v, want ErrUnavailable", err)
+	if id, err := a.Authenticate(request()); err != nil || !id.Cookie {
+		t.Fatalf("fresh session: %v", err)
 	}
-	for _, c := range []struct {
-		a    *Auth
-		want int
-	}{{broken, http.StatusServiceUnavailable}, {working, http.StatusOK}} {
-		rec := httptest.NewRecorder()
-		c.a.SessionGate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if id, err := c.a.Authenticate(r); err != nil || !id.Cookie {
-				t.Errorf("behind the gate: %v", err)
-			}
-		})).ServeHTTP(rec, request())
-		if rec.Code != c.want {
-			t.Fatalf("gate: %d, want %d", rec.Code, c.want)
-		}
+	if _, err := d.Exec(ctx, `UPDATE sessions SET created_at = ?`, time.Now().Add(-sessionTTL-time.Hour).Unix()); err != nil {
+		t.Fatal(err)
 	}
-	working.EndSession(httptest.NewRecorder(), request())
-	if _, err := working.Authenticate(request()); !errors.Is(err, ErrNoAuth) {
+	if _, err := a.Authenticate(request()); !errors.Is(err, ErrNoAuth) {
+		t.Fatalf("aged session: %v, want ErrNoAuth", err)
+	}
+	if _, err := d.Exec(ctx, `UPDATE sessions SET created_at = ?`, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	a.EndSession(httptest.NewRecorder(), request())
+	if _, err := a.Authenticate(request()); !errors.Is(err, ErrNoAuth) {
 		t.Fatalf("ended session: %v, want ErrNoAuth", err)
 	}
 }

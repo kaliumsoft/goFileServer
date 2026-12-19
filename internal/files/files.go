@@ -290,20 +290,6 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 	return nil, fs.ErrNotExist
 }
 
-// PromoteCached writes a cached generation back to its source path. It never runs automatically.
-func (s *Service) PromoteCached(ctx context.Context, sid int64, p string, generation int64) error {
-	data, ok := s.readCache.get(cacheKey{generation: generation, path: p})
-	if !ok {
-		return fs.ErrNotExist
-	}
-	b, err := s.Backend(ctx, sid)
-	if err != nil {
-		return err
-	}
-	_, err = b.Write(ctx, p, strings.NewReader(string(data)), int64(len(data)), time.Time{})
-	return err
-}
-
 func (s *Service) recordAccess(ctx context.Context, sid int64, p string) error {
 	var id int64
 	if err := s.DB.QueryRow(ctx, `SELECT id FROM filecache WHERE storage_id = ? AND path = ? AND is_dir = FALSE`, sid, p).Scan(&id); err != nil {

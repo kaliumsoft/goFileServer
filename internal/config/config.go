@@ -54,8 +54,10 @@ type Config struct {
 		MirrorStorages []int64 `yaml:"mirror_storages"`
 		// TimeScale speeds up policy day counts for tests: one day counts as 1/TimeScale real days. 0 = env NCCLONE_SLM_TIME_SCALE, else 1.
 		TimeScale float64 `yaml:"time_scale"`
-		// VerifyInterval is the time between full replica read-backs, one file each. 0 = 1m.
-		VerifyInterval time.Duration `yaml:"verify_interval"`
+		// CheckInterval is how often the background mirror check runs. 0 = 1h.
+		CheckInterval time.Duration `yaml:"check_interval"`
+		// RecheckAfter is the least time between two read-backs of one replica. 0 = 24h.
+		RecheckAfter time.Duration `yaml:"recheck_after"`
 	} `yaml:"slm"`
 
 	// OpenTelemetry export. Each set key overrides its OTEL_* environment variable; unset keys keep the environment.
@@ -130,8 +132,8 @@ func Load(path string) (*Config, error) {
 			c.SLM.TimeScale = v
 		}
 	}
-	if c.SLM.VerifyInterval < 0 {
-		return nil, fmt.Errorf("slm.verify_interval must not be negative")
+	if c.SLM.CheckInterval < 0 || c.SLM.RecheckAfter < 0 {
+		return nil, fmt.Errorf("slm.check_interval and slm.recheck_after must not be negative")
 	}
 	if c.SLM.TimeScale < 0 {
 		return nil, fmt.Errorf("slm.time_scale must not be negative")

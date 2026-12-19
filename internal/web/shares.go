@@ -7,7 +7,6 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"ncclone/internal/auth"
@@ -139,12 +138,6 @@ func (h *Handler) recipients(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, out)
 }
-
-// linkLocks serialise password guesses per link. shortcut: the lock is held through the bcrypt check, so links sharing a
-// bucket wait on each other; 1024 buckets make that rare. Single node only, like the login locks.
-var linkLocks [1024]sync.Mutex
-
-func linkLock(id int64) *sync.Mutex { return &linkLocks[uint64(id)%uint64(len(linkLocks))] }
 
 // linkPasswordBlocked reports whether a link has had 30 wrong passwords in the last 15 minutes.
 func (h *Handler) linkPasswordBlocked(r *http.Request, id int64) bool {
@@ -302,7 +295,7 @@ func (h *Handler) linkUnlock(w http.ResponseWriter, r *http.Request) {
 	sh, err := h.FS.LinkPublic(r.Context(), token)
 	if err == nil {
 		// Held from the count check to its increment, so parallel guesses cannot all pass the same count.
-		mu := linkLock(sh.ID)
+		mu := auth.KeyLock(strconv.FormatInt(sh.ID, 10))
 		mu.Lock()
 		defer mu.Unlock()
 	}

@@ -94,7 +94,8 @@ telemetry:
   traces_sampler_arg: 1.0                  # OTEL_TRACES_SAMPLER_ARG, 0 to 1, for the traceidratio samplers
 slm:
   time_scale: 1                            # test only: 288 makes one policy day five minutes (env NCCLONE_SLM_TIME_SCALE)
-  verify_interval: 1m                      # time between full replica read-backs, one file each
+  check_interval: 1h                       # how often the background mirror check runs
+  recheck_after: 24h                       # least time between two read-backs of one replica
 ```
 
 Credentials and paths stay environment-only: `NCCLONE_CONFIG`, `NCCLONE_ADMIN_USER`, `NCCLONE_ADMIN_PASSWORD`, `NCCLONE_PASSWORD`.

@@ -67,8 +67,8 @@ type Service struct {
 	DAVLocks LockTable
 	// reserved is quota held by running transfers (reserve.go).
 	reserved reservations
-	// quotaMu makes each quota check and its hold one step (reserve.go).
-	quotaMu sync.Mutex
+	// quotaLocks make each quota check and its hold one step, one lock per storage group (reserve.go).
+	quotaLocks [64]sync.Mutex
 	// refreshed: when the last Refresh reconcile of a folder began; guarded by refreshMu.
 	refreshMu sync.Mutex
 	refreshed map[int64]time.Time

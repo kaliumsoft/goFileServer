@@ -25,6 +25,11 @@ type reservations struct {
 
 type reservationKey struct{}
 
+// quotaLock returns the lock for sid. Storages share 64 locks: a collision only makes two writes wait for each other.
+func (s *Service) quotaLock(sid int64) *sync.Mutex {
+	return &s.quotaLocks[uint64(sid)%uint64(len(s.quotaLocks))]
+}
+
 func (s *Service) held(sid int64) int64 {
 	s.reserved.mu.Lock()
 	defer s.reserved.mu.Unlock()
@@ -78,7 +83,8 @@ func (s *Service) Reserve(ctx context.Context, u *users.User, dstDir string, src
 		}
 		need += size
 	}
-	s.quotaMu.Lock()
+	mu := s.quotaLock(sid)
+	mu.Lock()
 	avail, err := s.remaining(ctx, sid, 0)
 	if err == nil && avail != -1 && need > avail {
 		err = ErrQuota
@@ -86,7 +92,7 @@ func (s *Service) Reserve(ctx context.Context, u *users.User, dstDir string, src
 	if err == nil {
 		s.adjust(sid, need)
 	}
-	s.quotaMu.Unlock()
+	mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -94,11 +100,12 @@ func (s *Service) Reserve(ctx context.Context, u *users.User, dstDir string, src
 }
 
 // holdWrite checks that a write of size bytes fits in sid's free space and holds its growth until release runs.
-// previous is the size of the file it replaces. Check and hold are one step under quotaMu, so two writers cannot
-// both spend the same space. remaining is -1 when the storage is unlimited.
+// previous is the size of the file it replaces. Check and hold are one step under the storage's quota lock, so two
+// writers cannot both spend the same space. remaining is -1 when the storage is unlimited.
 func (s *Service) holdWrite(ctx context.Context, sid, previous, size int64) (remaining int64, release func(), err error) {
-	s.quotaMu.Lock()
-	defer s.quotaMu.Unlock()
+	mu := s.quotaLock(sid)
+	mu.Lock()
+	defer mu.Unlock()
 	remaining, err = s.remaining(ctx, sid, previous)
 	if err != nil {
 		return 0, nil, err

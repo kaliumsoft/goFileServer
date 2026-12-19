@@ -397,15 +397,18 @@ type stagedUsage struct {
 // only refuses early. Walk once per upload if the staging tree ever grows past the caps.
 func (h *Handler) stagedUsage(key string) (int64, int) {
 	h.stagedMu.Lock()
-	defer h.stagedMu.Unlock()
 	u, ok := h.stagedUse[key]
+	h.stagedMu.Unlock()
 	if !ok || time.Since(u.at) > stagedTTL {
-		u.bytes, u.files = dirUsage(key)
-		u.at = time.Now()
+		// The walk does disk I/O, so it runs without the lock that every user's chunk PUT waits on.
+		n, files := dirUsage(key)
+		u = stagedUsage{bytes: n, files: files, at: time.Now()}
+		h.stagedMu.Lock()
 		if h.stagedUse == nil {
 			h.stagedUse = map[string]stagedUsage{}
 		}
 		h.stagedUse[key] = u
+		h.stagedMu.Unlock()
 	}
 	return u.bytes, u.files
 }

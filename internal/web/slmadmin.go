@@ -55,6 +55,8 @@ func (h *Handler) registerSLMAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/slm/plans/{id}/policy", h.slmPlanPolicyAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans/{id}/approve", h.slmPlanApproveAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans/{id}/delete", h.slmPlanDeleteAPI)
+	mux.HandleFunc("POST /api/admin/slm/quarantine/repair", h.slmQuarantineRepairAPI)
+	mux.HandleFunc("POST /api/admin/slm/quarantine/{id}/discard", h.slmQuarantineDiscardAPI)
 }
 
 func (h *Handler) slmDestinationCleanup(w http.ResponseWriter, r *http.Request) {
@@ -76,6 +78,35 @@ func (h *Handler) slmDestinationCleanup(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+}
+
+// slmQuarantineRepairAPI requeues repairs for every quarantined replica whose file still has a source.
+func (h *Handler) slmQuarantineRepairAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	if err := (slm.Queue{DB: h.Files.DB}).RepairQuarantined(r.Context()); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=quarantine", http.StatusSeeOther)
+}
+
+// slmQuarantineDiscardAPI takes one quarantined replica out of the mirror count. Its bytes stay on the storage.
+func (h *Handler) slmQuarantineDiscardAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := slm.DiscardCopy(r.Context(), h.Files.DB, id); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=quarantine", http.StatusSeeOther)
 }
 
 func (h *Handler) slmPolicyBreakAPI(w http.ResponseWriter, r *http.Request) {

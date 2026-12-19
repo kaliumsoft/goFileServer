@@ -12,10 +12,22 @@
   <a href="{{.BasePath}}/admin?tab=mounts"{{if eq .Tab "mounts"}} aria-current="page"{{end}}>Mounts</a>
   <a href="{{.BasePath}}/admin?tab=sso"{{if eq .Tab "sso"}} aria-current="page"{{end}}>Single sign-on</a>
   <a href="{{.BasePath}}/admin?tab=slm"{{if eq .Tab "slm"}} aria-current="page"{{end}}>Storage lifecycle</a>
+  <a href="{{.BasePath}}/admin?tab=quarantine"{{if eq .Tab "quarantine"}} aria-current="page"{{end}}>Quarantine</a>
   <a href="{{.BasePath}}/admin?tab=perf"{{if eq .Tab "perf"}} aria-current="page"{{end}}>Performance</a>
 </nav>
 
 {{if eq .Tab "perf"}}<section aria-label="Performance" id="perf" data-src="{{.BasePath}}/admin/perf">{{template "perf" .Perf}}</section>{{end}}
+{{if eq .Tab "quarantine"}}
+<section aria-label="Quarantined copies" id="quarantine">
+<h2>Quarantined copies</h2>
+<p class="muted">Backup copies that failed their check. The source file is the reference. "No good copy" means the file has no verified backup left. Discarding a copy keeps its bytes on the storage.</p>
+<form method="post" action="{{.BasePath}}/api/admin/slm/quarantine/repair"><button type="submit">Requeue repairs</button></form>
+{{if .Quarantined}}<div class="table-wrap"><table class="data-table" aria-label="Quarantined copies"><thead><tr><th>File</th><th>Bad copy</th><th>Reason</th><th>Found</th><th>Good copies left</th><th>Controls</th></tr></thead><tbody>
+{{range .Quarantined}}<tr><td data-label="File"><code>{{.SourcePath}}</code> <small>(source storage {{.SourceSID}})</small></td><td data-label="Bad copy">storage {{.StorageID}}<br><code>{{.ObjectKey}}</code></td><td data-label="Reason">{{.Reason}}</td><td data-label="Found">{{.CheckedAt.Format "2006-01-02 15:04"}}</td><td data-label="Good copies left">{{if eq .Good 0}}<span class="badge off">No good copy</span>{{else}}{{.Good}}{{end}}</td><td data-label="Controls"><form method="post" action="{{$.BasePath}}/api/admin/slm/quarantine/{{.ID}}/discard" data-confirm="Discard this bad copy? Its bytes stay on storage {{.StorageID}}."><button class="quiet" type="submit">Discard copy</button></form></td></tr>
+{{end}}</tbody></table></div>
+{{else}}<div class="slm-empty"><strong>Nothing quarantined</strong></div>{{end}}
+</section>
+{{end}}
 
 {{if eq .Tab "slm"}}
 <section aria-label="Storage lifecycle management">

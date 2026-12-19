@@ -157,16 +157,17 @@ const maxFailuresPerIP = 10 * maxFailures
 // shortcut: the ceiling lets anyone lock a victim out; add 2FA/captcha to lift it.
 const maxFailuresPerAccount = 10 * maxFailures
 
-// attemptLocks serialise password checks per client address. Without them, parallel requests all read the counters
-// before any of them records a failure, so one address could exceed the limits. Single node only (see HANDOVER).
-// shortcut: the lock is held through the bcrypt check, so addresses sharing a bucket wait on each other; 1024 buckets
-// make that rare. Split the check from the record if login latency shows it.
-var attemptLocks [1024]sync.Mutex
+// keyLocks serialise password checks per client address and guesses per public link. Without them, parallel requests
+// all read the counters before any of them records a failure, so one key could exceed the limits. Single node only
+// (see HANDOVER). shortcut: the lock is held through the bcrypt check, so keys sharing a bucket wait on each other;
+// 1024 buckets make that rare. Split the check from the record if login latency shows it.
+var keyLocks [1024]sync.Mutex
 
-func attemptLock(ip string) *sync.Mutex {
+// KeyLock returns the lock for key. Keys that share a bucket wait on each other.
+func KeyLock(key string) *sync.Mutex {
 	h := fnv.New32a()
-	h.Write([]byte(ip))
-	return &attemptLocks[h.Sum32()%uint32(len(attemptLocks))]
+	h.Write([]byte(key))
+	return &keyLocks[h.Sum32()%uint32(len(keyLocks))]
 }
 
 // counted reads a failure counter. A missing key is zero; any other error means the count is unknown.
@@ -194,9 +195,9 @@ func AccountKey(name string) string {
 	return "failu:" + hex.EncodeToString(sum[:])
 }
 
-// AttemptLock holds the per-address check lock for r until the returned func runs (see attemptLocks).
+// AttemptLock holds the per-address check lock for r until the returned func runs (see keyLocks).
 func (a *Auth) AttemptLock(r *http.Request) func() {
-	mu := attemptLock(a.ClientIP(r))
+	mu := KeyLock(a.ClientIP(r))
 	mu.Lock()
 	return mu.Unlock
 }
@@ -248,7 +249,7 @@ func (a *Auth) Authenticate(r *http.Request) (*Identity, error) {
 		}
 		// Held from the throttle check to the failure record, so this address's attempts run one at a time.
 		start := time.Now()
-		mu := attemptLock(a.ClientIP(r))
+		mu := KeyLock(a.ClientIP(r))
 		mu.Lock()
 		defer mu.Unlock()
 		// Fail closed here: with the counters unreadable, password guesses are not limited, so refuse the check.
@@ -273,19 +274,13 @@ func (a *Auth) Authenticate(r *http.Request) (*Identity, error) {
 	if c, err := r.Cookie(cookieName); err == nil {
 		// Only a missing session signs the browser out; any other error means it could not be checked.
 		start := time.Now()
-		v, err := a.KV.Get(ctx, "sess:"+hash(c.Value))
-		if errors.Is(err, kv.ErrNotFound) {
+		// The row is the session: a deleted row (admin password reset, revoke) is over, and so is one past sessionTTL.
+		var uid, created int64
+		if err := a.Users.DB.QueryRow(ctx, `SELECT user_id, created_at FROM sessions WHERE token_hash = ?`, hash(c.Value)).Scan(&uid, &created); errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNoAuth
 		} else if err != nil {
 			return nil, a.checkFailed(r, "session", start, err)
-		}
-		uid, _ := strconv.ParseInt(v, 10, 64)
-		var owner int64 // a session whose row was deleted (admin password reset, revoke) is over
-		if err := a.Users.DB.QueryRow(ctx, `SELECT user_id FROM sessions WHERE token_hash = ?`, hash(c.Value)).Scan(&owner); errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNoAuth
-		} else if err != nil {
-			return nil, a.checkFailed(r, "session", start, err)
-		} else if owner != uid {
+		} else if time.Unix(created, 0).Add(sessionTTL).Before(time.Now()) {
 			return nil, ErrNoAuth
 		}
 		u, err := a.Users.ByID(ctx, uid)
@@ -359,17 +354,12 @@ func (a *Auth) StartSession(w http.ResponseWriter, r *http.Request, u *users.Use
 		slog.Warn("sign-in: previous session not deleted", "err", err) // the new sign-in still goes ahead
 	}
 	tok := RandomToken()
-	if err := a.KV.Set(r.Context(), "sess:"+hash(tok), strconv.FormatInt(u.ID, 10), sessionTTL); err != nil {
-		return err
-	}
 	if err := a.recordSession(r, tok, u); err != nil {
-		a.KV.Delete(r.Context(), "sess:"+hash(tok))
 		return err
 	}
 	// The password may have been reset or the account disabled after the caller checked it. The reset's revoke
 	// runs after its password write, so either this check sees the change or the revoke deletes this row.
 	if cur, err := a.Users.ByID(r.Context(), u.ID); err != nil || !cur.CredentialsEqual(u) {
-		a.KV.Delete(r.Context(), "sess:"+hash(tok))
 		a.Users.DB.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = ?`, hash(tok))
 		return ErrNoAuth
 	}
@@ -384,7 +374,6 @@ func (a *Auth) dropSession(r *http.Request) error {
 	if err != nil {
 		return nil
 	}
-	a.KV.Delete(r.Context(), "sess:"+hash(c.Value))
 	_, err = a.Users.DB.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = ?`, hash(c.Value))
 	return err
 }

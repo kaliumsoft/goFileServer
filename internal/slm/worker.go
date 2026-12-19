@@ -41,8 +41,10 @@ type Worker struct {
 	Queue  Queue
 	Files  *files.Service
 	Lease  time.Duration
-	// VerifyInterval spaces the full replica read-backs; 0 means one a minute.
-	VerifyInterval time.Duration
+	// CheckInterval is how often the background check runs (0 = 1h). RecheckAfter is the least time between two
+	// read-backs of one replica (0 = 24h).
+	CheckInterval time.Duration
+	RecheckAfter  time.Duration
 }
 
 func (w Worker) Run(ctx context.Context, owner string) {
@@ -80,9 +82,6 @@ func (w Worker) Run(ctx context.Context, owner string) {
 // batch is flushed. It stops at the first job error (the failed job already records its retry time) or when nothing is ready.
 func (w Worker) drain(ctx context.Context, owner string) {
 	w.claims = &claimCache{}
-	if err := w.Queue.RepairQuarantined(ctx); err != nil { // once a round: its query scans every copy
-		return
-	}
 	for ctx.Err() == nil {
 		batch := w.newCopyBatch(ctx)
 		more, err := w.fill(ctx, owner, batch)
@@ -443,10 +442,10 @@ func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 		}
 		var copyID int64
 		if err := tx.QueryRow(ctx, `INSERT INTO slm_copies
-			(generation_id, storage_id, object_key, object_version, role, state, verified_at, method)
-			VALUES (?, ?, ?, ?, 'replica', 'verified', ?, 'sha256-readback')
-			ON CONFLICT (storage_id, object_key, object_version) DO UPDATE SET state = excluded.state, verified_at = excluded.verified_at, method = excluded.method
-			RETURNING id`, job.GenerationID, job.DestinationID, final, "", time.Now().Unix()).Scan(&copyID); err != nil {
+			(generation_id, storage_id, object_key, object_version, role, state, verified_at, method, checked_at)
+			VALUES (?, ?, ?, ?, 'replica', 'verified', ?, 'sha256-readback', ?)
+			ON CONFLICT (storage_id, object_key, object_version) DO UPDATE SET state = excluded.state, verified_at = excluded.verified_at, method = excluded.method, checked_at = excluded.checked_at
+			RETURNING id`, job.GenerationID, job.DestinationID, final, "", time.Now().Unix(), time.Now().Unix()).Scan(&copyID); err != nil {
 			return err
 		}
 		payload, err := json.Marshal(map[string]any{"copy_id": copyID, "generation_id": job.GenerationID, "storage_id": job.DestinationID, "object_key": final, "state": "verified"})

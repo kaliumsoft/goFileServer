@@ -17,7 +17,7 @@ func TestMirrorDestinationMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, q := range []string{"DROP TABLE slm_policy_destinations", "ALTER TABLE mounts DROP COLUMN subpath", "ALTER TABLE slm_plans DROP COLUMN obsolete_at", "ALTER TABLE slm_plans DROP COLUMN policy_json", "ALTER TABLE filecache DROP COLUMN sha256", "DROP INDEX filecache_etag", "DROP INDEX slm_generations_etag", "DROP INDEX slm_generations_file", "ALTER TABLE slm_generations DROP COLUMN source_file_id", "ALTER TABLE slm_policies DROP COLUMN trash_days", "ALTER TABLE slm_plans DROP COLUMN decision_count", "ALTER TABLE slm_copies DROP COLUMN deleted_at", "UPDATE slm_policies SET minimum_copies=3", "UPDATE meta SET v='27' WHERE k='schema_version'"} {
+	for _, q := range []string{"DROP TABLE slm_policy_destinations", "ALTER TABLE mounts DROP COLUMN subpath", "ALTER TABLE slm_plans DROP COLUMN obsolete_at", "ALTER TABLE slm_plans DROP COLUMN policy_json", "ALTER TABLE filecache DROP COLUMN sha256", "DROP INDEX filecache_etag", "DROP INDEX slm_generations_etag", "DROP INDEX slm_generations_file", "ALTER TABLE slm_generations DROP COLUMN source_file_id", "ALTER TABLE slm_policies DROP COLUMN trash_days", "ALTER TABLE slm_plans DROP COLUMN decision_count", "ALTER TABLE slm_copies DROP COLUMN deleted_at", "ALTER TABLE slm_copies DROP COLUMN checked_at", "ALTER TABLE slm_copies DROP COLUMN quarantine_reason", "UPDATE slm_policies SET minimum_copies=3", "UPDATE meta SET v='27' WHERE k='schema_version'"} {
 		if _, err = f.d.Exec(f.ctx, q); err != nil {
 			t.Fatal(err)
 		}
@@ -104,7 +104,10 @@ func TestMirrorDetectsMissingDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
-	if _, err = w.checkReplicaPage(f.ctx, 0); err != nil {
+	if _, err = f.d.Exec(f.ctx, "UPDATE slm_copies SET checked_at = 0"); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.checkDue(f.ctx); err != nil {
 		t.Fatal(err)
 	}
 	if f.verifiedCopies(t, f.destB) != 0 {

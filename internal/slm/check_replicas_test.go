@@ -33,6 +33,9 @@ func TestSampleReplicaQuarantinesSameSizeCorruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
+	if _, err := f.d.Exec(f.ctx, "UPDATE slm_copies SET checked_at = 0"); err != nil { // as if the last check was days ago
+		t.Fatal(err)
+	}
 	if _, err := w.sampleReplica(f.ctx, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -68,6 +71,9 @@ func TestSampleReplicaQuarantinesMissingObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
+	if _, err := f.d.Exec(f.ctx, "UPDATE slm_copies SET checked_at = 0"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := w.sampleReplica(f.ctx, copyID-1); err != nil {
 		t.Fatal(err)
 	}
