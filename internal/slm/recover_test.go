@@ -114,6 +114,21 @@ func (f mirrorFixture) readSource(t *testing.T, name string) (string, bool) {
 	return string(b), true
 }
 
+func TestAutoRecoverSkipsSupersededCopy(t *testing.T) {
+	f, p := mirrorAndDropSource(t)
+	_, err := f.d.Exec(f.ctx, `INSERT INTO slm_generations(size,sha256,created_at,state,source_storage_id,source_path)
+		SELECT size,'',created_at,state,source_storage_id,source_path FROM slm_generations WHERE source_path='docs/a.txt'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverMissing(f.ctx, Worker{Queue: Queue{DB: f.d}, Files: f.fs}, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.readSource(t, "docs/a.txt"); ok {
+		t.Fatal("restored a superseded generation")
+	}
+}
+
 func TestAutoRecoverRestoresMissingFile(t *testing.T) {
 	f, p := mirrorAndDropSource(t)
 	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}

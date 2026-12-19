@@ -5,6 +5,8 @@ Last updated: 2026-12-18. The long change log up to that date is in git: `git sh
 
 ## Current state
 
+- Deployed SLM auto-recovery to the VM as `9043ac9+recovery-page` (rollback binary `ncclone-vm.prev-172115`). PostgreSQL 17 on the VM checked 100,001 candidates in 201 pages in 2.17 seconds in a read-only SQL loop. The old first page alone took 2.12 seconds. Both queries selected the same IDs. The measurement excludes filesystem checks and network round trips. Login returned HTTP 200. PostgreSQL averaged 3.3% of one core over six seconds after startup. Peak CPU during recovery remains unmeasured.
+
 - Branch `devel/v1.0.0`, last merge #86. Latest release: 0.0.12 from `master`; Ansible pins that image. Releases are published only by the Release workflow.
 - All work up to #86 is committed, including mirrors, per-user mounts, the versions and info dialogs and the Performance tab. The schema is at migration 037.
 - `go vet ./...` and the full SQLite suite pass at `136e455`. Last recorded PostgreSQL run: 333 tests passed.
@@ -38,7 +40,7 @@ From reading the code:
 - P6. Open: the login throttle still fails open on a store error (needs your yes).
 
 ### Older backlog (carried forward; needs revalidation)
-- 6. `vfs.children` queries every child again: one query per file.
+- 6. Fixed: `vfs.children` builds ordinary child nodes from the already listed entries, avoiding one DB lookup per file. Mount/share roots still use full path resolution; listings with added roots still sort.
 - 8. Fixed: guesses at one link are serialised, so parallel requests cannot all pass the count.
 - 9. OCS `sharees` gives partial user matches without a rate limit; web search is exact-name, 30 per minute. Needs the owner's yes, because the client stops suggesting names while typing.
 - 10. `EmptyTrash` stops at the first failing item and runs on the request context.
