@@ -109,13 +109,8 @@ func (h *Handler) uploads(w http.ResponseWriter, r *http.Request, u *users.User)
 			err = cerr
 		}
 		if err == nil {
-			// A retried chunk replaces its old copy: count only the difference.
-			replaced, files := int64(0), 1
-			if fi, serr := os.Stat(filepath.Join(dir, chunk)); serr == nil {
-				replaced, files = fi.Size(), 0
-			}
 			if err = os.Rename(tmp.Name(), filepath.Join(dir, chunk)); err == nil {
-				h.noteStaged(key, n-replaced, files)
+				h.noteStaged(key, n)
 			}
 		}
 		if err != nil {
@@ -415,13 +410,13 @@ func (h *Handler) stagedUsage(key string) (int64, int) {
 	return u.bytes, u.files
 }
 
-// noteStaged adds n bytes and files that just landed under key to the cached figures.
-func (h *Handler) noteStaged(key string, n int64, files int) {
+// noteStaged adds a chunk of n bytes that just landed under key to the cached figures.
+func (h *Handler) noteStaged(key string, n int64) {
 	h.stagedMu.Lock()
 	defer h.stagedMu.Unlock()
 	if u, ok := h.stagedUse[key]; ok {
 		u.bytes += n
-		u.files += files
+		u.files++
 		h.stagedUse[key] = u
 	}
 }

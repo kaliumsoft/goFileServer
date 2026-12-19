@@ -33,7 +33,7 @@ From reading the code:
 - P1. Fixed: parallel uploads and copies can no longer pass the quota together (`holdWrite`, `quotaMu`); test `TestParallelUploadsCannotPassQuota`.
 - P2. Fixed: a group folder quota read error refuses the write instead of allowing it unlimited.
 - P3. Fixed: folder rescan is one pass over the listing (was O(n²) per folder).
-- P4. Fixed: upload staging totals are walked at most once a minute or after an upload ends, and retried chunks count once.
+- P4. Fixed: upload staging totals are walked at most once a minute or after an upload ends. A retried chunk is counted again until the next walk (at most a minute); this only refuses early.
 - P5. Fixed: the account password page takes the per-address sign-in lock.
 - P6. Open: the login throttle still fails open on a store error (needs your yes).
 
