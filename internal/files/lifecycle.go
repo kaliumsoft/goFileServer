@@ -535,8 +535,9 @@ func copyBetween(ctx context.Context, src storage.Backend, sp string, dst storag
 	return g.Wait()
 }
 
-// renameInStorage moves src to dst inside its storage by renaming it. The caller holds the storage lock, so the
-// source cannot change meanwhile. The move is journaled, and it is undone if the database commit fails.
+// renameInStorage moves src to dst inside its storage by renaming it. The caller holds the path locks of src and
+// dst, which cover the folder's contents, so nothing inside it changes meanwhile. The tree is checked again after
+// the rename (a writer that skips the locks is caught here). The move is journaled and undone on any later failure.
 func (s *Service) renameInStorage(ctx context.Context, be storage.Backend, src *Entry, dst string, t tree) (*Entry, bool, error) {
 	o := operation{ID: randHex(16), Kind: "move", FileID: src.ID, SrcSID: src.StorageID, SrcPath: src.Path,
 		DstSID: src.StorageID, DstPath: dst, Details: operationDetails{Fingerprint: fingerprint(t)}}
@@ -546,7 +547,11 @@ func (s *Service) renameInStorage(ctx context.Context, be storage.Backend, src *
 	if err := be.Rename(ctx, src.Path, dst); err != nil {
 		return nil, false, errors.Join(err, s.forgetOperation(context.WithoutCancel(ctx), o))
 	}
-	if err := s.commitTransfer(ctx, &o, t); err != nil {
+	staged, err := verifyTree(ctx, be, dst, o.Details.Fingerprint)
+	if err == nil {
+		err = s.commitTransfer(ctx, &o, staged)
+	}
+	if err != nil {
 		undo := be.Rename(context.WithoutCancel(ctx), dst, src.Path)
 		return nil, false, errors.Join(err, undo, s.forgetOperation(context.WithoutCancel(ctx), o))
 	}
