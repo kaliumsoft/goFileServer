@@ -289,6 +289,34 @@ func TestMoveInsideStorageRenames(t *testing.T) {
 	}
 }
 
+// A folder that changes between the listing and the rename is put back, and nothing is recorded.
+func TestRenameInStorageUndoesChangedTree(t *testing.T) {
+	ctx := context.Background()
+	s, sid, _ := lifecycleService(t)
+	if _, err := s.Mkdir(ctx, sid, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	putText(t, s, sid, "docs/note.txt", "before")
+	src, err := s.Get(ctx, sid, "docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	be, err := s.Backend(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The listing said the folder was empty, but it holds a file: the fingerprints differ.
+	if _, _, err := s.renameInStorage(ctx, be, src, "renamed", tree{}); err == nil {
+		t.Fatal("rename with a stale listing succeeded")
+	}
+	if _, err := s.Get(ctx, sid, "docs/note.txt"); err != nil {
+		t.Fatalf("source was not put back: %v", err)
+	}
+	if _, err := s.Get(ctx, sid, "renamed"); !errors.Is(err, ErrNotExist) {
+		t.Fatalf("destination left behind: %v", err)
+	}
+}
+
 func TestCopyStorageRootToAnotherStorage(t *testing.T) {
 	ctx := context.Background()
 	s, sid, _ := lifecycleService(t)
