@@ -20,6 +20,7 @@ const userUsage = `usage: ncclone [-config file] user <command>
   list
   add <name> [admin]       new account (admin: also administrator)
   passwd <name>            set a new password (also works for the admin when locked out)
+  apppassword <name> [label]  new app password for a client, printed once (label default gofileserver-sync)
   delete <name>
   enable <name> | disable <name>
   admin <name> on|off
@@ -105,6 +106,17 @@ func userRun(ctx context.Context, us *users.Service, args []string, in io.Reader
 			return err
 		}
 		return us.RevokeAccess(ctx, u.ID) // signs the account out of every browser and client
+	case "apppassword":
+		label := "gofileserver-sync"
+		if len(rest) > 1 && rest[1] != "" {
+			label = rest[1]
+		}
+		tok, err := us.NewAppPassword(ctx, u.ID, label)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, tok)
+		return nil
 	case "delete":
 		return us.Delete(ctx, u.ID)
 	case "enable":
@@ -124,7 +136,7 @@ func validateUserArgs(args []string) error {
 		message = "Choose a user command."
 	case args[0] == "list":
 		return nil
-	case !strings.Contains(" add passwd delete enable disable admin ", " "+args[0]+" "):
+	case !strings.Contains(" add passwd apppassword delete enable disable admin ", " "+args[0]+" "):
 		message = fmt.Sprintf("Unknown user command %q.", args[0])
 	case len(args) < 2 || args[1] == "":
 		message = fmt.Sprintf("user %s needs a username.", args[0])
