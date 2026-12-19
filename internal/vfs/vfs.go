@@ -307,13 +307,28 @@ func (s *Service) children(ctx context.Context, u *users.User, p string, cached 
 	seen := map[string]bool{}
 	for _, entry := range entries {
 		vp := path.Join(p, entry.Name)
-		child, err := s.statWithRoots(ctx, u, vp, roots)
-		if err != nil {
-			return nil, nil, err
+		needsResolve := hidden(entry.Path)
+		for _, r := range roots {
+			if r.point == vp || beneath(r.point, vp) {
+				needsResolve = true
+				break
+			}
+		}
+		var child *Node
+		if needsResolve {
+			child, err = s.statWithRoots(ctx, u, vp, roots)
+			if err != nil {
+				return nil, nil, err
+			}
+		} else {
+			copy := *entry
+			copy.Name = path.Base(vp)
+			child = &Node{Entry: &copy, ViewPath: vp, Permissions: n.Permissions, OwnerID: n.OwnerID, ShareID: n.ShareID}
 		}
 		seen[vp] = true
 		out = append(out, child)
 	}
+	addedRoot := false
 	for _, r := range roots {
 		if parent(r.point) == p && !seen[r.point] {
 			child, err := s.statWithRoots(ctx, u, r.point, roots)
@@ -322,9 +337,12 @@ func (s *Service) children(ctx context.Context, u *users.User, p string, cached 
 			}
 			out = append(out, child)
 			seen[r.point] = true
+			addedRoot = true
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Entry.Name < out[j].Entry.Name })
+	if addedRoot {
+		sort.Slice(out, func(i, j int) bool { return out[i].Entry.Name < out[j].Entry.Name })
+	}
 	// Reconciliation changed metadata; return the refreshed parent and root ETags.
 	fresh, err := s.stat(ctx, u, p)
 	if cached && err == nil && fresh.Entry.ID != n.Entry.ID {
