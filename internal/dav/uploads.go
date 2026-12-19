@@ -59,6 +59,7 @@ func (h *Handler) uploads(w http.ResponseWriter, r *http.Request, u *users.User)
 			w.WriteHeader(http.StatusCreated)
 		case http.MethodDelete:
 			os.RemoveAll(dir)
+			h.forgetStaged(filepath.Dir(dir))
 			w.WriteHeader(http.StatusNoContent)
 		case "PROPFIND":
 			h.listChunks(w, r, dir, prefix)
@@ -108,8 +109,13 @@ func (h *Handler) uploads(w http.ResponseWriter, r *http.Request, u *users.User)
 			err = cerr
 		}
 		if err == nil {
+			// A retried chunk replaces its old copy: count only the difference.
+			replaced, files := int64(0), 1
+			if fi, serr := os.Stat(filepath.Join(dir, chunk)); serr == nil {
+				replaced, files = fi.Size(), 0
+			}
 			if err = os.Rename(tmp.Name(), filepath.Join(dir, chunk)); err == nil {
-				h.noteStaged(key, n)
+				h.noteStaged(key, n-replaced, files)
 			}
 		}
 		if err != nil {
@@ -254,6 +260,7 @@ func (h *Handler) assemble(w http.ResponseWriter, r *http.Request, u *users.User
 	if h.store(w, r, u, dst, body, total) {
 		body.Close() // Windows can't delete open files
 		os.RemoveAll(dir)
+		h.forgetStaged(filepath.Dir(dir))
 	}
 }
 
@@ -379,6 +386,7 @@ func (h *Handler) reserveStaged(key string, staged, length int64) (release func(
 const (
 	maxUploadDirs  = 1000
 	maxStagedFiles = 10000
+	stagedTTL      = time.Minute // a walk of a big staging tree costs one stat per chunk
 )
 
 type stagedUsage struct {
@@ -387,15 +395,16 @@ type stagedUsage struct {
 	at    time.Time
 }
 
-// stagedUsage returns the bytes and files staged under key. The tree is walked at most once a second; chunks that
-// land in between are added by noteStaged, so the figures never fall below the disk.
-// shortcut: removals (assembly, sweep) show up at the next walk, so the figures run high for up to a second; that
+// stagedUsage returns the bytes and files staged under key. The tree is walked when the figures are missing, older
+// than stagedTTL, or forgotten after an upload ends (forgetStaged). Chunks that land in between are added by
+// noteStaged, so the figures never fall below the disk.
+// shortcut: sweeps remove old staging without telling the cache, so the figures run high for up to stagedTTL; that
 // only refuses early. Walk once per upload if the staging tree ever grows past the caps.
 func (h *Handler) stagedUsage(key string) (int64, int) {
 	h.stagedMu.Lock()
 	defer h.stagedMu.Unlock()
 	u, ok := h.stagedUse[key]
-	if !ok || time.Since(u.at) > time.Second {
+	if !ok || time.Since(u.at) > stagedTTL {
 		u.bytes, u.files = dirUsage(key)
 		u.at = time.Now()
 		if h.stagedUse == nil {
@@ -406,15 +415,22 @@ func (h *Handler) stagedUsage(key string) (int64, int) {
 	return u.bytes, u.files
 }
 
-// noteStaged adds a chunk of n bytes that just landed under key to the cached figures.
-func (h *Handler) noteStaged(key string, n int64) {
+// noteStaged adds n bytes and files that just landed under key to the cached figures.
+func (h *Handler) noteStaged(key string, n int64, files int) {
 	h.stagedMu.Lock()
 	defer h.stagedMu.Unlock()
 	if u, ok := h.stagedUse[key]; ok {
 		u.bytes += n
-		u.files++
+		u.files += files
 		h.stagedUse[key] = u
 	}
+}
+
+// forgetStaged drops the cached figures of key, so the next PUT walks the tree again.
+func (h *Handler) forgetStaged(key string) {
+	h.stagedMu.Lock()
+	defer h.stagedMu.Unlock()
+	delete(h.stagedUse, key)
 }
 
 // dirUsage returns the bytes and the number of files under root.

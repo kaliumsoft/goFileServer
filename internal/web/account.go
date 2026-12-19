@@ -96,6 +96,7 @@ func (h *Handler) accountPassword(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	defer h.Auth.AttemptLock(r)() // one guess at a time per address, as at sign-in
 	if h.Auth.Throttled(r, id.User.Username) {
 		h.renderAccount(w, r, id, "Too many failed attempts. Try again later.", false, http.StatusTooManyRequests)
 		return

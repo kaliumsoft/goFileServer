@@ -16,7 +16,7 @@ func TestStagedUsageNeverBelowDisk(t *testing.T) {
 	if b, n := h.stagedUsage(dir); b != 5 || n != 1 {
 		t.Fatalf("walk: got %d bytes, %d files", b, n)
 	}
-	h.noteStaged(dir, 3)
+	h.noteStaged(dir, 3, 1)
 	if err := os.WriteFile(filepath.Join(dir, "b"), []byte("123"), 0o600); err != nil {
 		t.Fatal(err)
 	}

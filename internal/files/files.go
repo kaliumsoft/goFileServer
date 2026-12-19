@@ -748,8 +748,10 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 	var changedFiles []changedFile
 	var skipped []string
 	seen := map[string]bool{}
+	isDir := map[string]bool{} // one pass over the listing, not a scan per cached child
 	for _, i := range list {
 		seen[i.Name] = true
+		isDir[i.Name] = i.IsDir
 		c := cached[i.Name]
 		switch {
 		case c == nil || c.IsDir != i.IsDir:
@@ -773,7 +775,7 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 				return err
 			}
 		}
-		if !seen[name] || (c.IsDir != isDirIn(list, name)) {
+		if !seen[name] || (c.IsDir != isDir[name]) {
 			gone = append(gone, name)
 		}
 	}
@@ -883,15 +885,6 @@ func sha256File(ctx context.Context, be storage.Backend, p string) (string, erro
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func isDirIn(list []storage.Info, name string) bool {
-	for _, i := range list {
-		if i.Name == name {
-			return i.IsDir
-		}
-	}
-	return false
 }
 
 func (s *Service) parentDir(ctx context.Context, sid int64, p string) (*Entry, error) {

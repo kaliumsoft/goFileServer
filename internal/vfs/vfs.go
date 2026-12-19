@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -66,6 +67,8 @@ type Service struct {
 	DAVLocks LockTable
 	// reserved is quota held by running transfers (reserve.go).
 	reserved reservations
+	// quotaMu makes each quota check and its hold one step (reserve.go).
+	quotaMu sync.Mutex
 	// refreshed: when the last Refresh reconcile of a folder began; guarded by refreshMu.
 	refreshMu sync.Mutex
 	refreshed map[int64]time.Time
@@ -478,8 +481,12 @@ func (s *Service) rawRemaining(ctx context.Context, sid, previous int64) (int64,
 	}
 	if owner == 0 { // not a home: external mounts have no quota, a group folder has its own
 		var q int64
-		if err := s.Files.DB.QueryRow(ctx, `SELECT quota FROM group_folders WHERE storage_id = ?`, sid).Scan(&q); err != nil || q < 0 {
-			return -1, nil
+		err := s.Files.DB.QueryRow(ctx, `SELECT quota FROM group_folders WHERE storage_id = ?`, sid).Scan(&q)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && q < 0) {
+			return -1, nil // no group quota
+		}
+		if err != nil {
+			return -1, err // unknown quota: refuse rather than write unlimited
 		}
 		root, err := s.Files.Get(ctx, sid, "")
 		if err != nil {
@@ -540,17 +547,13 @@ func (s *Service) put(ctx context.Context, u *users.User, p string, body io.Read
 	if par.Permissions&permission == 0 || (old != nil && old.Permissions&Update == 0) {
 		return nil, false, ErrForbidden
 	}
-	remaining, err := s.remaining(ctx, par.Entry.StorageID, previous)
+	remaining, release, err := s.holdWrite(ctx, par.Entry.StorageID, previous, size)
 	if err != nil {
 		return nil, false, err
 	}
+	defer release()
 	if remaining >= 0 {
-		if size > remaining {
-			return nil, false, ErrQuota
-		}
 		body = &quotaReader{reader: body, remaining: remaining}
-	} else if remaining != -1 {
-		return nil, false, ErrQuota
 	}
 	_, created, err := s.Files.Put(ctx, par.Entry.StorageID, physicalChild(par, p), body, size, mtime, checksum)
 	if err != nil {

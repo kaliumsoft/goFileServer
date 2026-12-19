@@ -30,6 +30,12 @@ From reading the code:
 - A10. Fixed: a reused username gets a new home folder `home/<name>-xxxxxxxx`, see Decisions.
 - A11. Fixed: `HashLegacyLinkTokens` runs at every start, converting clear link tokens; idempotent.
 - A12. Fixed: `internal/ocs` has tests for the envelope, routes, date parsing and status mapping.
+- P1. Fixed: parallel uploads and copies can no longer pass the quota together (`holdWrite`, `quotaMu`); test `TestParallelUploadsCannotPassQuota`.
+- P2. Fixed: a group folder quota read error refuses the write instead of allowing it unlimited.
+- P3. Fixed: folder rescan is one pass over the listing (was O(n²) per folder).
+- P4. Fixed: upload staging totals are walked at most once a minute or after an upload ends, and retried chunks count once.
+- P5. Fixed: the account password page takes the per-address sign-in lock.
+- P6. Open: the login throttle still fails open on a store error (needs your yes).
 
 ### Older backlog (carried forward; needs revalidation)
 - 6. `vfs.children` queries every child again: one query per file.

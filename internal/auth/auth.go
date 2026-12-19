@@ -198,6 +198,13 @@ func AccountKey(name string) string {
 	return "failu:" + hex.EncodeToString(sum[:])
 }
 
+// AttemptLock holds the per-address check lock for r until the returned func runs (see attemptLocks).
+func (a *Auth) AttemptLock(r *http.Request) func() {
+	mu := attemptLock(a.ClientIP(r))
+	mu.Lock()
+	return mu.Unlock
+}
+
 // Throttled reports whether password checks for name from the client IP are blocked.
 func (a *Auth) Throttled(r *http.Request, name string) bool {
 	blocked, err := a.throttleState(r, name)
