@@ -17,6 +17,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -79,10 +80,21 @@ func (s *Service) saveVersion(ctx context.Context, e *Entry) (*Version, error) {
 	err = s.DB.QueryRow(ctx, `INSERT INTO versions (file_id, storage_id, blob_path, size, mtime, checksum, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`, v.FileID, v.StorageID, v.BlobPath, v.Size, v.MTime, v.Checksum, v.CreatedAt).Scan(&v.ID)
 	if err != nil {
-		be.Remove(context.WithoutCancel(ctx), v.BlobPath)
+		removeBlob(ctx, be, v.BlobPath)
 		return nil, err
 	}
 	return v, nil
+}
+
+// removeBlob deletes a blob, retrying a few times. A failure is logged: the bytes stay on disk until someone removes them.
+func removeBlob(ctx context.Context, be storage.Backend, p string) {
+	var err error
+	for range 3 {
+		if err = be.Remove(context.WithoutCancel(ctx), p); err == nil || errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+	}
+	slog.Warn("blob not removed", "path", p, "err", err)
 }
 
 func (s *Service) removeVersion(ctx context.Context, v Version) error {
@@ -535,6 +547,9 @@ func copyBetween(ctx context.Context, src storage.Backend, sp string, dst storag
 	return g.Wait()
 }
 
+// errCrossDevice means the rename crossed a mounted disk; the move then copies, as before renames existed.
+var errCrossDevice = errors.New("rename crosses a mounted disk")
+
 // renameInStorage moves src to dst inside its storage by renaming it. The caller holds the path locks of src and
 // dst, which cover the folder's contents, so nothing inside it changes meanwhile. The tree is checked again after
 // the rename (a writer that skips the locks is caught here). The move is journaled and undone on any later failure.
@@ -545,6 +560,9 @@ func (s *Service) renameInStorage(ctx context.Context, be storage.Backend, src *
 		return nil, false, err
 	}
 	if err := be.Rename(ctx, src.Path, dst); err != nil {
+		if errors.Is(err, syscall.EXDEV) { // a disk mounted inside the storage: the caller copies instead
+			return nil, false, errors.Join(errCrossDevice, s.forgetOperation(context.WithoutCancel(ctx), o))
+		}
 		return nil, false, errors.Join(err, s.forgetOperation(context.WithoutCancel(ctx), o))
 	}
 	staged, err := verifyTree(ctx, be, dst, o.Details.Fingerprint)
@@ -556,8 +574,9 @@ func (s *Service) renameInStorage(ctx context.Context, be storage.Backend, src *
 		return nil, false, errors.Join(err, undo, s.forgetOperation(context.WithoutCancel(ctx), o))
 	}
 	s.changed(src.StorageID, dst, src.IsDir)
+	// The move is committed: a leftover journal row is cleaned up at the next start, so it is logged, not reported.
 	if err := s.forgetOperation(ctx, o); err != nil {
-		return nil, false, err
+		slog.Warn("move journal not cleared", "op", o.ID, "err", err)
 	}
 	e, err := s.Get(ctx, src.StorageID, dst)
 	return e, true, err
@@ -611,7 +630,10 @@ func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst st
 	}
 	// A move inside one storage that replaces nothing is a rename: no bytes are copied, so a big folder needs no space.
 	if move && src.StorageID == dstSID && old == nil {
-		return s.renameInStorage(ctx, srcBE, src, dst, t)
+		e, created, err := s.renameInStorage(ctx, srcBE, src, dst, t)
+		if !errors.Is(err, errCrossDevice) {
+			return e, created, err
+		}
 	}
 	o := operation{ID: randHex(16), Kind: "copy", FileID: src.ID, SrcSID: src.StorageID, SrcPath: src.Path,
 		DstSID: dstSID, DstPath: dst, Details: operationDetails{Old: old, Fingerprint: fingerprint(t)}}
