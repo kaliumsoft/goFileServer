@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ncclone/internal/vfs"
 )
 
 func form(kv ...string) *strings.Reader {
@@ -623,6 +625,24 @@ func TestSearchAcrossFolders(t *testing.T) {
 	}
 	if p := e.request("GET", "/", nil, true).Body.String(); !strings.Contains(p, `id="share-dialog"`) {
 		t.Fatal("home lacks the share dialog")
+	}
+}
+
+// A folder with more than one page shows the page links above and below the file table.
+func TestFolderPagerAboveAndBelowList(t *testing.T) {
+	e := browserServer(t, "")
+	ctx := context.Background()
+	for i := range pageSize + 1 {
+		if _, _, err := e.web.FS.Put(ctx, e.user, fmt.Sprintf("f%04d.txt", i), strings.NewReader("x"), 1, 0, "", vfs.Conditions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := e.request("GET", "/", nil, true).Body.String()
+	if n := strings.Count(p, `class="pager"`); n != 2 {
+		t.Fatalf("pager rendered %d times, want 2 (above and below the list)", n)
+	}
+	if top, table := strings.Index(p, `class="pager"`), strings.Index(p, `id="file-list"`); top > table {
+		t.Fatal("first pager is below the file table")
 	}
 }
 
