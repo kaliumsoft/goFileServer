@@ -355,7 +355,9 @@ func RandomToken() string {
 // StartSession logs the browser in as u. A session the browser already holds (another account's, on a shared
 // computer) ends first, so it does not stay valid for its full lifetime.
 func (a *Auth) StartSession(w http.ResponseWriter, r *http.Request, u *users.User) error {
-	a.dropSession(r)
+	if err := a.dropSession(r); err != nil {
+		slog.Warn("sign-in: previous session not deleted", "err", err) // the new sign-in still goes ahead
+	}
 	tok := RandomToken()
 	if err := a.KV.Set(r.Context(), "sess:"+hash(tok), strconv.FormatInt(u.ID, 10), sessionTTL); err != nil {
 		return err
@@ -376,15 +378,23 @@ func (a *Auth) StartSession(w http.ResponseWriter, r *http.Request, u *users.Use
 	return nil
 }
 
-// dropSession ends the browser session in r, if it has one.
-func (a *Auth) dropSession(r *http.Request) {
-	if c, err := r.Cookie(cookieName); err == nil {
-		a.KV.Delete(r.Context(), "sess:"+hash(c.Value))
-		a.Users.DB.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = ?`, hash(c.Value))
+// dropSession ends the browser session in r, if it has one. A failed delete leaves the row valid, so it is an error.
+func (a *Auth) dropSession(r *http.Request) error {
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		return nil
 	}
+	a.KV.Delete(r.Context(), "sess:"+hash(c.Value))
+	_, err = a.Users.DB.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = ?`, hash(c.Value))
+	return err
 }
 
+// EndSession signs out. The cookie stays if the session row could not be deleted, so the client can retry.
 func (a *Auth) EndSession(w http.ResponseWriter, r *http.Request) {
-	a.dropSession(r)
+	if err := a.dropSession(r); err != nil {
+		slog.Error("sign-out: session not deleted", "err", err)
+		http.Error(w, "sign-out failed, try again", http.StatusInternalServerError)
+		return
+	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: a.Secure})
 }

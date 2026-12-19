@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -282,6 +284,41 @@ func TestMoveInsideStorageRenames(t *testing.T) {
 	}
 	if _, err := s.Get(ctx, sid, "docs"); !errors.Is(err, ErrNotExist) {
 		t.Fatalf("source still present: %v", err)
+	}
+	var journal int
+	if err := s.DB.QueryRow(ctx, `SELECT COUNT(*) FROM file_operations`).Scan(&journal); err != nil || journal != 0 {
+		t.Fatalf("journal rows %d, %v", journal, err)
+	}
+}
+
+// crossDisk is a backend whose rename fails as a rename across a mounted disk does.
+type crossDisk struct{ storage.Backend }
+
+func (c crossDisk) Rename(context.Context, string, string) error {
+	return &os.LinkError{Op: "rename", Err: syscall.EXDEV}
+}
+
+// A rename that crosses a mounted disk reports errCrossDevice and leaves the item and journal untouched.
+func TestRenameAcrossMountReportsCrossDevice(t *testing.T) {
+	ctx := context.Background()
+	s, sid, _ := lifecycleService(t)
+	if _, err := s.Mkdir(ctx, sid, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	putText(t, s, sid, "docs/note.txt", "x")
+	src, err := s.Get(ctx, sid, "docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	be, err := s.Backend(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.renameInStorage(ctx, crossDisk{be}, src, "moved", tree{}); !errors.Is(err, errCrossDevice) {
+		t.Fatalf("got %v, want errCrossDevice", err)
+	}
+	if _, err := s.Get(ctx, sid, "docs/note.txt"); err != nil {
+		t.Fatalf("source moved: %v", err)
 	}
 	var journal int
 	if err := s.DB.QueryRow(ctx, `SELECT COUNT(*) FROM file_operations`).Scan(&journal); err != nil || journal != 0 {
