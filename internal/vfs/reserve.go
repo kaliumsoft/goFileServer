@@ -78,15 +78,40 @@ func (s *Service) Reserve(ctx context.Context, u *users.User, dstDir string, src
 		}
 		need += size
 	}
+	s.quotaMu.Lock()
 	avail, err := s.remaining(ctx, sid, 0)
+	if err == nil && avail != -1 && need > avail {
+		err = ErrQuota
+	}
+	if err == nil {
+		s.adjust(sid, need)
+	}
+	s.quotaMu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	if avail != -1 && need > avail {
-		return nil, ErrQuota
-	}
-	s.adjust(sid, need)
 	return &Reservation{s: s, sid: sid, bytes: need}, nil
+}
+
+// holdWrite checks that a write of size bytes fits in sid's free space and holds its growth until release runs.
+// previous is the size of the file it replaces. Check and hold are one step under quotaMu, so two writers cannot
+// both spend the same space. remaining is -1 when the storage is unlimited.
+func (s *Service) holdWrite(ctx context.Context, sid, previous, size int64) (remaining int64, release func(), err error) {
+	s.quotaMu.Lock()
+	defer s.quotaMu.Unlock()
+	remaining, err = s.remaining(ctx, sid, previous)
+	if err != nil {
+		return 0, nil, err
+	}
+	if remaining == -1 {
+		return -1, func() {}, nil
+	}
+	if size > remaining {
+		return 0, nil, ErrQuota
+	}
+	grow := max(0, size-previous)
+	s.adjust(sid, grow)
+	return remaining, func() { s.adjust(sid, -grow) }, nil
 }
 
 // With makes transfers started with the returned context count this reservation as their own.

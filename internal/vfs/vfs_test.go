@@ -5,7 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -976,6 +979,37 @@ func TestReservationHoldsQuotaForOtherWritersOnly(t *testing.T) {
 	}
 	if _, _, err := f.s.Put(f.ctx, f.a, "dst/small", strings.NewReader("0123456789"), 10, 0, "", Conditions{}); err != nil {
 		t.Fatalf("upload after release: %v", err)
+	}
+}
+
+// Parallel uploads to different names must not both use the same free space (check and hold are one step).
+func TestParallelUploadsCannotPassQuota(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.d.Exec(f.ctx, `UPDATE users SET quota = 100 WHERE id = ?`, f.a.ID); err != nil {
+		t.Fatal(err)
+	}
+	const writers = 20
+	var wg sync.WaitGroup
+	var ok, refused atomic.Int32
+	for i := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			name := "f" + strconv.Itoa(i) + ".bin"
+			_, _, err := f.s.Put(f.ctx, f.a, name, strings.NewReader(strings.Repeat("x", 60)), 60, 0, "", Conditions{})
+			switch {
+			case err == nil:
+				ok.Add(1)
+			case errors.Is(err, ErrQuota):
+				refused.Add(1)
+			default:
+				t.Errorf("put %s: %v", name, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if ok.Load() != 1 || refused.Load() != writers-1 {
+		t.Fatalf("60-byte files into 100 quota: %d stored, %d refused; want 1 and %d", ok.Load(), refused.Load(), writers-1)
 	}
 }
 
