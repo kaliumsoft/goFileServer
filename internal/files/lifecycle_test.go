@@ -257,6 +257,38 @@ func TestCrossStorageMoveKeepsIDsAndCopyGetsNewIDs(t *testing.T) {
 	}
 }
 
+// A move inside one storage renames: the child keeps its row and the journal is left empty.
+func TestMoveInsideStorageRenames(t *testing.T) {
+	ctx := context.Background()
+	s, sid, _ := lifecycleService(t)
+	if _, err := s.Mkdir(ctx, sid, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	child := putText(t, s, sid, "docs/note.txt", "same storage")
+	source, err := s.Get(ctx, sid, "docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, created, err := s.MoveTo(ctx, source, sid, "renamed", false)
+	if err != nil || !created || moved.ID != source.ID {
+		t.Fatalf("move: %+v, %v, %v", moved, created, err)
+	}
+	got, err := s.Get(ctx, sid, "renamed/note.txt")
+	if err != nil || got.ID != child.ID {
+		t.Fatalf("child ID changed: %+v, %v", got, err)
+	}
+	if got := readText(t, s, sid, "renamed/note.txt"); got != "same storage" {
+		t.Fatalf("contents %q", got)
+	}
+	if _, err := s.Get(ctx, sid, "docs"); !errors.Is(err, ErrNotExist) {
+		t.Fatalf("source still present: %v", err)
+	}
+	var journal int
+	if err := s.DB.QueryRow(ctx, `SELECT COUNT(*) FROM file_operations`).Scan(&journal); err != nil || journal != 0 {
+		t.Fatalf("journal rows %d, %v", journal, err)
+	}
+}
+
 func TestCopyStorageRootToAnotherStorage(t *testing.T) {
 	ctx := context.Background()
 	s, sid, _ := lifecycleService(t)
