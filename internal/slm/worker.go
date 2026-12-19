@@ -80,6 +80,9 @@ func (w Worker) Run(ctx context.Context, owner string) {
 // batch is flushed. It stops at the first job error (the failed job already records its retry time) or when nothing is ready.
 func (w Worker) drain(ctx context.Context, owner string) {
 	w.claims = &claimCache{}
+	if err := w.Queue.RepairQuarantined(ctx); err != nil { // once a round: its query scans every copy
+		return
+	}
 	for ctx.Err() == nil {
 		batch := w.newCopyBatch(ctx)
 		more, err := w.fill(ctx, owner, batch)
@@ -156,6 +159,9 @@ func (w Worker) CleanupAbandoned(ctx context.Context, older time.Duration) error
 
 // RunOnce runs one ready job and commits it before it returns.
 func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
+	if err := w.Queue.RepairQuarantined(ctx); err != nil {
+		return false, err
+	}
 	batch := w.newCopyBatch(ctx)
 	ok, err := w.runNext(ctx, owner, batch)
 	if cerr := w.commitBatch(ctx, batch); err == nil {
@@ -166,9 +172,6 @@ func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
 
 // runNext claims one ready job. Copies are staged into batch and committed later; other actions finish here.
 func (w Worker) runNext(ctx context.Context, owner string, batch *copyBatch) (bool, error) {
-	if err := w.Queue.RepairQuarantined(ctx); err != nil {
-		return false, err
-	}
 	lease := w.Lease
 	if lease <= 0 {
 		lease = 10 * time.Minute
