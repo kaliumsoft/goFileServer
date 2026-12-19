@@ -1,13 +1,13 @@
 # Storage Lifecycle Management
 
 Current branch: `devel/v1.0.0`  
-Current status: Phases 1–10 implementation, crash-recovery coverage, checksum-corruption retry coverage, and outage/corruption coverage are present. Release gates remain for crash power-loss injection, concurrency, database-loss reversal, scale, and broader provider evidence.
+Current status: SLM implementation and documented Project 10 release gates are complete. Crash power-loss injection and broader provider evidence remain limitations. See [HANDOVER.md](HANDOVER.md) for current repository and release status.
 
 ## Product contract
 
 SLM moves file bytes between local and S3-compatible storage without changing the user-visible namespace. File IDs, paths, metadata, versions, shares and permissions remain DB-owned. Reads use `files.Service.Open`; source retirement is never automatic.
 
-## Implemented phases
+## Implemented capabilities
 
 | Phase | Result | Merged PRs |
 |---|---|---|
@@ -19,6 +19,8 @@ SLM moves file bytes between local and S3-compatible storage without changing th
 | 6 | Reverse plans, materialization, cutover, reconciliation and guarded live S3 tests | #38, #41, #45–#48 |
 | 7 | Bounded generation-scoped read cache, seekable partial reads and explicit promotion | #60 |
 | 8 | Administrator dashboard, guarded JSON API and CLI policy controls | #52, #57, #58 |
+
+Phases 9 and 10 describe observability and deferred capability priorities below; they are not implementation milestones in this table.
 
 ## Safety rules
 
@@ -149,7 +151,25 @@ Do not commit S3 credentials. The disposable test credential file used in this s
 
 ## Next work
 
-Project 10 release gates are complete: crash recovery, outages/corruption, concurrent/client compatibility, policy/deletion safety, database loss/reversal, and scale. Review whether the fixed 64 MiB cache limit should become configuration before production rollout.
+Project 10 release gates are complete: crash recovery, outages/corruption, concurrent/client compatibility, policy/deletion safety, database loss/reversal, and scale. This does not mean all production evidence is complete; power-loss injection and broader provider checks remain open. Review whether the fixed 64 MiB cache limit should become configuration before production rollout.
+
+### VM mirror stress run with 100,000 existing files
+
+Purpose: measure plan creation, approval/enqueue, mirror throughput, and normal file-service responsiveness against the existing VM dataset. This run supplements the indexed-listing benchmark below; it does not replace it.
+
+Use the test VM `192.168.98.163` and the existing 100,000-file source under `home/claude/stress100k`. Keep that source unchanged during the baseline mirror run. Use fresh, dedicated destination prefixes for every run. Do not point a destination at the source or reuse a prefix with unrelated data.
+
+1. Confirm the VM is available, the running build and commit are recorded, and no matching mirror policy or active jobs exist. Record source file count and total bytes, free disk, CPU and memory, PostgreSQL connection count, and five minutes of idle request and database latency.
+2. Create a preview scoped to exactly the 100,000 files. Check its count and bytes before approval. Use one destination first. Record preview time, approval response, time until all jobs are enqueued, and completed copies and bytes per minute until the queue drains.
+3. Keep the service under a small read/list workload during copying. Record request latency, HTTP errors, database errors, worker backlog, CPU, memory, and disk once per minute. Do not run broad rescan or unrelated bulk jobs concurrently.
+4. After the first destination verifies, add a second destination with its own prefix and measure its backfill. Add a third only if the first two finish cleanly and VM resources remain healthy. This avoids starting with 300,000 copy jobs at once.
+5. In a separate disposable subtree, run a bounded concurrent workload of listings, downloads, uploads, overwrites, renames, and deletes. Keep these changes out of the original 100,000 files. Confirm the mirror settles to the final source state and versions/deleted copies follow policy.
+6. Inject one controlled failure by deleting or corrupting a destination copy in that disposable subtree. Confirm detection, retry, and verified repair. Never alter source bytes for fault injection.
+7. Stop if requests return unexpected 5xx errors, database errors persist, free disk or memory approaches the VM limit, or the queue stops progressing. Save logs, metrics, and job counts before removing the test policy and destination data.
+
+Pass criteria: preview count and bytes match the source; approval succeeds without an error response; queue progresses until drained; final replicas verify; ordinary reads and writes succeed during the run; the controlled destination fault is repaired. Record elapsed time and peak resource use. This is a repeatable workload check, not a production latency SLO.
+
+Prior VM evidence: a 2026-12-17 run against this dataset stalled during a three-destination backfill and approval returned HTTP 500 despite committing. Later code batched inserts and improved job ordering, but this exact 100,000-file VM workload has not been rerun. Treat the old result as historical, not current performance evidence.
 
 Scale benchmark command:
 

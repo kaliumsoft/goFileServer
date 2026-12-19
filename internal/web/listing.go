@@ -53,6 +53,22 @@ func listing(kids []*vfs.Node, q, key string, desc bool, page int) (rows []*vfs.
 	return out[lo:hi], total, pages
 }
 
+// pageNumbers lists the pager's links: the first and last three pages and the current one with its neighbours.
+// 0 marks a gap of two pages or more.
+func pageNumbers(page, pages int) []int {
+	show := func(n int) bool { return n <= 3 || n > pages-3 || n >= page-1 && n <= page+1 }
+	var out []int
+	for n := 1; n <= pages; n++ {
+		switch {
+		case show(n) || show(n-1) && show(n+1):
+			out = append(out, n)
+		case out[len(out)-1] != 0:
+			out = append(out, 0)
+		}
+	}
+	return out
+}
+
 // maxDeleteAll caps "delete all in this folder", so one request cannot queue an unbounded job.
 const maxDeleteAll = 100000
 

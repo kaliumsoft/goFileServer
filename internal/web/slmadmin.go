@@ -3,6 +3,8 @@ package web
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,30 +15,98 @@ import (
 	"ncclone/internal/slm"
 )
 
+// slmCleanup names a destination removed by a policy save whose retained copies the admin chose to delete.
+type slmCleanup struct {
+	storageID int64
+	prefix    string
+}
+
 type slmPolicyInput struct {
-	ID            int64  `json:"id"`
-	Action        string `json:"action"`
-	SourceScope   string `json:"source_scope"`
-	Priority      int    `json:"priority"`
-	StorageID     int64  `json:"storage_id"`
-	DestinationID int64  `json:"destination_storage_id"`
-	PathPrefix    string `json:"path_prefix"`
-	Glob          string `json:"glob"`
-	SizeGTE       int64  `json:"size_gte"`
-	MinimumCopies int    `json:"minimum_copies"`
-	GraceDays     int    `json:"grace_days"`
+	Destinations      []slm.Destination `json:"destinations"`
+	ID                int64             `json:"id"`
+	Action            string            `json:"action"`
+	SourceScope       string            `json:"source_scope"`
+	Priority          int               `json:"priority"`
+	StorageID         int64             `json:"storage_id"`
+	DestinationPrefix string            `json:"destination_prefix"`
+	DestinationID     int64             `json:"destination_storage_id"`
+	PathPrefix        string            `json:"path_prefix"`
+	Glob              string            `json:"glob"`
+	SizeGTE           int64             `json:"size_gte"`
+	MinimumCopies     int               `json:"minimum_copies"`
+	GraceDays         int               `json:"grace_days"`
+	TrashDays         *int              `json:"trash_days"` // absent = 30 when new, unchanged when edited
+	AutoRecover       bool              `json:"auto_recover"`
 }
 
 func (h *Handler) registerSLMAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/slm/policies", h.slmPoliciesAPI)
+	mux.HandleFunc("GET /api/admin/slm/policies/{id}", h.slmPolicyJSONAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies", h.slmPolicySaveAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}", h.slmPolicySaveAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}/cleanup", h.slmDestinationCleanup)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/toggle", h.slmPolicyToggleAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/delete", h.slmPolicyDeleteAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/break", h.slmPolicyBreakAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}/keep-files", h.slmPolicyKeepFilesAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}/purge", h.slmPolicyPurgeAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}/simulate", h.slmPolicySimulateAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans", h.slmPlanAPI)
+	mux.HandleFunc("GET /api/admin/slm/plans/{id}/policy", h.slmPlanPolicyAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans/{id}/approve", h.slmPlanApproveAPI)
 	mux.HandleFunc("POST /api/admin/slm/plans/{id}/delete", h.slmPlanDeleteAPI)
+	mux.HandleFunc("POST /api/admin/slm/quarantine/repair", h.slmQuarantineRepairAPI)
+	mux.HandleFunc("POST /api/admin/slm/quarantine/{id}/discard", h.slmQuarantineDiscardAPI)
+}
+
+func (h *Handler) slmDestinationCleanup(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil || r.ParseForm() != nil || r.PostForm.Get("confirm") != "cleanup" || !r.PostForm.Has("prefix") {
+		http.Error(w, "destination and confirmation required", http.StatusBadRequest)
+		return
+	}
+	sid, err := strconv.ParseInt(r.PostForm.Get("storage_id"), 10, 64)
+	if err != nil || sid <= 0 {
+		http.Error(w, "invalid storage", http.StatusBadRequest)
+		return
+	}
+	if err := slm.CleanupDestination(r.Context(), h.Files.DB, id, sid, r.PostForm.Get("prefix")); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+}
+
+// slmQuarantineRepairAPI requeues repairs for every quarantined replica whose file still has a source.
+func (h *Handler) slmQuarantineRepairAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	if err := (slm.Queue{DB: h.Files.DB}).RepairQuarantined(r.Context()); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=quarantine", http.StatusSeeOther)
+}
+
+// slmQuarantineDiscardAPI takes one quarantined replica out of the mirror count. Its bytes stay on the storage.
+func (h *Handler) slmQuarantineDiscardAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := slm.DiscardCopy(r.Context(), h.Files.DB, id); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=quarantine", http.StatusSeeOther)
 }
 
 func (h *Handler) slmPolicyBreakAPI(w http.ResponseWriter, r *http.Request) {
@@ -52,7 +122,47 @@ func (h *Handler) slmPolicyBreakAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "confirmation required", http.StatusBadRequest)
 		return
 	}
-	if err := slm.BreakMirror(r.Context(), h.Files.DB, h.Files, id, true); err != nil {
+	if err := slm.BreakMirror(r.Context(), h.Files.DB, id, true); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+}
+
+func (h *Handler) slmPolicyPurgeAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := slm.PurgePolicy(r.Context(), h.Files.DB, id); err != nil {
+		if errors.Is(err, slm.ErrPolicyNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+}
+
+func (h *Handler) slmPolicyKeepFilesAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := slm.DeleteMirrorKeepFiles(r.Context(), h.Files.DB, id); err != nil {
+		if errors.Is(err, slm.ErrPolicyNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
@@ -110,7 +220,11 @@ func (h *Handler) slmPolicyDeleteAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := slm.DeletePolicy(r.Context(), h.Files.DB, id); err != nil {
-		http.Error(w, "remove this policy's previews first: "+err.Error(), http.StatusConflict)
+		if errors.Is(err, slm.ErrPolicyNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
 	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
@@ -137,11 +251,60 @@ func (h *Handler) slmPoliciesAPI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, policies)
 }
 
+// slmPlanPolicyAPI returns the policy snapshot taken when the plan was created.
+func (h *Handler) slmPlanPolicyAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, false); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	snapshot, err := slm.PlanPolicyJSON(r.Context(), h.Files.DB, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "plan not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+		return
+	}
+	if snapshot == "" {
+		http.Error(w, "no policy snapshot: this run was created by an older version", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, json.RawMessage(snapshot))
+}
+
+// slmPolicyJSONAPI returns one policy as JSON, including disabled and deleted ones, so two policies can be compared.
+func (h *Handler) slmPolicyJSONAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, false); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	p, err := slm.LoadPolicy(r.Context(), h.Files.DB, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "policy not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, p)
+}
+
 func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.slmAdmin(w, r, true); !ok {
 		return
 	}
 	var in slmPolicyInput
+	var cleanup []slmCleanup
 	if r.PathValue("id") != "" {
 		in.ID, _ = pathID(r)
 	}
@@ -159,6 +322,7 @@ func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
 		in.Action = r.FormValue("action")
 		in.SourceScope = r.FormValue("source_scope")
 		in.PathPrefix = r.FormValue("path_prefix")
+		in.DestinationPrefix = r.FormValue("destination_prefix")
 		in.Glob = r.FormValue("glob")
 		in.StorageID, _ = strconv.ParseInt(r.FormValue("storage_id"), 10, 64)
 		in.DestinationID, _ = strconv.ParseInt(r.FormValue("destination_storage_id"), 10, 64)
@@ -166,19 +330,78 @@ func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
 		in.SizeGTE, _ = strconv.ParseInt(r.FormValue("size_gte"), 10, 64)
 		in.MinimumCopies, _ = strconv.Atoi(r.FormValue("minimum_copies"))
 		in.GraceDays, _ = strconv.Atoi(r.FormValue("grace_days"))
+		if v, err := strconv.Atoi(r.FormValue("trash_days")); err == nil {
+			in.TrashDays = &v
+		}
+		if in.Action == "mirror" && (r.PostForm.Has("destination_role") || len(r.PostForm["destination_storage_id"]) > 1) {
+			ids, prefixes, roles := r.PostForm["destination_storage_id"], r.PostForm["destination_prefix"], r.PostForm["destination_role"]
+			if len(ids) != len(prefixes) || len(ids) != len(roles) {
+				http.Error(w, "incomplete destinations", http.StatusBadRequest)
+				return
+			}
+			for i, raw := range ids {
+				id, err := strconv.ParseInt(raw, 10, 64)
+				if err != nil {
+					http.Error(w, "invalid destination storage", http.StatusBadRequest)
+					return
+				}
+				in.Destinations = append(in.Destinations, slm.Destination{StorageID: id, Prefix: prefixes[i], Priority: i + 1, Role: roles[i]})
+			}
+		}
+		in.AutoRecover = r.FormValue("auto_recover") != ""
+		cleanupIDs, cleanupPrefixes := r.PostForm["cleanup_storage_id"], r.PostForm["cleanup_prefix"]
+		if len(cleanupIDs) != len(cleanupPrefixes) {
+			http.Error(w, "incomplete cleanup", http.StatusBadRequest)
+			return
+		}
+		for i, raw := range cleanupIDs {
+			sid, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || sid <= 0 {
+				http.Error(w, "invalid cleanup storage", http.StatusBadRequest)
+				return
+			}
+			for _, kept := range in.Destinations {
+				if kept.StorageID == sid && kept.Prefix == cleanupPrefixes[i] {
+					http.Error(w, "destination is still configured", http.StatusBadRequest)
+					return
+				}
+			}
+			cleanup = append(cleanup, slmCleanup{storageID: sid, prefix: cleanupPrefixes[i]})
+		}
 	}
 	if in.Action == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if (in.Action == "mirror" || in.Action == "tier") && in.DestinationID == 0 {
+	if in.Destinations != nil && (in.Action != "mirror" || len(in.Destinations) == 0) {
+		http.Error(w, "expected mirror destinations", http.StatusBadRequest)
+		return
+	}
+	if (in.Action == "mirror" || in.Action == "tier") && in.DestinationID == 0 && len(in.Destinations) == 0 {
 		http.Error(w, "destination storage is required for mirror and tier policies", http.StatusBadRequest)
 		return
 	}
-	p, err := slm.SavePolicy(r.Context(), h.Files.DB, slm.Policy{ID: in.ID, Action: in.Action, SourceScope: in.SourceScope, Priority: in.Priority, StorageID: in.StorageID, DestinationID: in.DestinationID, PathPrefix: in.PathPrefix, Glob: in.Glob, SizeGTE: in.SizeGTE, MinimumCopies: in.MinimumCopies, GraceDays: in.GraceDays})
+	trashDays := 30
+	if in.TrashDays != nil {
+		trashDays = *in.TrashDays
+	} else if in.ID != 0 { // an edit that does not say keeps what is set
+		old, err := slm.LoadPolicy(r.Context(), h.Files.DB, in.ID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		trashDays = old.TrashDays
+	}
+	p, err := slm.SavePolicy(r.Context(), h.Files.DB, slm.Policy{TrashDays: trashDays, Destinations: in.Destinations, ID: in.ID, Action: in.Action, SourceScope: in.SourceScope, Priority: in.Priority, StorageID: in.StorageID, DestinationID: in.DestinationID, DestinationPrefix: in.DestinationPrefix, PathPrefix: in.PathPrefix, Glob: in.Glob, SizeGTE: in.SizeGTE, MinimumCopies: in.MinimumCopies, GraceDays: in.GraceDays, AutoRecover: in.AutoRecover})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	for _, c := range cleanup {
+		if err := slm.CleanupDestination(r.Context(), h.Files.DB, p.ID, c.storageID, c.prefix); err != nil {
+			http.Error(w, "policy saved; cleanup refused: "+err.Error(), http.StatusConflict)
+			return
+		}
 	}
 	if !jsonRequest {
 		http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
@@ -202,8 +425,12 @@ func (h *Handler) slmPlanDeleteAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = approved // Approved previews can be removed when an administrator retires the policy.
-	if _, err := h.Files.DB.Exec(r.Context(), `DELETE FROM slm_plans WHERE id = ?`, id); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	if err := slm.DeletePlan(r.Context(), h.Files.DB, id); err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, slm.ErrPlanLive) {
+			code = http.StatusConflict
+		}
+		http.Error(w, err.Error(), code)
 		return
 	}
 	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
@@ -315,4 +542,42 @@ func slmAdminEntries(r *http.Request, d *db.DB) ([]files.Entry, error) {
 		entries = append(entries, e)
 	}
 	return entries, rows.Err()
+}
+
+// slmPolicySimulateAPI shows what a policy job would match. It reads only: no plan row, no job, no copy.
+func (h *Handler) slmPolicySimulateAPI(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.slmAdmin(w, r, true)
+	if !ok {
+		return
+	}
+	policyID, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	p, err := slm.LoadPolicy(r.Context(), h.Files.DB, policyID)
+	if err != nil {
+		h.renderAdmin(w, r, id, err.Error(), http.StatusBadRequest)
+		return
+	}
+	entries, err := slmAdminEntries(r, h.Files.DB)
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+		return
+	}
+	sizes := make(map[int64]int64, len(entries))
+	for _, e := range entries {
+		sizes[e.ID] = e.Size
+	}
+	plan, err := slm.BuildPinnedPlan(r.Context(), h.Files.DB, p, entries)
+	if err != nil {
+		h.renderAdmin(w, r, id, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var bytes int64
+	for _, d := range plan.Decisions {
+		bytes += sizes[d.EntryID]
+	}
+	msg := fmt.Sprintf("Simulated job for policy #%d: %d files match, %d bytes. Nothing was saved or changed.", policyID, len(plan.Decisions), bytes)
+	h.renderAdmin(w, r, id, msg, http.StatusOK)
 }

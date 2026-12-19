@@ -5,7 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -212,7 +215,7 @@ func TestAdminMounts(t *testing.T) {
 	f := newFixture(t)
 	dir := t.TempDir()
 	f.must(os.WriteFile(filepath.Join(dir, "hello.txt"), []byte("hi"), 0o640))
-	f.must(f.s.AddMount(f.ctx, "Team", dir, "user", "bob", true))
+	f.must(f.s.AddMount(f.ctx, "Team", dir, "user", "bob", true, false))
 	if !f.visible(f.b, "Team/hello.txt") {
 		t.Fatal("mounted file not visible to its user")
 	}
@@ -223,11 +226,11 @@ func TestAdminMounts(t *testing.T) {
 		t.Fatalf("read-only mount accepted a write: %v", err)
 	}
 	for _, bad := range []string{"", "..", ".ncc", "a/../b"} {
-		if err := f.s.AddMount(f.ctx, bad, dir, "all", "", false); !errors.Is(err, ErrInvalidMount) {
+		if err := f.s.AddMount(f.ctx, bad, dir, "all", "", false, false); !errors.Is(err, ErrInvalidMount) {
 			t.Fatalf("mount point %q accepted", bad)
 		}
 	}
-	if err := f.s.AddMount(f.ctx, "Rel", "relative/dir", "all", "", false); !errors.Is(err, ErrInvalidMount) {
+	if err := f.s.AddMount(f.ctx, "Rel", "relative/dir", "all", "", false, false); !errors.Is(err, ErrInvalidMount) {
 		t.Fatal("relative root accepted")
 	}
 	ms, err := f.s.Mounts(f.ctx)
@@ -241,14 +244,77 @@ func TestAdminMounts(t *testing.T) {
 	}
 }
 
+func TestPerUserMount(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	f.must(f.s.AddMount(f.ctx, "Private", filepath.Join(dir, "{username}"), "all", "", false, false))
+	if !f.visible(f.a, "Private") || !f.visible(f.b, "Private") {
+		t.Fatal("per-user mount missing")
+	}
+	for _, u := range []*users.User{f.a, f.b} {
+		_, _, err := f.s.Put(f.ctx, u, "Private/"+u.Username+".txt", strings.NewReader("x"), 1, 0, "", Conditions{})
+		f.must(err)
+	}
+	if f.visible(f.b, "Private/alice.txt") {
+		t.Fatal("bob sees alice's file")
+	}
+	ms, err := f.s.Mounts(f.ctx)
+	f.must(err)
+	if len(ms) != 1 || ms[0].Path != filepath.Join(dir, "{username}") {
+		t.Fatalf("mount not shown as entered: %+v", ms)
+	}
+	// One storage at the base folder holds everyone's files.
+	for _, p := range []string{"alice/alice.txt", "bob/bob.txt"} {
+		if _, err := f.s.Files.Get(f.ctx, ms[0].StorageID, p); err != nil {
+			t.Fatal(p, err)
+		}
+	}
+
+	// The storage is shared, its trash is not.
+	n, err := f.s.Stat(f.ctx, f.a, "Private/alice.txt")
+	f.must(err)
+	f.must(f.s.Delete(f.ctx, f.a, "Private/alice.txt", Conditions{}))
+	bobs, err := f.s.TrashItems(f.ctx, f.b)
+	f.must(err)
+	mine, err := f.s.TrashItems(f.ctx, f.a)
+	f.must(err)
+	if len(bobs) != 0 || len(mine) != 1 {
+		t.Fatalf("trash: bob sees %d, alice %d", len(bobs), len(mine))
+	}
+	if _, err := f.s.RestoreTrash(f.ctx, f.b, mine[0].ID); err == nil {
+		t.Fatal("bob restored alice's file")
+	}
+	if err := f.s.PurgeTrash(f.ctx, f.b, mine[0].ID); err == nil {
+		t.Fatal("bob purged alice's file")
+	}
+	if e, err := f.s.RestoreTrash(f.ctx, f.a, mine[0].ID); err != nil || e.ID != n.Entry.ID {
+		t.Fatal(e, err)
+	}
+
+	// An edit applies at once and keeps the files.
+	f.must(f.s.UpdateMount(f.ctx, ms[0].ID, "Mine", ms[0].Path, "user", "alice", true, false))
+	if !f.visible(f.a, "Mine/alice.txt") || f.visible(f.a, "Private") || f.visible(f.b, "Mine") {
+		t.Fatal("update not applied")
+	}
+	if after, _ := f.s.Mounts(f.ctx); after[0].StorageID != ms[0].StorageID {
+		t.Fatal("edit replaced the storage")
+	}
+	if err := f.s.UpdateMount(f.ctx, ms[0].ID, "Mine", ms[0].Path, "all", "", false, true); !errors.Is(err, ErrInvalidMount) {
+		t.Fatalf("SLM-only per-user mount accepted: %v", err)
+	}
+	if err := f.s.AddMount(f.ctx, "Disk", "/{username}", "all", "", false, false); !errors.Is(err, ErrInvalidMount) {
+		t.Fatalf("whole disk as storage accepted: %v", err)
+	}
+}
+
 func TestAddS3MountValidation(t *testing.T) {
 	f := newFixture(t)
 	for _, bad := range []S3Mount{{}, {Endpoint: "https://s3.example.com", Bucket: "b"}, {Endpoint: "s3.example.com"}, {Endpoint: "a b", Bucket: "b"}} {
-		if err := f.s.AddS3Mount(f.ctx, "Cloud", bad, "all", "", false); !errors.Is(err, ErrInvalidMount) {
+		if err := f.s.AddS3Mount(f.ctx, "Cloud", bad, "all", "", false, false); !errors.Is(err, ErrInvalidMount) {
 			t.Fatalf("accepted %+v", bad)
 		}
 	}
-	f.must(f.s.AddS3Mount(f.ctx, "Cloud", S3Mount{Endpoint: "minio.lan:9000", Bucket: "b", Prefix: "x", SecretKey: "topsecret"}, "all", "", true))
+	f.must(f.s.AddS3Mount(f.ctx, "Cloud", S3Mount{Endpoint: "minio.lan:9000", Bucket: "b", Prefix: "x", SecretKey: "topsecret"}, "all", "", true, false))
 	ms, err := f.s.Mounts(f.ctx)
 	f.must(err)
 	if len(ms) != 1 || ms[0].Kind != "s3" || strings.Contains(ms[0].Where, "topsecret") || !strings.Contains(ms[0].Where, "s3://b/x") {
@@ -311,23 +377,23 @@ func TestUpdateMountPath(t *testing.T) {
 	oldDir, newDir := t.TempDir(), t.TempDir()
 	f.must(os.WriteFile(filepath.Join(oldDir, "old.txt"), []byte("1"), 0o640))
 	f.must(os.WriteFile(filepath.Join(newDir, "new.txt"), []byte("2"), 0o640))
-	f.must(f.s.AddMount(f.ctx, "Team", oldDir, "all", "", false))
+	f.must(f.s.AddMount(f.ctx, "Team", oldDir, "all", "", false, false))
 	if !f.visible(f.b, "Team/old.txt") { // warms the cached backend and filecache
 		t.Fatal("old path not served")
 	}
 	ms, _ := f.s.Mounts(f.ctx)
-	f.must(f.s.UpdateMount(f.ctx, ms[0].ID, "Team", newDir, "all", "", false))
+	f.must(f.s.UpdateMount(f.ctx, ms[0].ID, "Team", newDir, "all", "", false, false))
 	if !f.visible(f.b, "Team/new.txt") || f.visible(f.b, "Team/old.txt") {
 		t.Fatal("mount still serves the old path")
 	}
-	if err := f.s.UpdateMount(f.ctx, ms[0].ID, "Team", "relative", "all", "", false); !errors.Is(err, ErrInvalidMount) {
+	if err := f.s.UpdateMount(f.ctx, ms[0].ID, "Team", "relative", "all", "", false, false); !errors.Is(err, ErrInvalidMount) {
 		t.Fatalf("relative path: %v", err)
 	}
-	if err := f.s.UpdateMount(f.ctx, 9999, "X", newDir, "all", "", false); !errors.Is(err, files.ErrNotExist) {
+	if err := f.s.UpdateMount(f.ctx, 9999, "X", newDir, "all", "", false, false); !errors.Is(err, files.ErrNotExist) {
 		t.Fatalf("unknown mount: %v", err)
 	}
 	// S3: the prefix changes, the endpoint and keys stay.
-	f.must(f.s.AddS3Mount(f.ctx, "Bucket", S3Mount{Endpoint: "minio.lan:9000", Bucket: "b", Prefix: "a", AccessKey: "ak", SecretKey: "sk"}, "all", "", false))
+	f.must(f.s.AddS3Mount(f.ctx, "Bucket", S3Mount{Endpoint: "minio.lan:9000", Bucket: "b", Prefix: "a", AccessKey: "ak", SecretKey: "sk"}, "all", "", false, false))
 	ms, _ = f.s.Mounts(f.ctx)
 	var s3 Mount
 	for _, m := range ms {
@@ -335,7 +401,7 @@ func TestUpdateMountPath(t *testing.T) {
 			s3 = m
 		}
 	}
-	f.must(f.s.UpdateMount(f.ctx, s3.ID, "Bucket", "/x/y/", "all", "", false))
+	f.must(f.s.UpdateMount(f.ctx, s3.ID, "Bucket", "/x/y/", "all", "", false, false))
 	var raw string
 	ms, _ = f.s.Mounts(f.ctx)
 	for _, m := range ms {
@@ -355,7 +421,7 @@ func TestRescanMount(t *testing.T) {
 	f := newFixture(t)
 	dir := t.TempDir()
 	f.must(os.MkdirAll(filepath.Join(dir, "a", "b"), 0o750))
-	f.must(f.s.AddMount(f.ctx, "Team", dir, "all", "", false))
+	f.must(f.s.AddMount(f.ctx, "Team", dir, "all", "", false, false))
 	if !f.visible(f.b, "Team/a/b") { // fills the cache
 		t.Fatal("mount not served")
 	}
@@ -916,6 +982,37 @@ func TestReservationHoldsQuotaForOtherWritersOnly(t *testing.T) {
 	}
 }
 
+// Parallel uploads to different names must not both use the same free space (check and hold are one step).
+func TestParallelUploadsCannotPassQuota(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.d.Exec(f.ctx, `UPDATE users SET quota = 100 WHERE id = ?`, f.a.ID); err != nil {
+		t.Fatal(err)
+	}
+	const writers = 20
+	var wg sync.WaitGroup
+	var ok, refused atomic.Int32
+	for i := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			name := "f" + strconv.Itoa(i) + ".bin"
+			_, _, err := f.s.Put(f.ctx, f.a, name, strings.NewReader(strings.Repeat("x", 60)), 60, 0, "", Conditions{})
+			switch {
+			case err == nil:
+				ok.Add(1)
+			case errors.Is(err, ErrQuota):
+				refused.Add(1)
+			default:
+				t.Errorf("put %s: %v", name, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if ok.Load() != 1 || refused.Load() != writers-1 {
+		t.Fatalf("60-byte files into 100 quota: %d stored, %d refused; want 1 and %d", ok.Load(), refused.Load(), writers-1)
+	}
+}
+
 func TestActivitySearchStopsAtItsWindow(t *testing.T) {
 	f := newFixture(t)
 	old := activitySearchWindow
@@ -1020,5 +1117,99 @@ func TestActivityOffRecordsNothing(t *testing.T) {
 		if e.Path == "quiet" {
 			t.Fatalf("event recorded with activity off: %+v", e)
 		}
+	}
+}
+
+func TestUpdateMountSLMFlag(t *testing.T) {
+	f := newFixture(t)
+	oldDir, newDir := t.TempDir(), t.TempDir()
+	f.must(f.s.AddMount(f.ctx, "Team", oldDir, "all", "", false, false))
+	ms, _ := f.s.Mounts(f.ctx)
+	id := ms[0].ID
+	if ms[0].SLMOnly {
+		t.Fatal("new mount is SLM-only")
+	}
+	f.must(f.s.UpdateMount(f.ctx, id, "Team", oldDir, "all", "", false, true))
+	if ms, _ = f.s.Mounts(f.ctx); !ms[0].SLMOnly {
+		t.Fatal("set flag not saved")
+	}
+	// A path change creates a new storage row; the flag must carry over.
+	f.must(f.s.UpdateMount(f.ctx, id, "Team", newDir, "all", "", false, true))
+	if ms, _ = f.s.Mounts(f.ctx); !ms[0].SLMOnly {
+		t.Fatal("flag lost on path change")
+	}
+	f.must(f.s.UpdateMount(f.ctx, id, "Team", newDir, "all", "", false, false))
+	if ms, _ = f.s.Mounts(f.ctx); ms[0].SLMOnly {
+		t.Fatal("unset flag not saved")
+	}
+}
+
+func TestHiddenMirrorGroup(t *testing.T) {
+	f := newFixture(t)
+	g, err := f.s.Users.CreateGroup(f.ctx, "debuggers")
+	f.must(err)
+	f.must(f.s.Users.SetGroups(f.ctx, f.b.ID, []int64{g.ID}))
+	f.must(f.s.AddMount(f.ctx, "Mirror", t.TempDir(), "group", "debuggers", true, true))
+	if f.visible(f.b, "Mirror") {
+		t.Fatal("group bypassed SLM restriction")
+	}
+}
+
+func TestPerUserGroupMount(t *testing.T) {
+	f := newFixture(t)
+	var gid int64
+	f.must(f.d.QueryRow(f.ctx, `INSERT INTO groups (name) VALUES ('staff') RETURNING id`).Scan(&gid))
+	member := func(q string) {
+		_, err := f.d.Exec(f.ctx, q, gid, f.a.ID)
+		f.must(err)
+	}
+	member(`INSERT INTO group_members (group_id, user_id) VALUES (?, ?)`)
+	f.must(f.s.AddMount(f.ctx, "Private", filepath.Join(t.TempDir(), "u-{username}", "files"), "group", "staff", false, false))
+	_, _, err := f.s.Put(f.ctx, f.a, "Private/a.txt", strings.NewReader("x"), 1, 0, "", Conditions{})
+	f.must(err)
+	if f.visible(f.b, "Private") {
+		t.Fatal("mount leaked outside its group")
+	}
+	member(`DELETE FROM group_members WHERE group_id = ? AND user_id = ?`)
+	if f.visible(f.a, "Private") {
+		t.Fatal("mount still visible after leaving the group")
+	}
+	member(`INSERT INTO group_members (group_id, user_id) VALUES (?, ?)`)
+	if !f.visible(f.a, "Private/a.txt") {
+		t.Fatal("files gone after rejoining the group")
+	}
+}
+
+// A per-user folder that already has files is indexed without reading them, and its files stay visible.
+func TestPerUserFolderExistingFiles(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	f.must(os.MkdirAll(filepath.Join(dir, "alice"), 0o755))
+	f.must(os.WriteFile(filepath.Join(dir, "alice", "old.txt"), []byte("x"), 0o644))
+	f.must(f.s.AddMount(f.ctx, "Private", filepath.Join(dir, "{username}"), "all", "", false, false))
+	if !f.visible(f.a, "Private/old.txt") {
+		t.Fatal("existing file of the user's folder not visible")
+	}
+	if f.visible(f.b, "Private/old.txt") {
+		t.Fatal("bob sees alice's file")
+	}
+}
+
+// Files already in a per-user folder are indexed in the background, without anyone opening the folder.
+func TestPerUserFolderIndexedInBackground(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	f.must(os.MkdirAll(filepath.Join(dir, "alice"), 0o755))
+	f.must(os.WriteFile(filepath.Join(dir, "alice", "old.txt"), []byte("12345"), 0o644))
+	f.must(f.s.AddMount(f.ctx, "Private", filepath.Join(dir, "{username}"), "all", "", false, false))
+	_, err := f.s.Stat(f.ctx, f.a, "")
+	f.must(err)
+	f.s.Files.RetrySkipped(f.ctx)
+	var files, size, unread int
+	f.must(f.s.Files.DB.QueryRow(f.ctx, `SELECT COUNT(*) FROM filecache WHERE path='alice/old.txt'`).Scan(&files))
+	f.must(f.s.Files.DB.QueryRow(f.ctx, `SELECT size FROM filecache WHERE path='alice'`).Scan(&size))
+	f.must(f.s.Files.DB.QueryRow(f.ctx, `SELECT COUNT(*) FROM filecache WHERE storage_mtime=-1`).Scan(&unread))
+	if files != 1 || size != 5 || unread != 0 {
+		t.Fatalf("indexed files %d, folder size %d, folders still unread %d", files, size, unread)
 	}
 }

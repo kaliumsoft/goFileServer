@@ -14,21 +14,32 @@ import (
 
 // Policy describes one deterministic placement rule.
 type Policy struct {
-	ID            int64
-	Revision      int64
-	Enabled       bool
-	SourceScope   string
-	Priority      int
-	StorageID     int64
-	DestinationID int64
-	PathPrefix    string
-	Glob          string
-	Exclude       []string
-	SizeGTE       int64
-	Action        string
-	Selector      Selector
-	MinimumCopies int
-	GraceDays     int
+	Destinations                       []Destination `json:"destinations,omitempty"`
+	ID                                 int64
+	Revision                           int64
+	Enabled                            bool
+	SourceScope                        string
+	Priority                           int
+	StorageID                          int64
+	DestinationID                      int64
+	DestinationPrefix                  string
+	ApprovedRevision, Cursor, LastScan int64
+	ScanError                          string
+	Health                             string
+	Retained                           []Retained // copies left on removed destinations
+	Breaking                           string
+	Deleting                           bool
+	Deleted                            bool
+	PathPrefix                         string
+	Glob                               string
+	Exclude                            []string
+	SizeGTE                            int64
+	Action                             string
+	Selector                           Selector
+	MinimumCopies                      int
+	GraceDays                          int
+	TrashDays                          int // mirror: days to keep copies of deleted files; -1 none, 0 for good
+	AutoRecover                        bool
 }
 
 type Selector struct {
@@ -58,14 +69,23 @@ func Evaluate(entries []files.Entry, policies []Policy) ([]Decision, error) {
 	decisions := make([]Decision, 0, len(entries))
 	for _, entry := range entries {
 		var selected *Policy
-		var mirrorPolicies []int64
+		type target struct {
+			id     int64
+			prefix string
+		}
+		mirrorByDestination := map[target]int64{}
 		for i := range policies {
 			p := &policies[i]
 			if !matches(*p, entry) {
 				continue
 			}
 			if p.Action == "mirror" {
-				mirrorPolicies = append(mirrorPolicies, p.ID)
+				for _, dst := range p.targets() {
+					if other, ok := mirrorByDestination[target{dst.StorageID, dst.Prefix}]; ok {
+						return nil, fmt.Errorf("object %s matches mirror policies %d and %d for destination %d", entry.Path, other, p.ID, dst.StorageID)
+					}
+					mirrorByDestination[target{dst.StorageID, dst.Prefix}] = p.ID
+				}
 			}
 			if selected == nil || p.Priority > selected.Priority || (p.Priority == selected.Priority && specificity(*p) > specificity(*selected)) {
 				selected = p
@@ -74,9 +94,6 @@ func Evaluate(entries []files.Entry, policies []Policy) ([]Decision, error) {
 			if p.Priority == selected.Priority && specificity(*p) == specificity(*selected) && p.Action != selected.Action {
 				return nil, fmt.Errorf("conflicting policies for %s", entry.Path)
 			}
-		}
-		if len(mirrorPolicies) > 1 {
-			return nil, fmt.Errorf("object %s matches mirror policies %d and %d", entry.Path, mirrorPolicies[0], mirrorPolicies[1])
 		}
 		if selected != nil {
 			decisions = append(decisions, Decision{EntryID: entry.ID, Storage: entry.StorageID, Path: entry.Path, Action: selected.Action, Priority: selected.Priority})
@@ -91,12 +108,30 @@ func BuildPlan(policy Policy, entries []files.Entry) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	b, err := json.Marshal(decisions)
+	b, err := json.Marshal(struct {
+		Policy    Policy
+		Decisions []Decision
+	}{policy.settings(), decisions})
 	if err != nil {
 		return Plan{}, err
 	}
 	h := sha256.Sum256(b)
 	return Plan{PolicyID: policy.ID, PolicyRevision: policy.Revision, ScopeDigest: hex.EncodeToString(h[:]), Decisions: decisions}, nil
+}
+
+// settings is the policy as configured, without state that changes while it runs, for the plan digest.
+func (p Policy) settings() Policy {
+	p.Revision, p.ApprovedRevision, p.Cursor, p.LastScan = 0, 0, 0, 0
+	p.Enabled, p.Deleting, p.Deleted = false, false, false
+	p.ScanError, p.Health, p.Breaking, p.Retained = "", "", "", nil
+	p.Destinations = append([]Destination(nil), p.Destinations...)
+	for i := range p.Destinations {
+		p.Destinations[i].Health = ""
+	}
+	if len(p.Exclude) == 0 {
+		p.Exclude = nil
+	}
+	return p
 }
 
 func (p Plan) Approve(policy Policy, entries []files.Entry) error {
@@ -170,3 +205,32 @@ func matchGlob(pattern, name string) bool {
 }
 
 func specificity(p Policy) int { return len(p.PathPrefix) + len(p.Glob) }
+
+// Summary describes the policy in one line for hover text in the admin.
+func (p Policy) Summary() string {
+	title := map[string]string{"mirror": "Mirror", "tier": "Tier", "retire": "Retire"}[p.Action]
+	match := "all files"
+	switch {
+	case p.Glob != "":
+		match = "files named " + p.Glob
+	case p.PathPrefix != "":
+		match = "files under " + p.PathPrefix
+	}
+	source := "any storage"
+	switch p.SourceScope {
+	case "home":
+		source = "home storages"
+	case "storage":
+		source = fmt.Sprintf("storage #%d", p.StorageID)
+	}
+	dest := ""
+	if p.Action != "retire" {
+		dest = fmt.Sprintf(" to storage #%d", p.DestinationID)
+	}
+	paused := ""
+	if !p.Enabled {
+		paused = " (paused)"
+	}
+	return fmt.Sprintf("%s %s from %s%s, %d verified copies, priority %d, grace %d days%s",
+		title, match, source, dest, p.MinimumCopies, p.Priority, p.GraceDays, paused)
+}

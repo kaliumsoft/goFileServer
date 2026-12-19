@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
@@ -35,27 +34,23 @@ type Queue struct{ DB *db.DB }
 
 // RepairQuarantined requeues replicas whose bytes failed read verification.
 func (q Queue) RepairQuarantined(ctx context.Context) error {
-	rows, err := q.DB.Query(ctx, `SELECT c.id, c.generation_id, c.storage_id, c.object_key,
-		g.source_path
-		FROM slm_copies c JOIN slm_generations g ON g.id = c.generation_id
-		WHERE c.state = 'quarantined' AND g.state <> 'retired'
-		AND g.source_storage_id IS NOT NULL AND g.source_path <> ''`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var copyID, generationID, destinationID int64
-		var objectKey, sourcePath string
-		if err := rows.Scan(&copyID, &generationID, &destinationID, &objectKey, &sourcePath); err != nil {
-			return err
-		}
-		if _, err := q.Enqueue(ctx, generationID, destinationID, 0, "copy",
-			fmt.Sprintf("slm-repair:%d", copyID), objectKey); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
+	_, err := q.DB.Exec(ctx, `INSERT INTO slm_jobs
+		(dedupe_key,generation_id,action,destination_id,policy_revision,state,next_run,object_key,policy_id,destination_prefix)
+		SELECT COALESCE(j.dedupe_key,'slm-repair:' || c.id),c.generation_id,'copy',c.storage_id,COALESCE((SELECT revision FROM slm_policies WHERE id=j.policy_id),j.policy_revision,0),
+			'pending',0,c.object_key,j.policy_id,COALESCE(j.destination_prefix,'')
+		FROM slm_copies c JOIN slm_generations g ON g.id=c.generation_id
+		LEFT JOIN slm_jobs j ON j.id=(SELECT MAX(o.id) FROM slm_jobs o
+			WHERE o.generation_id=c.generation_id AND o.destination_id=c.storage_id
+			AND o.object_key=c.object_key AND o.action IN ('copy','tier'))
+		WHERE c.state IN ('quarantined','missing','corrupt') AND c.role='replica' AND c.deleted_at=0 AND g.state<>'retired'
+		AND (j.id IS NULL OR j.state='done')
+		AND (j.policy_id IS NULL AND g.source_etag='' OR EXISTS(
+			SELECT 1 FROM slm_policies p JOIN slm_policy_destinations d ON d.policy_id=p.id
+			WHERE p.id=j.policy_id AND p.enabled AND NOT p.deleting AND p.approved_revision IS NOT NULL
+			AND d.storage_id=c.storage_id AND d.prefix=j.destination_prefix))
+		ON CONFLICT(dedupe_key) DO UPDATE SET state='pending',policy_revision=excluded.policy_revision,next_run=0,attempts=0,finished_at=0
+		WHERE slm_jobs.state='done'`)
+	return err
 }
 
 type Upload struct {
@@ -124,9 +119,9 @@ func (q Queue) enqueue(ctx context.Context, generationID, destinationID, policyR
 			owner = policyID
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO slm_jobs
-			(dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run, object_key, policy_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (dedupe_key) DO NOTHING`, dedupeKey, generationID, action, destinationID, policyRevision, StatePending, now, objectKey, owner); err != nil {
+			(dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run, object_key, policy_id,destination_prefix)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,COALESCE((SELECT prefix FROM slm_policy_destinations WHERE policy_id=? AND storage_id=?),''))
+			ON CONFLICT (dedupe_key) DO NOTHING`, dedupeKey, generationID, action, destinationID, policyRevision, StatePending, now, objectKey, owner, policyID, destinationID); err != nil {
 			return err
 		}
 		return scanJob(tx.QueryRow(ctx, `SELECT id, dedupe_key, generation_id, action, destination_id,
@@ -139,26 +134,112 @@ func (q Queue) enqueue(ctx context.Context, generationID, destinationID, policyR
 	return &job, err
 }
 
+const mirrorTarget = ` FROM slm_jobs j
+	LEFT JOIN slm_policies p ON p.id=j.policy_id
+	LEFT JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=j.destination_id AND d.prefix=j.destination_prefix `
+
+// An edit does not stop the job that was run: its copies stay current until a job of a newer revision is run.
+const currentTarget = `j.policy_revision>=COALESCE((SELECT MAX(a.policy_revision) FROM slm_plans a WHERE a.policy_id=p.id AND a.approved_at IS NOT NULL),p.revision)
+	AND NOT p.deleting AND d.storage_id IS NOT NULL`
+
+// claimAhead is how many job ids one ordering query hands out before it runs again.
+const claimAhead = 100
+
+// claimCache holds the next job ids in claim order. Ordering every pending job costs tens of milliseconds on a
+// large queue, so a worker does it once per claimAhead jobs; a newly queued higher priority job waits that long.
+type claimCache struct {
+	ids     []int64
+	expired time.Time
+	failed  []int64 // destinations that failed during this drain: their jobs wait for the next one
+}
+
+// Claim retires obsolete jobs and leases the next ready one, or returns nil.
 func (q Queue) Claim(ctx context.Context, owner string, lease time.Duration) (*Job, error) {
+	return q.claim(ctx, &claimCache{}, owner, lease)
+}
+
+func (q Queue) claim(ctx context.Context, cache *claimCache, owner string, lease time.Duration) (*Job, error) {
+	// Claiming checks eligibility itself; retiring obsolete jobs only has to happen now and then.
+	if time.Since(cache.expired) > 5*time.Second {
+		if err := q.expire(ctx); err != nil {
+			return nil, err
+		}
+		cache.expired = time.Now()
+	}
+	for refilled := false; ; {
+		if len(cache.ids) == 0 {
+			if refilled {
+				return nil, nil
+			}
+			if err := q.refill(ctx, cache); err != nil {
+				return nil, err
+			}
+			refilled = true
+			continue
+		}
+		id := cache.ids[0]
+		cache.ids = cache.ids[1:]
+		job, err := q.claimID(ctx, id, owner, lease)
+		if err != nil || job != nil {
+			return job, err
+		}
+	}
+}
+
+// claimable selects ready jobs; its arguments are the current time, twice.
+const claimable = mirrorTarget + `
+	WHERE ((j.state='pending' AND j.next_run<=?) OR (j.state='running' AND j.lease_until<=?))
+	AND (j.action<>'copy' OR j.policy_id IS NULL OR (p.enabled AND ` + currentTarget + `))`
+
+func (q Queue) refill(ctx context.Context, cache *claimCache) error {
 	now := time.Now().Unix()
-	var job Job
-	err := q.DB.InTx(ctx, func(tx *db.Tx) error {
-		row := tx.QueryRow(ctx, `SELECT id, dedupe_key, generation_id, action, destination_id,
-			policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key, COALESCE(policy_id, 0)
-			FROM slm_jobs WHERE (state = ? AND next_run <= ?) OR (state = ? AND lease_until <= ?)
-			ORDER BY id LIMIT 1`, StatePending, now, StateRunning, now)
-		if err := scanJob(row, &job); err != nil {
+	args := []any{now, now}
+	skip := ""
+	for _, d := range cache.failed {
+		skip += " AND j.destination_id<>?"
+		args = append(args, d)
+	}
+	rows, err := q.DB.Query(ctx, `SELECT j.id`+claimable+skip+`
+		ORDER BY CASE d.role WHEN 'secondary' THEN 1 WHEN 'optional' THEN 2 ELSE 0 END, COALESCE(d.priority,0),j.id LIMIT ?`, append(args, claimAhead)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
 			return err
 		}
-		job.Fence++
-		job.Attempts++
-		job.State = StateRunning
-		job.LeaseOwner = owner
-		job.LeaseUntil = time.Now().Add(lease).Unix()
-		_, err := tx.Exec(ctx, `UPDATE slm_jobs SET state = ?, attempts = ?, lease_owner = ?, lease_until = ?, fence = ? WHERE id = ?`,
-			job.State, job.Attempts, job.LeaseOwner, job.LeaseUntil, job.Fence, job.ID)
+		cache.ids = append(cache.ids, id)
+	}
+	return rows.Err()
+}
+
+func (q Queue) expire(ctx context.Context) error {
+	now := time.Now().Unix()
+	// Obsolete jobs must not block mirror deletion. Paused jobs keep their retry state.
+	if _, err := q.DB.Exec(ctx, `UPDATE slm_jobs SET state='failed',finished_at=?,last_error='mirror target removed or superseded',
+		lease_owner='',lease_until=0 WHERE (state='pending' OR (state='running' AND lease_until<=?)) AND id IN (SELECT j.id`+mirrorTarget+`
+		WHERE j.action='copy' AND (j.state='pending' OR (j.state='running' AND j.lease_until<=?))
+		AND ((j.policy_id IS NOT NULL AND NOT (`+currentTarget+`))
+		OR (j.policy_id IS NULL AND EXISTS(SELECT 1 FROM slm_generations g WHERE g.id=j.generation_id AND g.source_etag<>''))))`, now, now, now); err != nil {
 		return err
-	})
+	}
+	return nil
+}
+
+// claimID leases job id if it is still ready.
+func (q Queue) claimID(ctx context.Context, id int64, owner string, lease time.Duration) (*Job, error) {
+	now := time.Now().Unix()
+	var job Job
+	row := q.DB.QueryRow(ctx, `UPDATE slm_jobs SET state = 'running', attempts = attempts + 1,
+		lease_owner = ?, lease_until = ?, fence = fence + 1
+		WHERE id = (SELECT j.id`+claimable+` AND j.id=?)
+		AND ((state = 'pending' AND next_run <= ?) OR (state = 'running' AND lease_until <= ?))
+		RETURNING id, dedupe_key, generation_id, action, destination_id,
+		policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key, COALESCE(policy_id, 0)`,
+		owner, time.Now().Add(lease).Unix(), now, now, id, now, now)
+	err := scanJob(row, &job)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -185,8 +266,8 @@ func (q Queue) updateClaimAt(ctx context.Context, job *Job, state string, next t
 	if !next.IsZero() {
 		nextRun = next.Unix()
 	}
-	result, err := q.DB.Exec(ctx, `UPDATE slm_jobs SET state = ?, next_run = ?, lease_owner = '', lease_until = 0, last_error = ?
-		WHERE id = ? AND state = ? AND lease_owner = ? AND fence = ?`, state, nextRun, message, job.ID, StateRunning, job.LeaseOwner, job.Fence)
+	result, err := q.DB.Exec(ctx, `UPDATE slm_jobs SET state = ?, finished_at=?, next_run = ?, lease_owner = '', lease_until = 0, last_error = ?
+		WHERE id = ? AND state = ? AND lease_owner = ? AND fence = ?`, state, time.Now().Unix(), nextRun, message, job.ID, StateRunning, job.LeaseOwner, job.Fence)
 	if err != nil {
 		return err
 	}

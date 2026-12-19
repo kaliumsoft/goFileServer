@@ -16,6 +16,8 @@ import (
 )
 
 func (h *Handler) registerAdmin(mux *http.ServeMux) {
+	startPerfSampler()
+	mux.HandleFunc("GET /admin/perf", h.perfFragment)
 	mux.HandleFunc("GET /admin", h.adminPage)
 	mux.HandleFunc("POST /admin/users", h.adminDo(h.userCreate))
 	mux.HandleFunc("POST /admin/users/{id}", h.adminDo(h.userUpdate))
@@ -31,7 +33,7 @@ func (h *Handler) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/folders/{id}/delete", h.adminDo(h.folderDelete))
 	mux.HandleFunc("POST /admin/mounts", h.adminDoN(h.mountCreate))
 	mux.HandleFunc("POST /admin/mounts/{id}/rescan", h.adminDoN(h.mountRescan))
-	mux.HandleFunc("POST /admin/mounts/rescan", h.adminDoN(h.mountRescanAll))
+	mux.HandleFunc("POST /admin/mounts/rescan", h.adminDo(h.mountRescanAll))
 	mux.HandleFunc("POST /admin/mounts/{id}", h.adminDo(h.mountUpdate))
 	mux.HandleFunc("POST /admin/oidc", h.adminDo(h.oidcSave))
 	mux.HandleFunc("POST /admin/oidc/{id}/delete", h.adminDo(h.oidcDelete))
@@ -95,12 +97,12 @@ func adminTab(r *http.Request) string {
 			return "folders"
 		case strings.Contains(p, "/admin/oidc"):
 			return "sso"
-		case strings.Contains(p, "/admin/slm"):
+		case strings.Contains(p, "/admin/slm"), strings.Contains(p, "/api/admin/slm"):
 			return "slm"
 		}
 		return "users"
 	}
-	if t := r.URL.Query().Get("tab"); t == "groups" || t == "folders" || t == "mounts" || t == "sso" || t == "slm" {
+	if t := r.URL.Query().Get("tab"); t == "groups" || t == "folders" || t == "mounts" || t == "sso" || t == "slm" || t == "quarantine" || t == "perf" {
 		return t
 	}
 	return "users"
@@ -135,15 +137,16 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 	var slmPolicies []slm.Policy
 	var slmPlans []slm.StoredPlan
 	var slmStorages []slmStorageRow
+	slmNames := make(map[int64]string)
 	if adminTab(r) == "slm" {
 		slmPolicies, _ = slm.ListAllPolicies(ctx, h.Files.DB)
 		slmPlans, _ = slm.ListPlans(ctx, h.Files.DB)
-		if rows, err := h.Files.DB.Query(ctx, `SELECT id, kind, config FROM storages ORDER BY id`); err == nil {
+		if rows, err := h.Files.DB.Query(ctx, `SELECT s.id, s.kind, s.config, COALESCE((SELECT MIN(m.mount_point) FROM mounts m WHERE m.storage_id=s.id), '') FROM storages s WHERE s.slm_only ORDER BY s.id`); err == nil {
 			defer rows.Close()
 			for rows.Next() {
 				var id int64
-				var kind, raw string
-				if rows.Scan(&id, &kind, &raw) != nil {
+				var kind, raw, mount string
+				if rows.Scan(&id, &kind, &raw, &mount) != nil {
 					continue
 				}
 				var c struct{ Root, Bucket, Endpoint string }
@@ -155,11 +158,26 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 						name += " @ " + c.Endpoint
 					}
 				}
-				if name == "" {
-					name = "unnamed"
+				if mount != "" {
+					name = mount
 				}
-				slmStorages = append(slmStorages, slmStorageRow{ID: id, Label: kind + " · " + name + " · storage #" + strconv.FormatInt(id, 10)})
+				if name == "" {
+					name = "Storage #" + strconv.FormatInt(id, 10)
+				}
+				slmNames[id] = name
+				slmStorages = append(slmStorages, slmStorageRow{ID: id, Label: name + " · " + kind + " · storage #" + strconv.FormatInt(id, 10)})
 			}
+		}
+	}
+	var quarantined []slm.QuarantinedCopy
+	if adminTab(r) == "quarantine" {
+		quarantined, _ = slm.ListQuarantined(ctx, h.Files.DB)
+	}
+	var perf *perfData
+	if adminTab(r) == "perf" {
+		if perf, err = h.perfStats(ctx); err != nil {
+			http.Error(w, "unavailable", http.StatusInternalServerError)
+			return
 		}
 	}
 	oidcRows := []oidcRow{}
@@ -188,7 +206,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		}
 		rows = append(rows, row)
 	}
-	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r)})
+	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "SLMNames": slmNames, "Quarantined": quarantined, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
 }
 
 func pathID(r *http.Request) (int64, error) {
@@ -256,9 +274,9 @@ func (h *Handler) mountCreate(r *http.Request) (int, error) {
 			Endpoint: strings.TrimSpace(r.FormValue("endpoint")), Bucket: strings.TrimSpace(r.FormValue("bucket")), Prefix: r.FormValue("prefix"),
 			AccessKey: r.FormValue("access_key"), SecretKey: r.FormValue("secret_key"), Region: r.FormValue("region"),
 			UseSSL: r.FormValue("use_ssl") != "", PathStyle: r.FormValue("path_style") != "",
-		}, r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "")
+		}, r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
 	} else {
-		err = h.FS.AddMount(r.Context(), r.FormValue("point"), r.FormValue("root"), r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "")
+		err = h.FS.AddMount(r.Context(), r.FormValue("point"), r.FormValue("root"), r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
 	}
 	if err != nil || r.FormValue("scan") == "" {
 		return -1, err
@@ -277,7 +295,7 @@ func (h *Handler) mountCreate(r *http.Request) (int, error) {
 	return h.FS.RescanMount(r.Context(), newest.ID)
 }
 
-// mountRescan and mountRescanAll read the whole tree now, not folder by folder as users open them.
+// mountRescan reads the whole tree now, not folder by folder as users open them.
 // shortcut: runs inside the request, so a huge bucket can outlast the HTTP timeout; use `ncclone mount rescan` for those.
 func (h *Handler) mountRescan(r *http.Request) (int, error) {
 	id, err := pathID(r)
@@ -286,8 +304,6 @@ func (h *Handler) mountRescan(r *http.Request) (int, error) {
 	}
 	return h.FS.RescanMount(r.Context(), id)
 }
-
-func (h *Handler) mountRescanAll(r *http.Request) (int, error) { return h.FS.RescanAll(r.Context()) }
 
 func (h *Handler) mountDelete(r *http.Request) error {
 	id, err := pathID(r)
@@ -354,7 +370,7 @@ func (h *Handler) mountUpdate(r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return h.FS.UpdateMount(r.Context(), id, r.FormValue("point"), r.FormValue("path"), r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "")
+	return h.FS.UpdateMount(r.Context(), id, r.FormValue("point"), r.FormValue("path"), r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
 }
 
 // oidcSave creates or updates a provider; an empty client secret keeps the stored one.

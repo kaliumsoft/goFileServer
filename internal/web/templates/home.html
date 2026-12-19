@@ -1,5 +1,16 @@
 {{template "head" "Home · ncclone"}}
-<main class="files-shell" data-file-manager data-dav-url="{{.CurrentDAV}}" data-dav-root="{{.DAVRoot}}" data-view-path="{{.ViewPath}}" data-total="{{.Total}}" data-query="{{.Query}}" data-zip-url="{{.BasePath}}/zip" data-favorite-url="{{.BasePath}}/favorites" data-thumb-url="{{.BasePath}}/thumb">
+<dialog id="upload-conflict" aria-labelledby="upload-conflict-title" aria-describedby="upload-conflict-description">
+  <form method="dialog">
+    <h2 id="upload-conflict-title">File already exists</h2>
+    <p id="upload-conflict-description"><strong id="upload-conflict-path"></strong> already exists. Overwrite keeps the old file as a version. Your choice applies to all matching files in this upload. Cancel stops the upload and keeps files already uploaded.</p>
+    <div class="dialog-actions">
+      <button class="secondary" value="cancel">Cancel</button>
+      <button value="skip" autofocus>Skip existing</button>
+      <button class="danger" value="overwrite">Overwrite</button>
+    </div>
+  </form>
+</dialog>
+<main class="files-shell" data-file-manager data-dav-url="{{.CurrentDAV}}" data-dav-root="{{.DAVRoot}}" data-view-path="{{.ViewPath}}" data-total="{{.Total}}" data-query="{{.Query}}" data-zip-url="{{.BasePath}}/zip" data-info-url="{{.BasePath}}/info" data-versions-url="{{.BasePath}}/versions" data-favorite-url="{{.BasePath}}/favorites" data-thumb-url="{{.BasePath}}/thumb">
 {{template "header" .}}
 <nav class="breadcrumbs" aria-label="Breadcrumb"><ol>
   {{range .Crumbs}}<li>{{if .Current}}<span aria-current="page">{{.Name}}</span>{{else}}<a href="{{.URL}}">{{.Name}}</a>{{end}}</li>{{end}}
@@ -31,6 +42,7 @@
 <p id="file-error" class="notice error" role="alert" hidden></p>
 <section class="file-panel" aria-label="Files in this folder">
 {{if .Items}}
+{{template "pager" .}}
 <table class="file-table" id="file-list">
   <thead><tr><th scope="col" class="pick-col"><input type="checkbox" id="select-all" aria-label="Select all items"></th><th scope="col" aria-sort="{{if eq .SortKey "name"}}{{if .SortDesc}}descending{{else}}ascending{{end}}{{else}}none{{end}}"><a class="sort" href="{{.SortName}}">Name</a></th><th scope="col" class="size" aria-sort="{{if eq .SortKey "size"}}{{if .SortDesc}}descending{{else}}ascending{{end}}{{else}}none{{end}}"><a class="sort" href="{{.SortSize}}">Size</a></th><th scope="col" class="modified" aria-sort="{{if eq .SortKey "mtime"}}{{if .SortDesc}}descending{{else}}ascending{{end}}{{else}}none{{end}}"><a class="sort" href="{{.SortMTime}}">Modified · UTC</a></th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
   <tbody>{{range .Items}}
@@ -43,9 +55,10 @@
       <td class="file-meta size">{{.SizeText}}</td>
       <td class="file-meta modified"><time datetime="{{.Timestamp}}">{{.Modified}}</time></td>
       <td><div class="row-actions">
-        {{if not .IsDir}}<a class="button quiet" href="{{$.BasePath}}/versions?path={{.ViewPath | urlq}}" aria-label="Versions of {{.Name}}">Versions</a>{{end}}
+        {{if not .IsDir}}<a class="button quiet" href="{{$.BasePath}}/versions?path={{.ViewPath}}" data-versions aria-label="Versions of {{.Name}}">Versions</a>{{end}}
         <button class="quiet" type="button" data-action="favorite" aria-pressed="{{.Favorite}}" aria-label="{{if .Favorite}}Remove {{.Name}} from favorites{{else}}Add {{.Name}} to favorites{{end}}">{{if .Favorite}}★{{else}}☆{{end}}</button>
         {{if not .IsDir}}<button class="quiet" type="button" data-action="preview" aria-label="Preview {{.Name}}" hidden>Preview</button>{{end}}
+        <button class="quiet" type="button" data-action="info" aria-label="Information about {{.Name}}">Info</button>
         <button class="quiet" type="button" data-action="share" aria-label="Share {{.Name}}">Share</button>
         <button class="quiet" type="button" data-action="move" aria-label="Move or copy {{.Name}}">Move/Copy</button>
         <button class="quiet" type="button" data-action="rename" aria-label="Rename {{.Name}}">Rename</button>
@@ -54,7 +67,7 @@
     </tr>
   {{end}}</tbody>
 </table>
-{{if gt .Pages 1}}<nav class="pager" aria-label="Pages">{{if .PrevURL}}<a class="button secondary" href="{{.PrevURL}}">← Previous</a>{{end}}<span>Page {{.Page}} of {{.Pages}} · {{.Total}} items</span>{{if .NextURL}}<a class="button secondary" href="{{.NextURL}}">Next →</a>{{end}}</nav>{{end}}
+{{template "pager" .}}
 {{else}}
 <div class="empty-state">
   <span class="file-icon folder-icon" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M7 14a3 3 0 0 1 3-3h10l4 4h14a3 3 0 0 1 3 3v20H7V14Z" fill="currentColor" opacity=".12"/><path d="M7 14a3 3 0 0 1 3-3h10l4 4h14a3 3 0 0 1 3 3v20H7V14Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></span>
@@ -70,6 +83,17 @@
     <p id="name-error" class="dialog-error error" role="alert" hidden></p>
     <div class="dialog-actions"><button class="secondary" type="button" data-close>Cancel</button><button id="name-submit" type="submit">Create folder</button></div>
   </form>
+</dialog>
+<dialog id="info-dialog" class="info" aria-labelledby="info-title">
+  <h2 id="info-title">Info</h2>
+  <dl id="info-body"></dl>
+  <div class="dialog-actions"><button class="secondary" type="button" data-close>Close</button></div>
+</dialog>
+<dialog id="versions-dialog" class="info" aria-labelledby="versions-title">
+  <h2 id="versions-title">Versions</h2>
+  <p id="versions-status" class="muted" role="status"></p>
+  <table class="versions-table"><tbody id="versions-body"></tbody></table>
+  <div class="dialog-actions"><button class="secondary" type="button" data-close>Close</button></div>
 </dialog>
 <dialog id="preview-dialog" aria-labelledby="preview-title" class="preview">
   <h2 id="preview-title">Preview</h2>
@@ -128,3 +152,4 @@
 <script src="{{.BasePath}}/static/files.js" defer></script>
 <script src="{{.BasePath}}/static/shares.js" defer></script>
 {{template "foot"}}
+{{define "pager"}}{{if gt .Pages 1}}<nav class="pager" aria-label="Pages">{{if .FirstURL}}<a class="button secondary" href="{{.FirstURL}}">« First</a><a class="button secondary" href="{{.PrevURL}}" aria-label="Previous page">‹</a>{{end}}{{range .PageLinks}}{{if not .N}}<span>…</span>{{else if .Current}}<span class="button" aria-current="page">{{.N}}</span>{{else}}<a class="button secondary" href="{{.URL}}" aria-label="Page {{.N}}">{{.N}}</a>{{end}}{{end}}{{if .NextURL}}<a class="button secondary" href="{{.NextURL}}" aria-label="Next page">›</a><a class="button secondary" href="{{.LastURL}}">Last »</a>{{end}}<span class="muted">{{.Total}} items</span></nav>{{end}}{{end}}

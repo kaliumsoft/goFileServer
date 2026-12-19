@@ -13,14 +13,19 @@
     return b;
   }
   document.querySelectorAll(".slm-delete-policy").forEach(function (form) {
-    var action = form.closest("tr").querySelector('[data-label="Action"]');
-    if (!action || action.textContent.trim() !== "mirror") return;
+    // The policy cell reads "mirror #<id>"; there is no Action cell. Unknown cell: ask.
+    var cell = form.closest("tr").querySelector('[data-label="Policy"] .badge-action');
+    if (cell && cell.textContent.trim().indexOf("mirror") !== 0) return;
     form.addEventListener("submit", function (event) {
       event.preventDefault();
       if (form.nextElementSibling && form.nextElementSibling.classList.contains("slm-delete-choice")) return;
       var choice = el("div", "", "slm-delete-choice");
-      choice.append(el("p", "Break this mirror policy? Existing mirrored files can stay or be deleted.", "muted"));
-      choice.append(btn("Break and keep mirrored files", "secondary", function () { form.submit(); }));
+      choice.append(el("p", "Delete this mirror policy? You can leave the mirrored files on storage (the app then forgets them), or delete them first.", "muted"));
+      choice.append(btn("Break and keep mirrored files", "secondary", function () {
+        // Same form, other endpoint: /delete becomes /keep-files. The server removes the destinations and the policy.
+        form.setAttribute("action", form.getAttribute("action").replace(/\/delete$/, "/keep-files"));
+        form.submit();
+      }));
       choice.append(btn("Break and delete mirrored files", "danger", function () {
         [ ["delete_mirrors", "1"], ["confirm", "delete_mirrors"] ].forEach(function (item) {
           var field = document.createElement("input"); field.type = "hidden"; field.name = item[0]; field.value = item[1]; form.append(field);
@@ -89,32 +94,20 @@
 })();
 
 (function () {
-  document.querySelectorAll(".slm-table code").forEach(function (match) {
-    if (match.textContent.trim() === "prefix:") match.textContent = "All";
-  });
-
   var labels = {
     action: "Action",
     source_scope: "Source scope",
     storage_id: "Source storage ID",
-    destination_storage_id: "Destination storage ID",
+    destination_storage_id: "Destination storage",
+    destination_prefix: "Destination prefix",
     glob: "Filename glob",
     path_prefix: "Path prefix",
     priority: "Priority",
     minimum_copies: "Minimum verified copies",
-    grace_days: "Retirement grace days"
+    grace_days: "Retirement grace days",
+    trash_days: "Keep deleted files (days): -1 none, 0 for good"
   };
-  var storageOptions = document.querySelectorAll("#slmd option");
-  document.querySelectorAll(".slm-controls details form").forEach(function (form) {
-    ["storage_id", "destination_storage_id"].forEach(function (name) {
-      var old = form.querySelector("[name='" + name + "']");
-      if (!old || !storageOptions.length) return;
-      var select = document.createElement("select");
-      select.name = name;
-      Array.from(storageOptions).forEach(function (option) { select.append(option.cloneNode(true)); });
-      select.value = old.value;
-      old.replaceWith(select);
-    });
+  document.querySelectorAll(".slm-controls details form:has(.slm-targets)").forEach(function (form) {
     var source = form.querySelector("[name='source_scope']");
     if (source && source.tagName !== "SELECT") {
       var select = document.createElement("select");
@@ -127,11 +120,334 @@
     }
     form.querySelectorAll("select, input").forEach(function (field) {
       var name = field.name;
-      if (!labels[name] || field.previousElementSibling && field.previousElementSibling.tagName === "LABEL") return;
+      if (field.closest("label") || !labels[name] || field.previousElementSibling && field.previousElementSibling.tagName === "LABEL") return;
       var label = document.createElement("label");
       label.textContent = labels[name];
       label.htmlFor = field.id || (field.id = "slm-edit-" + name + "-" + Math.random().toString(36).slice(2));
       field.before(label);
     });
   });
+})();
+
+document.querySelectorAll(".slm-targets").forEach(function (list) {
+  const form = list.closest("form");
+  const action = form.elements.namedItem("action");
+  const copies = form.elements.namedItem("minimum_copies");
+  const add = list.querySelector(".slm-add");
+
+  function refresh() {
+    const mirror = action.value === "mirror";
+    const rows = list.querySelectorAll(".slm-target");
+    add.hidden = !mirror;
+    rows.forEach(function (row, i) {
+      row.hidden = row.disabled = !mirror && i > 0;
+      row.querySelector("legend").textContent = mirror ? "Destination " + (i + 1) : "Destination (unused for retire)";
+      row.querySelector("[name=destination_storage_id]").required = action.value !== "retire";
+      row.querySelector(".slm-role").hidden = row.querySelector(".slm-order").hidden = !mirror;
+      row.querySelector("[data-move=up]").disabled = i === 0;
+      row.querySelector("[data-move=down]").disabled = i === rows.length - 1;
+      row.querySelector("[data-move=remove]").disabled = rows.length === 1;
+    });
+    copies.required = mirror;
+    // No min/max here: a range derived from destinations collapses the spinner (min = max) and the server validates the value.
+  }
+
+  action.addEventListener("change", refresh);
+  list.addEventListener("change", refresh);
+  // Destinations saved with the policy keep their values here, so removing one can offer to delete its retained copies.
+  list.querySelectorAll(".slm-target").forEach(function (row) {
+    row.dataset.savedStorage = row.querySelector("[name=destination_storage_id]").value;
+    row.dataset.savedPrefix = row.querySelector("[name=destination_prefix]").value;
+  });
+
+  function removeRow(row) {
+    const mirror = action.value === "mirror";
+    row.querySelectorAll(".slm-delete-choice").forEach(function (node) { node.remove(); });
+    if (!mirror || !row.dataset.savedStorage) {
+      row.remove();
+      refresh();
+      return;
+    }
+    const choice = document.createElement("div");
+    choice.className = "slm-delete-choice";
+    const text = document.createElement("p");
+    text.className = "muted";
+    text.textContent = "Remove this destination? Its retained copies can stay or be deleted.";
+    choice.append(text);
+    const keep = document.createElement("button");
+    keep.type = "button";
+    keep.textContent = "Remove and keep retained copies";
+    keep.addEventListener("click", function () { row.remove(); refresh(); });
+    const drop = document.createElement("button");
+    drop.type = "button";
+    drop.className = "danger";
+    drop.textContent = "Remove and delete retained copies";
+    drop.addEventListener("click", function () {
+      [["cleanup_storage_id", row.dataset.savedStorage], ["cleanup_prefix", row.dataset.savedPrefix]].forEach(function (item) {
+        const field = document.createElement("input");
+        field.type = "hidden";
+        field.name = item[0];
+        field.value = item[1];
+        form.append(field);
+      });
+      row.remove();
+      refresh();
+    });
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "quiet";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", function () { choice.remove(); });
+    choice.append(keep, drop, cancel);
+    row.querySelector(".slm-order").after(choice);
+  }
+
+  add.querySelector("button").addEventListener("click", function () {
+    const row = list.querySelector(".slm-target").cloneNode(true);
+    delete row.dataset.savedStorage;
+    delete row.dataset.savedPrefix;
+    row.querySelector("select").value = "";
+    row.querySelector("input").value = "";
+    row.querySelector("[name=destination_role]").value = "secondary";
+    add.before(row);
+    refresh();
+    row.querySelector("select").focus();
+  });
+  list.addEventListener("click", function (event) {
+    const button = event.target.closest("[data-move]");
+    if (!button) return;
+    const row = button.closest("fieldset");
+    switch (button.dataset.move) {
+      case "up": row.previousElementSibling.before(row); break;
+      case "down": row.nextElementSibling.after(row); break;
+      case "remove": removeRow(row); return;
+    }
+    refresh();
+  });
+  refresh();
+});
+
+// Retirement grace days mean nothing for a mirror, which never removes its source.
+document.querySelectorAll("form [name=grace_days]").forEach(function (input) {
+  const action = input.form.elements.namedItem("action");
+  const label = input.previousElementSibling;
+  function refresh() {
+    const mirror = action.value === "mirror";
+    (input.closest(".field") || input).hidden = mirror;
+    if (label && label.tagName === "LABEL") label.hidden = mirror;
+  }
+  action.addEventListener("change", refresh);
+  refresh();
+});
+
+// The user or group name only matters when a mount is not visible to everyone.
+document.querySelectorAll("form .scope-name input").forEach(function (input) {
+  const scope = input.form.elements.namedItem("scope");
+  function refresh() {
+    const everyone = scope.value === "all";
+    input.closest(".field").hidden = everyone;
+    input.required = !everyone;
+  }
+  scope.addEventListener("change", refresh);
+  refresh();
+});
+
+// Policy edit forms post in place: a refused save keeps the fields and shows the reason, instead of a bare error page.
+(function () {
+  let dirty = false;
+  document.querySelectorAll(".slm-controls details form:has(.slm-targets)").forEach(function (form) {
+    const submit = form.querySelector("button[type=submit]");
+    const notice = document.createElement("p");
+    notice.className = "error slm-save-error";
+    notice.setAttribute("role", "alert");
+    notice.hidden = true;
+    form.prepend(notice);
+    form.addEventListener("input", function () { dirty = true; });
+    form.addEventListener("change", function () { dirty = true; });
+    const popup = form.closest("details");
+    form.querySelector(".slm-cancel").addEventListener("click", function () { popup.open = false; });
+    // Closing the popup, by Cancel or by X, drops unsaved edits. A reload also brings back removed destinations.
+    popup.addEventListener("toggle", function () {
+      if (popup.open || !dirty) return;
+      dirty = false;
+      window.location.href = window.location.pathname + "?tab=slm";
+    });
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      if (submit) { submit.disabled = true; submit.textContent = "Saving…"; }
+      notice.hidden = true;
+      // form.action is shadowed by the policy's <select name="action">: read the attribute.
+      fetch(form.getAttribute("action"), {
+        method: "POST",
+        body: new URLSearchParams(new FormData(form)),
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" }
+      }).then(function (response) {
+        if (response.ok) {
+          dirty = false;
+          window.location.href = response.url;
+          return;
+        }
+        return response.text().then(function (text) { throw new Error(text.trim() || "Save failed"); });
+      }).catch(function (error) {
+        notice.textContent = "Not saved: " + error.message + ". Your edits are still here.";
+        notice.hidden = false;
+        if (submit) { submit.disabled = false; submit.textContent = "Save changes"; }
+      });
+    });
+  });
+  window.addEventListener("beforeunload", function (event) {
+    if (!dirty) return;
+    event.preventDefault();
+    event.returnValue = "";
+  });
+})();
+
+// Run job posts in place: the button shows progress, and a refusal shows its reason in the row.
+(function () {
+  document.querySelectorAll("form[action$='/approve']").forEach(function (form) {
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      const button = form.querySelector("button[type=submit]");
+      if (button) { button.disabled = true; button.textContent = "Starting…"; button.classList.add("busy"); }
+      fetch(form.getAttribute("action"), {
+        method: "POST",
+        body: new URLSearchParams(),
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" }
+      }).then(function (response) {
+        if (response.ok) { window.location.href = response.url; return; }
+        return response.text().then(function (text) { throw new Error(text.trim() || "Run failed"); });
+      }).catch(function (error) {
+        if (button) { button.disabled = false; button.textContent = "Run job"; button.classList.remove("busy"); }
+        let note = form.parentElement.querySelector(".slm-run-error");
+        if (!note) {
+          note = document.createElement("p");
+          note.className = "error slm-run-error";
+          note.setAttribute("role", "alert");
+          form.before(note);
+        }
+        note.textContent = "Not started: " + error.message;
+      });
+    });
+  });
+})();
+
+// Break and delete progress: refresh the counts while any policy is still deleting copies. Text only, so edits stay.
+(function () {
+  const cells = document.querySelectorAll(".slm-breaking");
+  if (!cells.length) return;
+  const api = cells[0].dataset.api;
+  let wasActive = false;
+  function tick() {
+    fetch(api, { credentials: "same-origin" }).then(function (response) {
+      return response.ok ? response.json() : null;
+    }).then(function (list) {
+      if (!list) return setTimeout(tick, 5000);
+      let active = false;
+      cells.forEach(function (cell) {
+        const policy = list.find(function (p) { return String(p.ID) === cell.dataset.breakingPolicy; });
+        if (policy && policy.Breaking) {
+          cell.textContent = policy.Breaking;
+          const running = /· [1-9]\d* pending|· [1-9]\d* running/.test(policy.Breaking);
+          active = active || running;
+        }
+      });
+      if (active) { wasActive = true; setTimeout(tick, 5000); }
+      // Finished: reload for the new status and Purge button, unless a form section is open (edits would be lost).
+      else if (wasActive && !document.querySelector("details[open]")) window.location.reload();
+    }).catch(function () { setTimeout(tick, 5000); });
+  }
+  tick();
+})();
+
+// Purge removes the deleted policy's record for good.
+document.querySelectorAll("form.slm-purge").forEach(function (form) {
+  form.addEventListener("submit", function (event) {
+    if (!window.confirm("Purge this deleted policy? Its record and job history are removed; copies are not touched.")) event.preventDefault();
+  });
+});
+
+// Digest link: show the policy JSON pretty-printed in a dialog. The href still opens it in a tab without JS.
+(function () {
+  var dlg = document.getElementById("policy-json-dialog");
+  if (!dlg || !dlg.showModal) return;
+  var body = document.getElementById("policy-json-body");
+  var title = document.getElementById("policy-json-title");
+  document.getElementById("policy-json-close").addEventListener("click", function () { dlg.close(); });
+  document.querySelectorAll("a.slm-policy-json").forEach(function (a) {
+    a.addEventListener("click", function (event) {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return; // keep new-tab clicks
+      event.preventDefault();
+      title.textContent = a.title;
+      body.textContent = "Loading…";
+      dlg.showModal();
+      fetch(a.href, { credentials: "same-origin", headers: { Accept: "application/json" } })
+        .then(function (r) { return r.ok ? r.json() : r.text().then(function (t) { throw new Error(t.trim() || "HTTP " + r.status); }); })
+        .then(function (d) { body.textContent = JSON.stringify(d, null, 2); })
+        .catch(function (e) { body.textContent = "Could not load policy: " + e.message; });
+    });
+  });
+})();
+
+// Create job is a plain form post that can take a while on a large tree: show that it is running.
+(function () {
+  document.querySelectorAll("form[action$='/api/admin/slm/plans']").forEach(function (form) {
+    const button = form.querySelector("button[type=submit]");
+    form.addEventListener("submit", function () {
+      button.disabled = true;
+      button.textContent = "Running…";
+      button.classList.add("busy");
+    });
+    // Back navigation can restore the page as it was left.
+    window.addEventListener("pageshow", function (event) {
+      if (!event.persisted) return;
+      button.disabled = false;
+      button.textContent = "Create job";
+      button.classList.remove("busy");
+    });
+  });
+})();
+
+// The Performance tab reloads its figures while the page is visible.
+(function () {
+  const panel = document.getElementById("perf");
+  if (!panel) return;
+  let loading = false;
+  setInterval(function () {
+    if (document.hidden || loading) return;
+    loading = true;
+    fetch(panel.dataset.src, { credentials: "same-origin" }).then(function (response) {
+      // Signed out or no longer an admin: reload, which shows the right page.
+      if (response.status === 403) { window.location.reload(); return null; }
+      return response.ok ? response.text() : null;
+    }).then(function (html) {
+      if (html) panel.innerHTML = html;
+    }).catch(function () {}).then(function () { loading = false; });
+  }, 5000);
+})();
+
+// Progress and status of running policy jobs, and of "Rescan all mounts", reload while the page is visible.
+// Only those spans are replaced, so open error lists and row controls stay as they are.
+(function () {
+  const running = function () {
+    return Array.from(document.querySelectorAll("[data-job-status]")).some(function (el) { return el.textContent.trim().endsWith("Running"); });
+  };
+  let loading = false;
+  setInterval(function () {
+    if (document.hidden || loading || !running()) return;
+    loading = true;
+    fetch(window.location.href, { credentials: "same-origin" }).then(function (response) {
+      if (response.status === 403) { window.location.reload(); return null; }
+      return response.ok ? response.text() : null;
+    }).then(function (html) {
+      if (!html) return;
+      const fresh = new DOMParser().parseFromString(html, "text/html");
+      document.querySelectorAll("[data-job-progress], [data-job-status]").forEach(function (el) {
+        const key = el.hasAttribute("data-job-progress") ? "data-job-progress" : "data-job-status";
+        const next = fresh.querySelector("[" + key + '="' + el.getAttribute(key) + '"]');
+        if (next) el.innerHTML = next.innerHTML;
+      });
+    }).catch(function () {}).then(function () { loading = false; });
+  }, 5000);
 })();

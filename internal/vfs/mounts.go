@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -24,16 +25,21 @@ type Mount struct {
 	Scope     string // everyone | user:<name> | group:<name>
 	ReadOnly  bool
 	StorageID int64
+	SLMOnly   bool
 }
 
 // AddMount creates an admin-defined mount of a local directory at view path point.
 // scopeKind is "all", "user" or "group"; scopeName names the user or group.
 // shortcut: local directories only; S3 mounts arrive with the S3 backend (same table, kind s3).
-func (s *Service) AddMount(ctx context.Context, point, root, scopeKind, scopeName string, readOnly bool) error {
+func (s *Service) AddMount(ctx context.Context, point, root, scopeKind, scopeName string, readOnly, slmOnly bool) error {
 	if !filepath.IsAbs(root) {
 		return ErrInvalidMount
 	}
-	return s.addMount(ctx, point, "local", map[string]string{"Root": filepath.Clean(root)}, scopeKind, scopeName, readOnly)
+	base, sub := splitUserPath(filepath.ToSlash(filepath.Clean(root)))
+	if sub != "" && (base == "" || strings.HasSuffix(base, ":")) {
+		return ErrInvalidMount // {username} directly under the filesystem root would make the whole disk the storage
+	}
+	return s.addMount(ctx, point, "local", map[string]string{"Root": filepath.FromSlash(base)}, sub, scopeKind, scopeName, readOnly, slmOnly)
 }
 
 // S3Mount holds an S3-compatible bucket (AWS, MinIO, Ceph...). SecretKey is stored in the DB as-is
@@ -43,21 +49,23 @@ type S3Mount struct {
 	UseSSL, PathStyle                                      bool
 }
 
-func (s *Service) AddS3Mount(ctx context.Context, point string, m S3Mount, scopeKind, scopeName string, readOnly bool) error {
+func (s *Service) AddS3Mount(ctx context.Context, point string, m S3Mount, scopeKind, scopeName string, readOnly, slmOnly bool) error {
 	if strings.TrimSpace(m.Endpoint) == "" || strings.TrimSpace(m.Bucket) == "" || strings.ContainsAny(m.Endpoint, "/ ") {
 		return ErrInvalidMount // endpoint is host[:port], no scheme or path
 	}
-	return s.addMount(ctx, point, "s3", m, scopeKind, scopeName, readOnly)
+	var sub string
+	m.Prefix, sub = splitUserPath(strings.Trim(m.Prefix, "/"))
+	return s.addMount(ctx, point, "s3", m, sub, scopeKind, scopeName, readOnly, slmOnly)
 }
 
-func (s *Service) addMount(ctx context.Context, point, kind string, config any, scopeKind, scopeName string, readOnly bool) error {
+func (s *Service) addMount(ctx context.Context, point, kind string, config any, subpath, scopeKind, scopeName string, readOnly, slmOnly bool) error {
 	unlock, lerr := s.lock(ctx, metaLock)
 	if lerr != nil {
 		return lerr
 	}
 	defer unlock()
 	point = strings.Trim(strings.ReplaceAll(point, "\\", "/"), "/")
-	if point == "" || !validPath(point) || hidden(point) {
+	if point == "" || !validPath(point) || hidden(point) || !validSubpath(subpath, slmOnly) {
 		return ErrInvalidMount
 	}
 	uid, gid, err := s.scope(ctx, scopeKind, scopeName)
@@ -67,10 +75,10 @@ func (s *Service) addMount(ctx context.Context, point, kind string, config any, 
 	cfg, _ := json.Marshal(config)
 	return s.Files.DB.InTx(ctx, func(tx *db.Tx) error {
 		var sid int64
-		if err := tx.QueryRow(ctx, `INSERT INTO storages (kind, config) VALUES (?, ?) RETURNING id`, kind, string(cfg)).Scan(&sid); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO storages (kind, config, slm_only) VALUES (?, ?, ?) RETURNING id`, kind, string(cfg), slmOnly).Scan(&sid); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO mounts (storage_id, mount_point, user_id, group_id, read_only) VALUES (?, ?, ?, ?, ?)`, sid, point, uid, gid, readOnly)
+		_, err := tx.Exec(ctx, `INSERT INTO mounts (storage_id, mount_point, user_id, group_id, read_only, subpath) VALUES (?, ?, ?, ?, ?, ?)`, sid, point, uid, gid, readOnly, subpath)
 		return err
 	})
 }
@@ -100,7 +108,8 @@ func (s *Service) scope(ctx context.Context, scopeKind, scopeName string) (uid, 
 // UpdateMount changes where a mount appears, who sees it, whether it is read-only and its path:
 // the local folder, or the folder (prefix) inside an S3 bucket. Endpoint, bucket and keys stay: unmount and re-add to change them.
 // Files only in the old path leave the tree (they stay where they were). Shares and trash entries of those files stop working.
-func (s *Service) UpdateMount(ctx context.Context, id int64, point, path, scopeKind, scopeName string, readOnly bool) error {
+// slmOnly hides the mount from users; it is stored on the storage row.
+func (s *Service) UpdateMount(ctx context.Context, id int64, point, path, scopeKind, scopeName string, readOnly, slmOnly bool) error {
 	unlock, lerr := s.lock(ctx, metaLock)
 	if lerr != nil {
 		return lerr
@@ -135,16 +144,32 @@ func (s *Service) UpdateMount(ctx context.Context, id int64, point, path, scopeK
 		} else {
 			path = filepath.Clean(path)
 		}
+		var subpath string
+		if kind == "s3" {
+			path, subpath = splitUserPath(path)
+		} else {
+			var base string
+			base, subpath = splitUserPath(filepath.ToSlash(path))
+			if subpath != "" && (base == "" || strings.HasSuffix(base, ":")) {
+				return ErrInvalidMount
+			}
+			path = filepath.FromSlash(base)
+		}
+		if !validSubpath(subpath, slmOnly) {
+			return ErrInvalidMount
+		}
 		if old, _ := cfg[key].(string); old != path {
 			// A new path is a new storage: the old one's cached file rows would otherwise keep showing files that are no longer there.
 			// The old storage row stays, like after DeleteMount.
 			cfg[key] = path
 			b, _ := json.Marshal(cfg)
-			if err := tx.QueryRow(ctx, `INSERT INTO storages (kind, config) VALUES (?, ?) RETURNING id`, kind, string(b)).Scan(&sid); err != nil {
+			if err := tx.QueryRow(ctx, `INSERT INTO storages (kind, config, slm_only) VALUES (?, ?, ?) RETURNING id`, kind, string(b), slmOnly).Scan(&sid); err != nil {
 				return err
 			}
+		} else if _, err := tx.Exec(ctx, `UPDATE storages SET slm_only = ? WHERE id = ?`, slmOnly, sid); err != nil {
+			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE mounts SET storage_id = ?, mount_point = ?, user_id = ?, group_id = ?, read_only = ? WHERE id = ?`, sid, point, uid, gid, readOnly, id)
+		_, err := tx.Exec(ctx, `UPDATE mounts SET storage_id = ?, mount_point = ?, user_id = ?, group_id = ?, read_only = ?, subpath = ? WHERE id = ?`, sid, point, uid, gid, readOnly, subpath, id)
 		return err
 	})
 }
@@ -160,7 +185,7 @@ func (m Mount) ScopeKind() string {
 func (m Mount) ScopeName() string { _, n, _ := strings.Cut(m.Scope, ":"); return n }
 
 func (s *Service) Mounts(ctx context.Context) ([]Mount, error) {
-	rows, err := s.Files.DB.Query(ctx, `SELECT m.id, m.mount_point, st.kind, st.config, COALESCE('user:' || u.username, 'group:' || g.name, 'everyone'), m.read_only, m.storage_id
+	rows, err := s.Files.DB.Query(ctx, `SELECT m.id, m.mount_point, st.kind, st.config, COALESCE('user:' || u.username, 'group:' || g.name, 'everyone'), m.read_only, m.storage_id, st.slm_only, m.subpath
 		FROM mounts m JOIN storages st ON st.id = m.storage_id
 		LEFT JOIN users u ON u.id = m.user_id LEFT JOIN groups g ON g.id = m.group_id WHERE m.folder_id IS NULL ORDER BY m.mount_point`)
 	if err != nil {
@@ -170,12 +195,19 @@ func (s *Service) Mounts(ctx context.Context) ([]Mount, error) {
 	var out []Mount
 	for rows.Next() {
 		var m Mount
-		var cfg string
-		if err := rows.Scan(&m.ID, &m.Point, &m.Kind, &cfg, &m.Scope, &m.ReadOnly, &m.StorageID); err != nil {
+		var cfg, subpath string
+		if err := rows.Scan(&m.ID, &m.Point, &m.Kind, &cfg, &m.Scope, &m.ReadOnly, &m.StorageID, &m.SLMOnly, &subpath); err != nil {
 			return nil, err
 		}
 		var c struct{ Root, Endpoint, Bucket, Prefix string }
 		json.Unmarshal([]byte(cfg), &c) // never read SecretKey into anything shown to the UI
+		// Show a per-user mount as it was entered: the storage's folder plus the subpath.
+		if subpath != "" {
+			c.Prefix = path.Join(c.Prefix, subpath)
+			if m.Kind == "local" {
+				c.Root = filepath.Join(c.Root, filepath.FromSlash(subpath))
+			}
+		}
 		m.Where, m.Path = c.Root, c.Root
 		if m.Kind == "s3" {
 			m.Path = strings.Trim(c.Prefix, "/")
@@ -204,7 +236,7 @@ func (s *Service) DeleteMount(ctx context.Context, id int64) error {
 }
 
 // RescanMount re-reads a mount's whole tree from its storage and returns the folders read.
-func (s *Service) RescanMount(ctx context.Context, id int64) (int, error) {
+func (s *Service) RescanMount(ctx context.Context, id int64, progress ...func(dir string, files int)) (int, error) {
 	var sid int64
 	if err := s.Files.DB.QueryRow(ctx, `SELECT storage_id FROM mounts WHERE id = ?`, id).Scan(&sid); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -212,17 +244,32 @@ func (s *Service) RescanMount(ctx context.Context, id int64) (int, error) {
 		}
 		return 0, err
 	}
-	return s.Files.Rescan(ctx, sid)
+	return s.Files.Rescan(ctx, sid, progress...)
 }
 
-// RescanAll rescans every mount; it stops at the first failure and says which mount failed.
-func (s *Service) RescanAll(ctx context.Context) (folders int, err error) {
+// RescanProgress is where RescanAll is: Mount of Mounts, the folder just read and the totals so far.
+type RescanProgress struct {
+	Point, Dir     string
+	Mount, Mounts  int
+	Folders, Files int
+}
+
+// RescanAll rescans every mount, calling progress after every folder. It stops at the first failure and says
+// which mount failed.
+func (s *Service) RescanAll(ctx context.Context, progress ...func(RescanProgress)) (folders int, err error) {
 	ms, err := s.Mounts(ctx)
 	if err != nil {
 		return 0, err
 	}
-	for _, m := range ms {
-		n, err := s.RescanMount(ctx, m.ID)
+	at := RescanProgress{Mounts: len(ms)}
+	for i, m := range ms {
+		at.Point, at.Mount = m.Point, i+1
+		n, err := s.RescanMount(ctx, m.ID, func(dir string, files int) {
+			at.Dir, at.Folders, at.Files = dir, at.Folders+1, at.Files+files
+			for _, p := range progress {
+				p(at)
+			}
+		})
 		folders += n
 		if err != nil {
 			return folders, fmt.Errorf("mount %s: %w", m.Point, err)

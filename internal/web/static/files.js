@@ -61,7 +61,9 @@ async function request(method, url, headers = {}, body) {
     413: "This file is too large for the server.",
     507: "The server does not have enough storage space."
   };
-  throw new Error(messages[response.status] || `The operation failed (${response.status}). Please try again.`);
+  const error = new Error(messages[response.status] || `The operation failed (${response.status}). Please try again.`);
+  error.status = response.status;
+  throw error;
 }
 
 function childURL(name) {
@@ -74,6 +76,16 @@ function validName(name) {
 }
 
 const davPath = rel => manager.dataset.davUrl + rel.split("/").map(encodeURIComponent).join("/");
+
+function askUploadConflict(rel) {
+  const dialog = document.querySelector("#upload-conflict");
+  document.querySelector("#upload-conflict-path").textContent = rel;
+  dialog.returnValue = "cancel";
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue), { once: true });
+    dialog.showModal();
+  });
+}
 
 // items: [{file, rel}] with rel the path under the current folder; folders are created first (an existing folder is fine).
 async function uploadItems(items) {
@@ -88,6 +100,8 @@ async function uploadItems(items) {
   progress.hidden = false;
   setBusy(true);
   let completed = 0;
+  let skipped = 0;
+  let conflict;
   let currentName = "";
   try {
     const dirs = new Set();
@@ -102,16 +116,35 @@ async function uploadItems(items) {
     }
     for (const { file, rel } of items) {
       currentName = rel;
-      statusMessage.textContent = `Uploading ${completed + 1} of ${items.length}: ${rel}`;
-      await request("PUT", davPath(rel), {
-        "If-None-Match": "*",
-        "X-OC-MTime": String(Math.floor(file.lastModified / 1000))
-      }, file);
-      progress.value = ++completed;
+      statusMessage.textContent = `Uploading ${completed + skipped + 1} of ${items.length} (${skipped} skipped): ${rel}`;
+      const url = davPath(rel);
+      const headers = { "X-OC-MTime": String(Math.floor(file.lastModified / 1000)) };
+      // Avoid sending large files again. Conditional PUT still protects against races.
+      if (conflict === "skip" && (await fetch(url, { method: "HEAD", cache: "no-store" })).ok) {
+        progress.value = completed + ++skipped;
+        continue;
+      }
+      try {
+        await request("PUT", url, conflict === "overwrite" ? headers : { ...headers, "If-None-Match": "*" }, file);
+        completed++;
+      } catch (error) {
+        if (error.status !== 412 || conflict === "overwrite") throw error;
+        conflict ??= await askUploadConflict(rel);
+        if (conflict === "skip") {
+          skipped++;
+        } else if (conflict === "overwrite") {
+          await request("PUT", url, headers, file);
+          completed++;
+        } else {
+          if (completed) window.location.reload();
+          return;
+        }
+      }
+      progress.value = completed + skipped;
     }
     window.location.reload();
   } catch (error) {
-    showError(errorMessage, `Uploaded ${completed} of ${items.length} files. ${currentName}: ${error.message} Refresh to view changes.`);
+    showError(errorMessage, `Uploaded ${completed} of ${items.length} files. Skipped ${skipped}. ${currentName}: ${error.message} Refresh to view changes.`);
   } finally {
     setBusy(false);
     progress.hidden = true;
@@ -182,6 +215,8 @@ document.querySelector("#file-list")?.addEventListener("click", event => {
     toggleFavorite(row);
   } else if (button.dataset.action === "preview") {
     openPreview(row);
+  } else if (button.dataset.action === "info") {
+    openInfo(row);
   } else if (button.dataset.action === "share") {
     document.querySelector("#share-title").textContent = `Share “${row.dataset.name}”`;
     document.querySelector("#share-path").value = row.dataset.path;
@@ -193,6 +228,87 @@ document.querySelector("#file-list")?.addEventListener("click", event => {
     openDeleteDialog([row]);
   }
 });
+
+async function openInfo(row) {
+  const body = document.querySelector("#info-body");
+  const show = pairs => body.replaceChildren(...pairs.flatMap(([label, value]) => {
+    const term = document.createElement("dt");
+    const detail = document.createElement("dd");
+    term.textContent = label;
+    detail.textContent = value;
+    return [term, detail];
+  }));
+  document.querySelector("#info-title").textContent = row.dataset.name;
+  show([["Loading", "…"]]);
+  document.querySelector("#info-dialog").showModal();
+  try {
+    const response = await fetch(`${manager.dataset.infoUrl}?path=${encodeURIComponent(row.dataset.path)}`, { credentials: "same-origin" });
+    if (!response.ok) throw new Error(response.status);
+    show(await response.json());
+  } catch {
+    show([["Error", "Could not load the information."]]);
+  }
+}
+
+// The Versions link opens a dialog; without JavaScript it opens the versions page.
+const versionsDialog = document.querySelector("#versions-dialog");
+let versionsChanged = false;
+document.querySelector("#file-list")?.addEventListener("click", event => {
+  const link = event.target.closest("a[data-versions]");
+  if (!link) return;
+  event.preventDefault();
+  const row = link.closest("[data-file]");
+  document.querySelector("#versions-title").textContent = `Versions of “${row.dataset.name}”`;
+  document.querySelector("#versions-body").replaceChildren();
+  versionsDialog.showModal();
+  showVersions(row.dataset.path);
+});
+versionsDialog.addEventListener("close", () => { // a restore changed the file's size and time
+  if (versionsChanged) window.location.reload();
+});
+
+async function showVersions(path, done = "") {
+  const status = document.querySelector("#versions-status");
+  const body = document.querySelector("#versions-body");
+  const base = manager.dataset.versionsUrl;
+  status.textContent = "Loading…";
+  try {
+    const response = await fetch(`${base}/list?path=${encodeURIComponent(path)}`, { credentials: "same-origin" });
+    if (!response.ok) throw new Error(await response.text());
+    const versions = await response.json();
+    status.textContent = versions.length ? done : `${done} No older versions. A version is kept each time the file is overwritten.`.trim();
+    body.replaceChildren(...versions.map(version => {
+      const row = document.createElement("tr");
+      const cell = text => Object.assign(document.createElement("td"), { textContent: text });
+      const download = Object.assign(document.createElement("a"), { className: "button quiet", textContent: "Download", href: `${base}/download?path=${encodeURIComponent(path)}&version=${version.id}` });
+      const act = (label, action, className, question) => {
+        const button = Object.assign(document.createElement("button"), { type: "button", className, textContent: label });
+        button.addEventListener("click", async () => {
+          if (question && !window.confirm(question)) return;
+          button.disabled = true;
+          const reply = await fetch(`${base}/${action}`, {
+            method: "POST", credentials: "same-origin", headers: { "Accept": "application/json" },
+            body: new URLSearchParams({ path, version: version.id })
+          });
+          if (!reply.ok) {
+            status.textContent = `${label} failed: ${(await reply.text()).trim()}`;
+            button.disabled = false;
+            return;
+          }
+          if (action === "restore") versionsChanged = true;
+          showVersions(path, action === "restore" ? "Version restored." : "Version deleted.");
+        });
+        return button;
+      };
+      const actions = document.createElement("td");
+      actions.append(download, act("Restore", "restore", "quiet"), act("Delete", "delete", "quiet", `Delete the version of ${version.saved}? This cannot be undone.`));
+      row.append(cell(version.saved), cell(version.size), actions);
+      return row;
+    }));
+  } catch (error) {
+    status.textContent = `Could not load the versions. ${error.message}`.trim();
+  }
+}
 
 function openDeleteAll() {
   deleteAll = true;

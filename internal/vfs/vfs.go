@@ -5,10 +5,12 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path"
 	"sort"
@@ -65,6 +67,8 @@ type Service struct {
 	DAVLocks LockTable
 	// reserved is quota held by running transfers (reserve.go).
 	reserved reservations
+	// quotaLocks make each quota check and its hold one step, one lock per storage group (reserve.go).
+	quotaLocks [64]sync.Mutex
 	// refreshed: when the last Refresh reconcile of a folder began; guarded by refreshMu.
 	refreshMu sync.Mutex
 	refreshed map[int64]time.Time
@@ -141,11 +145,12 @@ type root struct {
 // so the most specific root wins in statWithRoots. Duplicate mount points keep the first row.
 func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 	rows, err := s.Files.DB.Query(ctx, validSharesCTE+`
-		SELECT 'm' || MIN(m.id), m.mount_point, m.storage_id, '', 0, MAX(CASE WHEN m.read_only THEN 1 ELSE 15 END), 0
-		  FROM mounts m
-		 WHERE (m.user_id IS NULL AND m.group_id IS NULL) OR m.user_id = ?
-		    OR m.group_id IN (SELECT group_id FROM group_members WHERE user_id = ?)
-		 GROUP BY m.mount_point, m.storage_id
+		SELECT 'm' || MIN(m.id), m.mount_point, m.storage_id, m.subpath, 0, MAX(CASE WHEN m.read_only THEN 1 ELSE 15 END), 0
+		  FROM mounts m JOIN storages st ON st.id = m.storage_id
+		 WHERE (NOT st.slm_only OR EXISTS (SELECT 1 FROM users debug_admin WHERE debug_admin.id = ? AND debug_admin.is_admin))
+		   AND ((m.user_id IS NULL AND m.group_id IS NULL) OR m.user_id = ?
+		    OR m.group_id IN (SELECT group_id FROM group_members WHERE user_id = ?))
+		 GROUP BY m.mount_point, m.storage_id, m.subpath
 		UNION ALL
 		SELECT 's' || sh.id, sh.target_name, f.storage_id, f.path, sh.owner_id, sh.permissions, f.id
 		  FROM shares sh JOIN filecache f ON f.id = sh.file_id
@@ -154,7 +159,7 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 		   AND (sh.parent_share_id IS NULL OR sh.id IN (SELECT id FROM valid))
 		   AND (sh.recipient_user_id = ?
 		    OR sh.recipient_group_id IN (SELECT group_id FROM group_members WHERE user_id = ?))
-		 ORDER BY 1`, time.Now().Unix(), u.ID, u.ID, u.ID, time.Now().Unix(), u.ID, u.ID)
+		 ORDER BY 1`, time.Now().Unix(), u.ID, u.ID, u.ID, u.ID, time.Now().Unix(), u.ID, u.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -186,6 +191,14 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 	}
 	kept := out[:0]
 	for _, r := range out {
+		if strings.HasPrefix(r.key, "m") && r.physical != "" {
+			// Usernames are a safe charset that cannot start with '.', so this stays inside the storage.
+			r.physical = strings.ReplaceAll(r.physical, userVar, u.Username)
+			if err := s.makeUserFolder(ctx, r.sid, r.physical); err != nil {
+				slog.Warn("per-user mount skipped", "mount", r.point, "user", u.Username, "err", err)
+				continue
+			}
+		}
 		e, err := s.Files.Get(ctx, r.sid, r.physical)
 		if errors.Is(err, files.ErrNotExist) {
 			continue // shared file vanished from disk; the share stays until its owner removes it
@@ -297,13 +310,28 @@ func (s *Service) children(ctx context.Context, u *users.User, p string, cached 
 	seen := map[string]bool{}
 	for _, entry := range entries {
 		vp := path.Join(p, entry.Name)
-		child, err := s.statWithRoots(ctx, u, vp, roots)
-		if err != nil {
-			return nil, nil, err
+		needsResolve := hidden(entry.Path)
+		for _, r := range roots {
+			if r.point == vp || beneath(r.point, vp) {
+				needsResolve = true
+				break
+			}
+		}
+		var child *Node
+		if needsResolve {
+			child, err = s.statWithRoots(ctx, u, vp, roots)
+			if err != nil {
+				return nil, nil, err
+			}
+		} else {
+			copy := *entry
+			copy.Name = path.Base(vp)
+			child = &Node{Entry: &copy, ViewPath: vp, Permissions: n.Permissions, OwnerID: n.OwnerID, ShareID: n.ShareID}
 		}
 		seen[vp] = true
 		out = append(out, child)
 	}
+	addedRoot := false
 	for _, r := range roots {
 		if parent(r.point) == p && !seen[r.point] {
 			child, err := s.statWithRoots(ctx, u, r.point, roots)
@@ -312,9 +340,12 @@ func (s *Service) children(ctx context.Context, u *users.User, p string, cached 
 			}
 			out = append(out, child)
 			seen[r.point] = true
+			addedRoot = true
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Entry.Name < out[j].Entry.Name })
+	if addedRoot {
+		sort.Slice(out, func(i, j int) bool { return out[i].Entry.Name < out[j].Entry.Name })
+	}
 	// Reconciliation changed metadata; return the refreshed parent and root ETags.
 	fresh, err := s.stat(ctx, u, p)
 	if cached && err == nil && fresh.Entry.ID != n.Entry.ID {
@@ -450,8 +481,12 @@ func (s *Service) rawRemaining(ctx context.Context, sid, previous int64) (int64,
 	}
 	if owner == 0 { // not a home: external mounts have no quota, a group folder has its own
 		var q int64
-		if err := s.Files.DB.QueryRow(ctx, `SELECT quota FROM group_folders WHERE storage_id = ?`, sid).Scan(&q); err != nil || q < 0 {
-			return -1, nil
+		err := s.Files.DB.QueryRow(ctx, `SELECT quota FROM group_folders WHERE storage_id = ?`, sid).Scan(&q)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && q < 0) {
+			return -1, nil // no group quota
+		}
+		if err != nil {
+			return -1, err // unknown quota: refuse rather than write unlimited
 		}
 		root, err := s.Files.Get(ctx, sid, "")
 		if err != nil {
@@ -512,17 +547,13 @@ func (s *Service) put(ctx context.Context, u *users.User, p string, body io.Read
 	if par.Permissions&permission == 0 || (old != nil && old.Permissions&Update == 0) {
 		return nil, false, ErrForbidden
 	}
-	remaining, err := s.remaining(ctx, par.Entry.StorageID, previous)
+	remaining, release, err := s.holdWrite(ctx, par.Entry.StorageID, previous, size)
 	if err != nil {
 		return nil, false, err
 	}
+	defer release()
 	if remaining >= 0 {
-		if size > remaining {
-			return nil, false, ErrQuota
-		}
 		body = &quotaReader{reader: body, remaining: remaining}
-	} else if remaining != -1 {
-		return nil, false, ErrQuota
 	}
 	_, created, err := s.Files.Put(ctx, par.Entry.StorageID, physicalChild(par, p), body, size, mtime, checksum)
 	if err != nil {

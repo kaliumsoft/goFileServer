@@ -144,17 +144,6 @@ func s3Err(err error) error {
 
 func (s *S3) Close() error { return nil }
 
-func mtimeOf(userMeta map[string]string, lastMod time.Time) time.Time {
-	for _, k := range []string{"Mtime", "X-Amz-Meta-Mtime", "mtime"} {
-		if v, ok := userMeta[k]; ok {
-			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-				return time.Unix(n, 0)
-			}
-		}
-	}
-	return lastMod
-}
-
 func (s *S3) Stat(ctx context.Context, p string) (Info, error) {
 	k, err := s.key(p)
 	if err != nil {
@@ -165,7 +154,7 @@ func (s *S3) Stat(ctx context.Context, p string) (Info, error) {
 	}
 	oi, err := s.c.StatObject(ctx, s.bucket, k, minio.StatObjectOptions{})
 	if err == nil {
-		return Info{Name: path.Base(k), Size: oi.Size, MTime: mtimeOf(oi.UserMetadata, oi.LastModified)}, nil
+		return Info{Name: path.Base(k), Size: oi.Size, MTime: oi.LastModified}, nil
 	}
 	if s3Err(err) != fs.ErrNotExist {
 		return Info{}, err
@@ -211,7 +200,7 @@ func (s *S3) List(ctx context.Context, dir string) ([]Info, error) {
 		if strings.HasSuffix(n, "/") {
 			out = append(out, Info{Name: strings.TrimSuffix(n, "/"), IsDir: true, MTime: o.LastModified})
 		} else {
-			out = append(out, Info{Name: n, Size: o.Size, MTime: mtimeOf(o.UserMetadata, o.LastModified)})
+			out = append(out, Info{Name: n, Size: o.Size, MTime: o.LastModified})
 		}
 	}
 	if len(out) == 0 && dir != "" {
@@ -337,8 +326,8 @@ func (s *S3) Copy(ctx context.Context, from, to string) error {
 		return fs.ErrNotExist
 	}
 	for _, k := range keys {
-		// shortcut: single CopyObject call, limited to 5 GiB per object; use ComposeObject if larger files appear.
-		info, err := s.c.CopyObject(ctx,
+		// ComposeObject is CopyObject for objects up to 5 GiB and a multipart server-side copy above that.
+		info, err := s.c.ComposeObject(ctx,
 			minio.CopyDestOptions{Bucket: s.bucket, Object: tk + strings.TrimPrefix(k, fk)},
 			minio.CopySrcOptions{Bucket: s.bucket, Object: k})
 		if err != nil {

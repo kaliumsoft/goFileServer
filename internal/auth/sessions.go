@@ -65,7 +65,7 @@ func (a *Auth) Sessions(r *http.Request, u *users.User) ([]SessionInfo, error) {
 	rows.Close()
 	var out []SessionInfo
 	for _, x := range all {
-		if _, err := a.KV.Get(r.Context(), "sess:"+x.hash); err != nil {
+		if x.Created < time.Now().Add(-sessionTTL).Unix() {
 			a.Users.DB.Exec(r.Context(), `DELETE FROM sessions WHERE id = ?`, x.ID)
 			continue
 		}
@@ -88,7 +88,6 @@ func (a *Auth) RevokeSession(ctx context.Context, u *users.User, id int64) error
 	if err != nil {
 		return sql.ErrNoRows
 	}
-	a.KV.Delete(ctx, "sess:"+h)
 	_, err = a.Users.DB.Exec(ctx, `DELETE FROM sessions WHERE id = ?`, id)
 	return err
 }

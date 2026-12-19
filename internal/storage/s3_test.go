@@ -63,7 +63,8 @@ func TestS3Live(t *testing.T) {
 	}
 	mt := time.Unix(1700000000, 0)
 	data := []byte("0123456789")
-	if i, err := b.Write(ctx, "d/sub/f.txt", bytes.NewReader(data), -1, mt); err != nil || i.Size != 10 || !i.MTime.Equal(mt) {
+	// The backend's own time, not the client's: a listing on AWS can only report that one.
+	if i, err := b.Write(ctx, "d/sub/f.txt", bytes.NewReader(data), -1, mt); err != nil || i.Size != 10 || time.Since(i.MTime) > time.Minute {
 		t.Fatalf("write: %+v %v", i, err)
 	}
 	if i, err := b.Stat(ctx, "d"); err != nil || !i.IsDir {
@@ -91,7 +92,7 @@ func TestS3Live(t *testing.T) {
 	if err := b.Copy(ctx, "d", "c"); err != nil {
 		t.Fatal(err)
 	}
-	if i, err := b.Stat(ctx, "c/sub/f.txt"); err != nil || i.Size != 10 || !i.MTime.Equal(mt) {
+	if i, err := b.Stat(ctx, "c/sub/f.txt"); err != nil || i.Size != 10 || time.Since(i.MTime) > time.Minute {
 		t.Fatalf("copy: %+v %v", i, err)
 	}
 	if err := b.Rename(ctx, "c", "r"); err != nil {
@@ -119,5 +120,40 @@ func TestListableName(t *testing.T) {
 		if listableName(n) != want {
 			t.Errorf("listableName(%q) = %v, want %v", n, !want, want)
 		}
+	}
+}
+
+// zeros is an endless reader of zero bytes, for objects too big to hold in memory.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+// TestS3CopyOver5GiB covers the server-side copy of an object past S3's single-copy limit. It moves 5 GiB, so it
+// runs only when NCCLONE_TEST_S3_BIG is set (with NCCLONE_TEST_S3).
+func TestS3CopyOver5GiB(t *testing.T) {
+	cfg := os.Getenv("NCCLONE_TEST_S3")
+	if cfg == "" || os.Getenv("NCCLONE_TEST_S3_BIG") == "" {
+		t.Skip("NCCLONE_TEST_S3 and NCCLONE_TEST_S3_BIG not set")
+	}
+	var c s3Config
+	if err := json.Unmarshal([]byte(cfg), &c); err != nil {
+		t.Fatal(err)
+	}
+	c.Prefix += "/big" + time.Now().Format("150405.000000")
+	b, err := NewS3(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	defer b.Remove(ctx, "")
+	const size = 5<<30 + 1<<20
+	if _, err := b.Write(ctx, "d/big.iso", io.LimitReader(zeros{}, size), size, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Copy(ctx, "d", "c"); err != nil {
+		t.Fatalf("copy over 5 GiB: %v", err)
+	}
+	if i, err := b.Stat(ctx, "c/big.iso"); err != nil || i.Size != size {
+		t.Fatalf("copied object: %+v %v", i, err)
 	}
 }

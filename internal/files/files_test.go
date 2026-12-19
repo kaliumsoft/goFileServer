@@ -214,10 +214,14 @@ func TestOpenFallsBackToNewestVerifiedReplicaWithoutStaleReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := sha256.Sum256([]byte("fresh"))
+	entry, err := s.Get(ctx, source, "note.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var generation int64
 	if err := d.InTx(ctx, func(tx *db.Tx) error {
 		if err := tx.QueryRow(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path)
-			VALUES (5, ?, 1, 'ready', ?, 'note.txt') RETURNING id`, hex.EncodeToString(digest[:]), source).Scan(&generation); err != nil {
+			VALUES (5, ?, ?, 'ready', ?, 'note.txt') RETURNING id`, hex.EncodeToString(digest[:]), entry.MTime, source).Scan(&generation); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO slm_copies (generation_id, storage_id, object_key, object_version, role, state, verified_at, method)
@@ -250,9 +254,40 @@ func TestOpenFallsBackToNewestVerifiedReplicaWithoutStaleReads(t *testing.T) {
 	if err := d.QueryRow(ctx, `SELECT state FROM slm_copies WHERE generation_id = ? AND storage_id = ?`, generation, corrupt).Scan(&corruptState); err != nil || corruptState != "quarantined" {
 		t.Fatalf("corrupt replica state = %q, err=%v", corruptState, err)
 	}
+	// Too big for the cache: the replica is streamed from its storage, not held in memory.
+	s.readCache = newReadCache(2)
+	large, err := s.Open(ctx, source, "note.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err = io.ReadAll(large)
+	large.Close()
+	if _, buffered := large.(*memoryFile); buffered || err != nil || string(content) != "fresh" {
+		t.Fatalf("large fallback: buffered=%v content=%q err=%v", buffered, content, err)
+	}
+	// A saved version that is not the indexed one is refused.
+	if _, err := d.Exec(ctx, `UPDATE filecache SET mtime = mtime + 1 WHERE storage_id = ? AND path = 'note.txt'`, source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Open(ctx, source, "note.txt"); err == nil {
+		t.Fatal("served an older version as the current file")
+	}
+	if _, err := d.Exec(ctx, `UPDATE filecache SET mtime = mtime - 1 WHERE storage_id = ? AND path = 'note.txt'`, source); err != nil {
+		t.Fatal(err)
+	}
+	// Same size and time but another ETag is another version.
+	if _, err := d.Exec(ctx, `UPDATE slm_generations SET source_etag = 'other' WHERE id = ?`, generation); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Open(ctx, source, "note.txt"); err == nil {
+		t.Fatal("served a version with another ETag")
+	}
+	if _, err := d.Exec(ctx, `UPDATE slm_generations SET source_etag = '' WHERE id = ?`, generation); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.InTx(ctx, func(tx *db.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO slm_generations (size, sha256, created_at, state, source_storage_id, source_path)
-			VALUES (5, '', 2, 'ready', ?, 'note.txt')`, source)
+			VALUES (5, '', ?, 'ready', ?, 'note.txt')`, entry.MTime, source)
 		return err
 	}); err != nil {
 		t.Fatal(err)

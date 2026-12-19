@@ -31,15 +31,11 @@ func slmCmd(cfgPath string, args []string, out io.Writer) error {
 		if err := d.Migrate(context.Background()); err != nil {
 			return err
 		}
-		fs, err := files.New(context.Background(), d, cfg.DataDir)
+		n, err := slm.CleanupOrphans(context.Background(), d)
 		if err != nil {
 			return err
 		}
-		n, err := slm.CleanupOrphans(context.Background(), d, fs)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "removed %d orphan replicas\n", n)
+		fmt.Fprintf(out, "pruned %d finished orphan jobs\n", n)
 		return nil
 	}
 	if len(args) >= 1 && args[0] == "recover" {
@@ -110,16 +106,20 @@ func slmPolicy(cfgPath string, args []string, out io.Writer) error {
 		action := fs.String("action", "", "policy action")
 		glob := fs.String("glob", "", "filename glob")
 		prefix := fs.String("prefix", "", "path prefix")
+		destination := fs.Int64("destination-storage-id", 0, "SLM-only destination storage ID")
+		destinationPrefix := fs.String("destination-prefix", "", "subdirectory inside destination storage")
 		size := fs.Int64("size-gte", 0, "minimum size")
 		priority := fs.Int("priority", 0, "policy priority")
 		grace := fs.Int("grace-days", 14, "retirement grace after last access")
+		autoRecover := fs.Bool("auto-recover", false, "restore a mirrored file to its source path when it is missing and its replica verifies")
+		trashDays := fs.Int("trash-days", 30, "mirror: days to keep copies of deleted files; -1 none, 0 for good")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		if *action == "" {
 			return errors.New("-action is required")
 		}
-		p, err := slm.SavePolicy(ctx, d, slm.Policy{Action: *action, Glob: *glob, PathPrefix: *prefix, SizeGTE: *size, Priority: *priority, GraceDays: *grace})
+		p, err := slm.SavePolicy(ctx, d, slm.Policy{Action: *action, Glob: *glob, PathPrefix: *prefix, DestinationID: *destination, DestinationPrefix: *destinationPrefix, SizeGTE: *size, Priority: *priority, GraceDays: *grace, AutoRecover: *autoRecover, TrashDays: *trashDays})
 		if err != nil {
 			return err
 		}

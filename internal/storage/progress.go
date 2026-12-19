@@ -32,8 +32,9 @@ func Report(ctx context.Context, bytes int64) {
 type syncKey struct{}
 
 const (
-	SmallFile  = 1 << 20 // files up to this size skip their own fsync inside a batch
-	batchFiles = 64      // a batch is flushed after this many files
+	SmallFile  = 1 << 20  // files up to this size are copied in parallel by directory copies
+	BatchMax   = 50 << 20 // files up to this size skip their own fsync inside a batch
+	batchFiles = 64       // a batch is flushed after this many files
 )
 
 type syncItem struct {
@@ -84,7 +85,7 @@ func (b *SyncBatch) flush() error {
 // batchFor is the batch Write may defer its fsync into, or nil for the normal per-file fsync.
 func batchFor(ctx context.Context, size int64) *SyncBatch {
 	b, _ := ctx.Value(syncKey{}).(*SyncBatch)
-	if b == nil || size < 0 || size > SmallFile {
+	if b == nil || size < 0 || size > BatchMax {
 		return nil
 	}
 	return b

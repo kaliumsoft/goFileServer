@@ -1,210 +1,167 @@
 # Handover — ncclone
 
 Read this first. Then read `docs/DESIGN.md` (architecture) and `README.md` (how to run).
-Last updated: 2026-12-16.
+Last updated: 2026-12-18. The long change log up to that date is in git: `git show 136e455:docs/HANDOVER.md`.
 
 ## Current state
-- Release 0.0.12 published from squash commit 24ca966 (#16). Docker smoke test passed. Ansible pins ghcr.io/mbartsch/gofileserver:0.0.12. Deployment pending.
-- Unreadable folders no longer fail a listing. `files.walk` skips a subfolder that cannot be listed (permission denied): it is cached empty and queued (`Service.skipped`). The janitor calls `RetrySkipped` every 15 minutes, which reconciles queued folders and drops them once readable. Only reconcile and first-Get walks skip; lifecycle verification still fails strictly (`walk` with nil `skipped`). Test `skip_test.go`.
-- WebDAV accepts rclone byte ranges alongside numbered chunks. Finalization checks each inclusive range against the staged bytes from offset zero and rejects mixed formats.
-- Dependabot alert #1 (GHSA-fpmh-frq8-7rj8) is addressed by upgrading the indirect dependency `github.com/klauspost/compress` from v1.19.2 to v1.20.2, which fixes a zstd decoder panic.
-- Tracing for slow requests: `vfs.lock.wait` span (only when a request queues for path locks), `vfs.put.body` and `dav.upload.chunk.body` spans (bytes read from the client), and `http.request.depth` / `http.request.body.declared_size` attributes on every request span. Tempo data from the last 7 days showed PUT/MKCOL/PROPFIND tails (up to 48 s) outside the `dav files` handler; these spans show whether the time is lock wait or the client upload. Not yet checked against live traces.
-- SQLite to PostgreSQL migration: `ncclone -config FILE db migrate-sqlite -from PATH [-dry-run]` (`cmd/ncclone/dbcmd.go`, `internal/db/migrate.go`). One PostgreSQL transaction: copy every table, then check row count and an order-independent content digest per table against the source. Commit only when all match; `-dry-run` rolls back. The SQLite file (and -wal/-shm) is renamed to `.migrated-<timestamp>` only after commit. Refuses a target that already has rows. Stop the server first. Tested on PostgreSQL with a real SQLite source (dry run, commit, re-run refused). Not yet run against the live server data.
-- `activity: false` (top-level config, default true) stops recording Activity page events; existing rows stay. `vfs.Service.NoActivity` is set at startup.
-- `fsync: false` (top-level config, default true) skips fsync of stored files: faster PUTs, but a file acknowledged before a crash can be lost. `storage.SetFsync` is set at startup. Batching PUT fsyncs was not done: each file needs its own fsync, and a shared batch does not shorten a single PUT. Uncommitted.
-- First-start guard (`cmd/ncclone/startguard.go`): with `database.driver: postgres`, if `DataDir/ncclone.db` exists and PostgreSQL has no schema, startup and `user` commands refuse before writing anything. Uncommitted.
-- Startup log (`listening`) carries `version` and `commit`. Docker and Release set them with `-X main.version` / `-X main.commit` build args; a plain `go build` falls back to the VCS revision (`cmd/ncclone/version.go`). Uncommitted.
-- SLM phase 1 implementation: `files.Service.Open` is the common content-reader seam, and DAV, ZIP, shared-link downloads, thumbnails and version reads use it. Migration 011 adds generations, refs, copies and access buckets for SQLite and PostgreSQL. `slm.observe: true` records successful current-file reads; it moves no bytes. Managed placement and policy execution remain pending.
-- SLM phase 2 implementation is merged on `devel/v1.0.0`: migrations 012–015 add durable jobs, source metadata, manifest events and multipart checkpoints. The opt-in worker verifies full destination size and SHA-256 read-back before publishing replicas. `ncclone slm manifest export` writes atomic checksummed snapshots; `ncclone slm recover` validates or restores SLM metadata into an empty SQLite database. Lease recovery, stale fencing and terminal multipart cleanup are tested. Reads still use the primary and source deletion remains disabled. Real S3-provider evidence is still pending.
-- SLM phase 3 is merged on `devel/v1.0.0`: PRs #31, #32 and #34 enqueue configured mirrors, recover durable backlogs and fail over reads only to verified copies of the newest generation. A missing verified copy fails closed rather than serving stale data. Source deletion remains disabled.
-- SLM phases 4 and 5 are complete on `devel/v1.0.0`: PRs #36, #40, #50, #52, #53 and #54 add persisted policy evaluation, nested selectors, CLI previews and approvals, durable pins, and minimum verified-copy constraints. PRs #37, #43, #51 and #55 add guarded tiering, transparent verified-replica reads, policy-selected tier jobs, approval-bound retirement, and a test proving physical cutover preserves file identity and reads through the replica. Automatic destructive retirement remains disabled; explicit approved retirement is required. Phase 6 reverse gates are complete in PRs #38, #41, #45, #46, #47 and #48, including guarded live S3 coverage when `NCCLONE_TEST_S3` is configured.
-- SLM phase 8 is complete on `devel/v1.0.0`: PRs #57 and #58 add an administrator dashboard and guarded JSON API for policy save, preview and approval, reusing the persisted evaluator. CLI controls remain in PR #52. Dashboard and API require an administrator session; destructive actions remain approval-bound. Full verification: 236 SQLite tests and `go vet ./...`.
-- SLM phase 7 is complete on `devel/v1.0.0`: PR #60 adds a bounded 64 MiB generation-scoped LRU for verified replica reads, seekable partial reads, and explicit cached-generation promotion back to the source path. Tests prove eviction and generation isolation. The cache is process-local and its limit is currently fixed.
-- SLM phase 9 adds bounded `ncclone.slm.jobs` and `ncclone.slm.bytes` OpenTelemetry metrics. Alerting, provider budgets, and exhaustion notifications remain collector/monitoring responsibilities; no paths, users, storage IDs, or object keys become metric labels.
-- SLM phase 10 documents deferred capabilities and prioritization. Encryption, key management, immutability, filesystem integration, independent workers, point-in-time recovery, credential separation, audit retention, compression, and deduplication remain outside the supported contract pending separate design and approval.
-- Crash-recovery coverage reopens SQLite and PostgreSQL across claim, multipart checkpoint, lease reclaim, stale completion, and terminal completion transitions. `TestQueueStateSurvivesProcessRestart`, `TestManifestRestoreAfterOriginalPostgresDatabaseLoss`, and `TestMixedTierReverseCutoverDetachesOldSources` pass against PostgreSQL. `TestWorkerLiveS3AfterDatabaseRestart` closes and reopens the SQLite database before completing a live S3 copy; it passes in 0.75 s.
-- Outage/corruption coverage now rejects a source SHA-256 mismatch without publishing a copy, preserves retryability, and succeeds after source repair. Replica reads quarantine corrupt verified bytes and fail over to a healthy replica. Credential denial, network interruption, and storage exhaustion are covered. Workers automatically enqueue a durable repair job for quarantined replicas.
-- Live S3 outage coverage now tests invalid credentials and an unreachable endpoint; both preserve pending jobs and publish no copy. The current guarded live run passed against PostgreSQL: multipart upload (3.26 s), outage cases, and reverse materialization (1.22 s). Disk-exhaustion testing is VM-only: use an isolated disposable filesystem, never the shared host or workspace root.
-- Added VM-gated `TestWorkerDiskExhaustionLeavesJobRetryable`; run with `NCCLONE_TEST_DISK_DIR=/mnt/ncclone-test go test -count=1 ./internal/slm -run TestWorkerDiskExhaustionLeavesJobRetryable` on a disposable small filesystem. It expects `ENOSPC`, pending job state, and no published copy.
-- Disk exhaustion test passed in isolated Docker tmpfs (`--tmpfs /mnt/ncclone-test:rw,size=16m`, repository mounted read-only) and in disposable VM `192.168.98.163` using bubblewrap with a dedicated 16 MiB `/mnt` tmpfs and read-only test binary. Quarantine and automatic repair tests now pass.
-- Concurrent/client gate evidence: the focused race suite passes 120 tests on SQLite and PostgreSQL across files, VFS, DAV and client command packages. The full SQLite and PostgreSQL suites pass 246 tests each. Built-in HTTP client flow passes. `NCCLONE_NEXTCLOUDCMD=nextcloudcmd go test -count=1 ./cmd/ncclone -run TestDesktopSync` passes with Nextcloud client 4.0.6 on VM `192.168.98.163`. Firefox WebDriver walkthrough passes login and authenticated administrator-page navigation.
-- Policy/deletion gate implementation: configurable policy grace days now guard approved retirement. Recent access uses the configured 14-day grace; missing access history uses a conservative 31-day grace. Exact-boundary and integration tests pass on SQLite and PostgreSQL. CLI and administrator API accept `grace_days`. `TestTierSchedulerLiveS3` passes verified provider-backed tier scheduling. Firefox WebDriver reaches `/admin?tab=slm` and detects the policy form and grace-days control. Policy forms now redirect after save, require exactly one glob or path prefix, support inline edits, and allow removal of pending previews; approved previews remain protected.
-- Database-loss/reversal gate: checksummed, idempotent and atomic manifest restore passes full SQLite and PostgreSQL suites. Disposable SQLite and PostgreSQL databases are removed and recreated before manifest restore. `TestExecuteReversePlanLiveS3` passes. Mixed-tier cutover now verifies two sources, target reads, and old-source detachment. Scale and detachment evidence is recorded; the 10 TB requirement was removed from Project 10 scope.
-- Scale gate: added `BenchmarkCachedChildrenScale`, configurable with `NCCLONE_BENCH_FILES`, `NCCLONE_BENCH_PG`, `NCCLONE_BENCH_PARALLEL` and `NCCLONE_BENCH_ROOT`. A 1,000-file SQLite smoke run reports 2.80 ms/listing; PostgreSQL reports 5.01 ms/listing; parallel SQLite reports 2.93 ms/listing and parallel PostgreSQL 4.81 ms/listing. A 1,000,000-entry disposable-VM run reports 1.61 s/listing, 394 MiB allocations and 5,000,093 allocations. A repeat 1,000,000-entry run using `/run/media/vboxuser/Samples` reports 1.23 s/listing; its generated subdirectory was removed and the mount returned to 1.1 TB free. VM limits were 4 CPUs, 3.3 GiB RAM, no swap, and 25 GiB disk with 16 GiB free. Live S3 multipart coverage passes a 16 MiB object in 2.85 s; live S3 reverse materialization passes in 0.69 s. Queue restart, corrupt-source retry and quarantined-replica repair pass both databases. Project 10 no longer requires a 10 TB run.
-- CI no longer builds or tests the Docker image (`docker` job removed from `ci.yml`, by request). `scripts/test-docker.sh` is still run by hand. Release builds the image without a test step, so run `scripts/test-docker.sh` before tagging.
-- The web file browser uses filecache without reconciliation when a path lock is busy. External changes may appear on a later refresh. WebDAV still waits for the lock.
-- WebDAV and file browser errors log at debug level when both the request and the operation report cancellation.
-- App password revocation in Account and Admin and session sign-out in Account use quiet buttons so the red labels remain readable.
-- Shares and Account use admin-style section tabs. Outgoing shares expand for link access and permission changes. The new share form opens for prefilled paths, errors and empty lists.
-- Security audit run-1 (`/home/mbartsch/security-audit-skill/goFileServer/run-1/FINAL-REPORT.md`): all high, medium and low findings are fixed on branch `audit-run-1-fixes` (PR #3), not yet merged. Regression tests are in `audit_fixes_test.go` files (auth, users, vfs, storage, cmd/ncclone) and the existing web/dav tests were updated where behaviour changed.
-- Migration `010_identity_admin_expiry` (both dialects) adds `identities.admin_until`.
-- Cross-storage moves lock both storages in id order before the commit (`files/lifecycle.go` `commitTransfer`); this fixed a Postgres deadlock seen in CI.
-- Verification at handover: `go test -count=1 ./...` passes 246 tests on SQLite and PostgreSQL; `go vet ./...` passes. Crash-recovery tests cover claim, multipart checkpoints, lease reclaim, stale fencing, terminal completion, idempotent manifest restore, atomic rollback of failed restore and replacement of orphaned destination bytes. Replica corruption is quarantined, healthy-replica fallback works, and workers automatically enqueue repair jobs. Live S3 tests `TestWorkerMultipartLive` and `TestExecuteReversePlanLiveS3` pass. CI passes `go test -race -count=1 ./...` on Linux for the merged Phase 7/8 PRs. Power-loss fault injection remains a release gate. One disposable PostgreSQL attempt hit container storage exhaustion; rerun against the existing PostgreSQL service passed.
-- Review fixes applied (last review of the working tree): `CheckWritable` and writes skip the path lookup when no WebDAV lock exists (`LockTable.Empty`, `keyIfLocked`); `Delete` and `Move` return lookup errors instead of ignoring them; chunk staging totals are cached and walked at most once a second, PUTs add their own chunks (`stagedUsage`, `noteStaged`, test `staged_usage_test.go`); login attempt locks widened to 1024 buckets, with a shortcut note that bcrypt runs under the lock.
-- Admin Storage Lifecycle UI polish: grouped policy creation, explicit approval/safety messaging, readable status badges, action hierarchy, and mobile-safe policy table scrolling. Browser visual verification remains pending.
-- SLM policies now persist source scope (`any`, `home`, or `storage`) and one destination storage ID; previews filter `home` against user home storages and the Admin form displays both scopes. Policy execution wiring still needs to consume the persisted destination.
-- SLM execution is now wired for approved mirror/tier previews: approval enqueues durable copy jobs using the policy destination, and the worker verifies them. Admin shows queued/running/done/failed counts and up to five job errors. Structured logs include job, source path, destination storage/object, action, state, attempt, and error.
-- Mirror policy selectors: empty prefix and empty glob mean all files; prefix alone selects a subtree; glob alone selects filenames; both selectors are rejected. A mirror skips enqueueing when a verified destination copy already exists for the same source path.
-- Disposable VM `192.168.98.163` runs `/home/vboxuser/ncclone-vm/ncclone-vm` with `/home/vboxuser/browser-manual.yaml`, `slm.worker: true`, and `NCCLONE_SLM_TIME_SCALE=288` (one policy day equals five real minutes). Server log: `/tmp/ncclone-vm.log`.
-- Explicit mirror-break cleanup is implemented at `POST /api/admin/slm/policies/{id}/break` with `confirm=break`. Policy deletion keeps mirror data by default; `delete_mirrors=1&confirm=delete_mirrors` opts into cleanup, refuses pending/running jobs, removes policy-owned replica bytes and metadata, preserves sources, and logs each deletion.
-- Admin policy deletion now asks whether to break the mirror and, separately, whether to delete existing mirrored files. Declining the second prompt keeps replicas.
-- Destructive mirror deletion now uses durable `slm_jobs` delete actions: one job per verified replica, retry on failure, source preservation, and policy removal after all delete jobs finish. The Admin request disables the policy and returns while the worker handles deletion. Per-policy delete counts and errors remain exposed through existing plan job fields.
-- In this project, "deploy to VM" means build `./cmd/ncclone`, upload the binary to `vboxuser@192.168.98.163`, stop the old process, replace the binary, and restart `server start` with `/home/vboxuser/browser-manual.yaml`. Verify PID and listening log afterward.
-- CLI SLM plan approval now enqueues approved mirror/tier jobs, matching the administrator API. Previously CLI approval could leave an approved plan with zero jobs.
-- Policy deletion detaches durable job ownership before deleting the policy, so foreign keys no longer block safe deletion; mirrored bytes remain.
-- Policy saves reject exact duplicate source scope, destination, prefix, glob, size, exclusions, selector, and action combinations.
+
+- Deployed SLM auto-recovery to the VM as `9043ac9+recovery-page` (rollback binary `ncclone-vm.prev-172115`). PostgreSQL 17 on the VM checked 100,001 candidates in 201 pages in 2.17 seconds in a read-only SQL loop. The old first page alone took 2.12 seconds. Both queries selected the same IDs. The measurement excludes filesystem checks and network round trips. Login returned HTTP 200. PostgreSQL averaged 3.3% of one core over six seconds after startup. Peak CPU during recovery remains unmeasured.
+
+- Branch `devel/v1.0.0`, last merge #86. Latest release: 0.0.12 from `master`; Ansible pins that image. Releases are published only by the Release workflow.
+- All work up to #86 is committed, including mirrors, per-user mounts, the versions and info dialogs and the Performance tab. The schema is at migration 037.
+- `go vet ./...` and the full SQLite suite pass at `136e455`. Last recorded PostgreSQL run: 333 tests passed.
+- SLM capabilities and Project 10 release gates are documented in [STORAGE-LIFECYCLE.md](STORAGE-LIFECYCLE.md). Power-loss injection and broader provider evidence remain open. Source retirement and reverse cutover have no production caller, only tests, so "Retirement grace days" has no effect today.
+
+## Open work
+
+### Audit of 2026-12-18 (A1 to A4 and A6 fixed, the rest open)
+Details, fixes and consequences are in `docs/audit.md`, which stays uncommitted until the security findings are fixed (the repository is public).
+
+Reproduced with throwaway tests:
+- A1. Fixed: `files.checkDisk` refuses a local storage that looks unmounted, see Decisions.
+- A2. Fixed: `files.Recover` keeps a newer file at the source or destination of an interrupted move or copy, see Decisions.
+- A3. Fixed: deletes and restores finish after a client disconnects, and `files.Recover` repairs the interrupted ones, see Decisions.
+- A4. Fixed: a chunk PUT reserves its own length of the staging cap. Quota is checked only by the closing MOVE, against the real target, so an upload over quota is refused after its chunks were sent.
+
+From reading the code:
+- A5. Fixed: S3 `Stat` and `List` report the backend's `LastModified`, the only time a listing on AWS returns. The client's time stays in `mtime`.
+- A6. Fixed: mirror objects move outside database transactions, see Decisions.
+- A7. A move inside one storage copies all bytes, then deletes the source (`files.transfer`). `Trash` already renames.
+- A8. Fixed: a rescan checks the disk again under the storage lock before it removes a row.
+- A9. Fixed: a failed mirror job no longer ends the drain; its destination is skipped for the rest of that drain.
+- A10. Fixed: a reused username gets a new home folder `home/<name>-xxxxxxxx`, see Decisions.
+- A11. Fixed: `HashLegacyLinkTokens` runs at every start, converting clear link tokens; idempotent.
+- A12. Fixed: `internal/ocs` has tests for the envelope, routes, date parsing and status mapping.
+- P1. Fixed: parallel uploads and copies can no longer pass the quota together (`holdWrite`, `quotaMu`); test `TestParallelUploadsCannotPassQuota`.
+- P2. Fixed: a group folder quota read error refuses the write instead of allowing it unlimited.
+- P3. Fixed: folder rescan is one pass over the listing (was O(n²) per folder).
+- P4. Fixed: upload staging totals are walked at most once a minute or after an upload ends. A retried chunk is counted again until the next walk (at most a minute); this only refuses early.
+- P5. Fixed: the account password page takes the per-address sign-in lock.
+- P6. Fixed: the login throttle, link-guess throttle and Login Flow start limit refuse when their counters cannot be read (a store outage now blocks these, as Basic sign-in already did). Trade-off accepted by the owner.
+
+### Older backlog (carried forward; needs revalidation)
+- 6. Fixed: `vfs.children` builds ordinary child nodes from the already listed entries, avoiding one DB lookup per file. Mount/share roots still use full path resolution; listings with added roots still sort.
+- 8. Fixed: guesses at one link are serialised, so parallel requests cannot all pass the count.
+- 9. OCS `sharees` gives partial user matches without a rate limit; web search is exact-name, 30 per minute. Needs the owner's yes, because the client stops suggesting names while typing.
+- 10. `EmptyTrash` stops at the first failing item and runs on the request context.
+- 11. `files.Put` returns the `slm.mirror_storages` scheduling error although the file is stored.
+- 12. An SLM copy batch (64 jobs) can outlast its 10-minute lease.
+- 13. One `ncc_link` cookie for all links: unlocking a second link locks the first.
+- 14. A thumbnail build uses the first request's context; if it disconnects, the others waiting get 404.
+- 15. Two INFO lines and one extra query per SLM job.
+- 16. `Browse` loads all children of a folder before paging.
+- Log a warning before the zip abort. Large mirror replicas are read in full on every request.
+
+### Decide or verify before internet exposure
+- Re-run a security review, `govulncheck` and a secrets scan.
+- S3 keys (`storages.config`) and OIDC client secrets (`oidc_providers`) are stored unencrypted.
+- When the counter store is down, account-password login returns 503, but current-password checks, public-link throttling and login-flow starts run without limits. Decide whether to block those too.
+- Behind a proxy with a plain `http://` base URL, `trusted_proxies` is not enforced and all clients share one throttle address.
+- 300 failures per 15 minutes lock an account from every address, so anyone can lock a victim out. 2FA or a captcha would lift that.
+
+### Not verified
+- Browser: most UI added since 2026-12-17 (versions and info dialogs, pager, mount forms, mirror trash settings, Performance tab, policy JSON popup, rescan status), the admin SSO tab in the light theme, keyboard use of admin, narrow screens.
+- S3: per-user prefixes and mirror trash on a real bucket. `TestS3Live` ran against iDrive e2 only.
+- OIDC against a real provider; no provider-initiated logout. Redis with TLS or a cluster.
+- Desktop client with large chunked uploads, versions and trash restore, shares, S3 and mount folders, and many renames. `TestDesktopSync` passed with client 4.0.6.
+- Power-loss fault injection. The cause of cancelled sign-ins on the VM on 2026-12-18 (failed checks now log cause and time).
+- Repeat the 100,000-file VM mirror run after the enqueue and worker changes. The 2026-12-17 three-destination run stalled; see the staged procedure in [STORAGE-LIFECYCLE.md](STORAGE-LIFECYCLE.md#vm-mirror-stress-run-with-100000-existing-files).
+
+## Decisions
+
+- Mirror check (2026-12-19): one hourly pass reads back each verified replica at most once per `slm.recheck_after` (default 24h), up to 2000 per pass (`slm.check_interval`, default 1h). A replica written by a job counts as checked at its write. Files opened through vfs are checked on open (`openVerifiedReplica`); source files are not re-hashed on open.
+- Repairs of quarantined copies run once per check pass, not in the worker loop. Admin tab "Quarantine" lists bad copies with reason and good copies left; actions: requeue repairs, discard copy (state `discarded`, bytes kept). Restoring a source from a mirror is not built: it overwrites the main disk and needs a separate yes.
+- Browser sessions are checked in the `sessions` table only (14-day age check); the `kv` session entry is gone.
+- Still open, needs owner yes: a mirror failure after a saved upload returns an error and makes the client retry (creates a duplicate version). Config `slm.grace_days` and the "Retirement grace days" field do nothing today (source retirement deleted).
+
+- No lock in `files.Put`: `vfs` serializes writes to one path, and a transaction held during an upload exhausted the PostgreSQL connections.
+- ETags stay random.
+- `{username}` mounts share one storage; a reused username sees the old files. They cannot be SLM-only or sit directly under the filesystem root.
+- Editing a mirror policy does not stop the job that was run: it keeps its old settings until the newer job is run (`slm/live.go`). Removed destinations stop at once.
+- Mirror copies follow the source file ID. Copies of deleted files go to `<prefix>/.trash` for `trash_days` (default 30, -1 removes at once, 0 keeps). Nothing is trashed while a source root is empty or unreadable.
+- New mirror jobs write `<prefix>/<mount | home/<user> | groups/<name>>/<path>`, staged in `.staging`, with replaced versions in `.versions`. Older flat copies keep their names. A hash layout was not chosen.
+- Plan digests cover the policy settings. Only one mirror policy may own a file at one destination.
+- Deleting a mirror policy needs a break first, or "delete with mirrors", or "keep files". Deleted policies stay listed until Purge.
+- A local storage without `.ncc`, or with nothing in its root and in the subfolders of `.ncc`, is refused while the index or verified mirror copies name files on it. Only that storage fails, and each request checks it again. The admin accepts an emptied disk with `.ncc/accept-empty`, which is deleted on opening. The check runs only when a storage is opened. A bare mount point that already received files in an earlier boot is not detected.
+- After a crash, `Recover` deletes the source of a saved move only if the index has no row at that path and names and sizes still match. A source that was listed before the restart therefore stays as a visible duplicate. A destination that changed since a failed undo is kept, and the item that the transfer had set aside returns as `name (recovered <operation id>).ext`. Local sources are renamed into `.ncc/tmp` before they are deleted; on S3 a crash during a folder delete leaves the remaining files at the old path.
+- A delete or restore that cannot be recorded in the database is moved back on disk at once (`files.finishOrUndo`).
+- `Recover` puts a deleted item whose index rows were dropped into the trash of the user who deleted it, with new IDs and dated at the repair. A newer file at the old path is kept. An interrupted restore gets its original rows back if names and sizes match and the newly listed rows have no shares or versions. Otherwise the new rows stay, and a file also keeps its old versions; a folder does not.
+- `Recover` continues after a failed operation. One that lost both paths keeps its row and is logged at every start, because a wrong bucket looks the same.
+- Mirror objects move under one process-wide lock (`slm.moveMu`), each recorded in its own short transaction. On S3 the order is copy, record, delete, so the database always names an object that exists; a crash before the delete leaves the old object on the mirror and nothing removes it. A failing destination does not stop the others.
+- A new home folder for a reused username gets a random suffix. The owner must still agree to this user-visible change before it ships: the old `home/<name>` folder is not reachable by anyone new.
+- Auto-recover restores files lost from the source, never files deleted or renamed in ncclone.
+- The account-wide login ceiling and showing a link URL only once reverse earlier choices, on purpose.
+- OIDC admin rights lapse 24 hours after the last OIDC login. Local admins are not affected.
+- An https `base_url` with empty `trusted_proxies` refuses to start.
+- With `database.driver: postgres`, startup refuses when `ncclone.db` exists and PostgreSQL has no schema.
+- Sizes and quotas use 1024 units; `quota_gb` is GiB.
+- CI does not build the Docker image. Run `scripts/test-docker.sh` before a release.
+
+## Known gaps (by design or deferred)
+
+- **Single node:** path locks, WebDAV locks, login attempt locks, quota reservations, jobs and rescan status live in memory. Chunk staging is on local disk.
+- **Chunked upload:** assembly writes the file a second time, so peak disk is about twice the file.
+- **WebDAV LOCK** on a missing name creates an empty file that stays after the lock expires.
+- **Quota:** uploads during a copy can overshoot. Trash and versions are not counted.
+- **Group folders and mounts:** deleting one keeps its files on disk. A mount path edit creates a new storage, so shares and trash of the old path stop working. A single-mount rescan runs inside the request; use the CLI for big buckets. No CLI `mount add`. Mount secrets cannot be edited in place.
+- **Mirrors:** two names swapped at one path fail the job; `.staging` keeps leftovers of failed jobs; emptied folders stay; on S3 a rename is a copy plus a delete. Mirror health on the admin page can be one reload old.
+- **Hashes:** files added outside ncclone, copied on the server or stored before migration 033 have no SHA-256 until rewritten or scanned with `ncclone scan`.
+- **Shares** created before migration 005 are not capped to their parent's expiry.
+- **Activity and notifications:** no events for expiry edits, rescans or outside changes; notifications cover shares only, no email or push.
+- **Jobs:** forgotten at restart. **Zip:** 10000 entries and 8 GiB per request. **Thumbnails:** no cache size cap; no WebP, HEIC or SVG. **Favorites:** not exposed over DAV.
+- **Telemetry:** no Prometheus pull endpoint, log export or gRPC. CPU and memory are not exported.
+- `grep -rn "shortcut:"` lists the other known limits in the code.
 
 ## How to verify
+
 ```
 go build ./... && go vet ./... && go test -count=1 ./...
 # PostgreSQL (disposable container, no host mounts):
 docker run -d --rm --name ncc-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=ncc -p 55432:5432 postgres:17-alpine
 NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" go test -count=1 ./...
-# Policy: set exactly one selector.
-ncclone -config FILE slm policy save -action tier -glob '*.jpg'
-ncclone -config FILE slm policy save -action tier -prefix photos/2026
-ncclone -config FILE slm policy plan -policy ID
-ncclone -config FILE slm policy approve -plan ID
 ```
-- `-race` needs gcc, not available on the dev box. CI runs it on Linux.
-- `cmd/ncclone/e2e_test.go` drives the HTTP stack like the desktop client (Login Flow v2, PROPFIND, PUT, chunked upload, MOVE, COPY, DELETE, app-password revoke).
+- `-race` needs gcc, which the dev box lacks; CI runs it on Linux. `-short` skips the mirror stress tests.
+- `cmd/ncclone/e2e_test.go` drives the HTTP stack like the desktop client. Set `NCCLONE_NEXTCLOUDCMD=nextcloudcmd` for `TestDesktopSync`.
+- Live S3 tests need `NCCLONE_TEST_S3`. `TestWorkerDiskExhaustionLeavesJobRetryable` needs `NCCLONE_TEST_DISK_DIR` on a small disposable filesystem, never the host.
+
+## Environments
+
+- **VM** `vboxuser@192.168.98.163`, port 18080, files in `/home/vboxuser/ncclone-vm/`, config `/home/vboxuser/browser-manual.yaml`, log `/tmp/ncclone-vm.log`. `slm.time_scale: 288` makes one policy day five minutes. The startup log line shows the running version and commit.
+- "Deploy to VM" means: build `./cmd/ncclone`, upload the binary, stop the old process, replace it, run `server start` with that config, then check the PID and the `listening` log line.
+- The VM database is PostgreSQL 17 in the container `ncc-pg` (volume `ncc-pg-data`, port 5432). The password is in `/home/vboxuser/.ncc-pg-pass` and the config. The old SQLite file is kept as `ncclone.db.migrated-20261217-185039`.
+- Dashboard: https://grafana.bartsch.red/d/gofileserver, from the Ansible role `grafana-config`. `service.instance.id` is `endor` or `vbox-ncclone`; set it on any other instance. Traces are sampled at 10%.
+- On a VM, copy only source and test files, and close every browser WebDriver session in `finally`.
 
 ## Package map
 | Package | Owns |
 |---|---|
-| `config` | YAML config: `oidc`, `retention`, `trusted_proxies`, `uploads`, `thumbnails` |
-| `db` | SQLite/Postgres via `otelsql`; `?` rebound to `$n`; migrations `schema/{sqlite,postgres}/NNN_*.sql` (001–009) |
-| `kv` | TTL store (sessions, login flow, throttling). DB-backed or Redis (`redis_url`) |
-| `storage` | Backends: `Local` (`os.Root`), `S3` (minio-go, mount-only) |
-| `files` | filecache, ETags, folder sizes, reconcile, versions, trash, cross-storage transfer, `file_operations` journal, prune, staging sweep, recover |
-| `users` | accounts, bcrypt, app passwords, groups, OIDC provisioning, sessions |
-| `auth` | Basic / app password / session cookie, throttling, same-origin check |
-| `vfs` | **Authorization layer.** All user-facing file operations go through it. Shares, mounts, group folders, locks, reservations, activity, notifications, favorites |
-| `dav` | WebDAV, chunked upload v2, LOCK/UNLOCK, trashbin, versions. Routes through `vfs` |
+| `config` | YAML config |
+| `db` | SQLite/PostgreSQL via `otelsql`; `?` rebound to `$n`; migrations `schema/{sqlite,postgres}/NNN_*.sql`; SQLite to PostgreSQL copy |
+| `kv` | TTL store (sessions, login flow, throttling), DB-backed or Redis |
+| `storage` | Backends: `Local` (`os.Root`), `S3` (minio-go) |
+| `files` | filecache, ETags, folder sizes, reconcile, versions, trash, transfers, `file_operations` journal, prune, recover, scan |
+| `slm` | mirror and tier policies, plans, job queue, worker, replica checks, recovery, manifests |
+| `users` | accounts, passwords, app passwords, groups, OIDC provisioning |
+| `auth` | Basic, app password and session sign-in, throttling, same-origin check |
+| `vfs` | **Authorization layer.** All user-facing file operations go through it: shares, mounts, group folders, locks, reservations, activity, favorites |
+| `dav` | WebDAV, chunked upload v2, LOCK/UNLOCK, trashbin, versions |
 | `ocs` | status, capabilities, user, shares, sharees, app-password revoke |
-| `web` | Browser UI: files, shares, trash, versions, admin, account, activity, notifications, search, thumbnails, jobs, OIDC login |
-| `telemetry` | OTLP traces/metrics, only when `OTEL_EXPORTER_OTLP_*` is set |
+| `web` | Browser UI, admin, SLM admin, jobs, thumbnails, OIDC login |
+| `telemetry` | OTLP traces and metrics, from the config file or `OTEL_*` |
 
-## Open items
+## Roadmap
 
-### Must decide or verify before internet exposure
-- Re-run a security review. Review #2 fixes are in; the review was code reading only.
-- Not yet reviewed: `files.Put/MoveTo/CopyTo`, S3 backend, password and app-password hashing, users/groups admin handlers, group-folder and mount add/update, `web/account.go`, version and trashbin MOVE bodies. Also `govulncheck` and a secrets scan.
-- Secrets stored unencrypted: S3 keys in `storages.config`, OIDC client secrets in `oidc_providers`.
-- **24. Counter outages.** Basic account-password login returns 503 when counter reads fail. Current-password checks, public-link throttling and login flow starts can still proceed without limits. Decide whether to block those paths during outages at the cost of availability.
-- Behind a proxy with a plain `http://` base URL, `trusted_proxies` is still not enforced: every client shares the proxy's address for login and public-link throttling. Only an https base URL is refused at startup.
-- Distributed password guessing is limited by an account-wide ceiling (300 failures per 15 min per username). That ceiling lets anyone lock a victim out for 15 min. Add 2FA or captcha to lift it.
-- Audit residuals (fixed in code, but needing a decision or a live check): see "Audit run-1 residuals" below.
-
-### Follow-up from the [archived audit](archive/pending-sec.md)
-
-The 2026-12-13 code review identified two remaining maintenance items plus the counter outage decision above. Item 21 is resolved for configured proxies. `ClientIP` walks the forwarded chain from right to left. Item 20 is done: the remaining direct JSON responses in `internal/web/web.go` were the login-flow start and poll handlers, not the file listing, and both now reuse `writeJSON` (so both send `Cache-Control: no-store`).
-
-- **8. Thumbnails.** Give shared builds a bounded context independent of the first request. If that caller disconnects, other callers waiting for the same thumbnail can receive a 404.
-- **16. Large folders.** The browser renders one page, but `Browse` loads all children before `listing` filters, sorts and pages them. Preserve folder-wide filtering and sorting when limiting reads.
-
-### Not verified
-- `-race` not run for the audit batch.
-- S3 verified once against iDrive e2 only (`TestS3Live`). Not against MinIO.
-- OIDC not tested against a real IdP (Authentik). No RP-initiated logout.
-- Redis: TLS and cluster untested.
-- Desktop client not tested with: large files and chunked upload, versions and trash restore, shares, S3/mount folders, rename/move storms.
-- Browser not checked: paged folder listing (page navigation, `sessionStorage` selection, select-all, delete-all dialog); light theme on admin SSO tab; keyboard walkthrough of admin; narrow screens for some pages. Account page redesign not viewed in a browser (checked by tests and template reading only).
-- Telemetry tested with unit tests only, not a live collector.
-- Audit batch in the browser: grant page layout, the "Link created" message on the shares page, and the account page after a password change.
-
-### Known gaps (by design or deferred)
-- **Chunked upload:** chunks stay staged until the closing MOVE. Assembly spools the file a second time, so peak disk is about 2× the file. Single spool needs `vfs.Put` to take a re-readable multi-file reader.
-- **Locks:** in memory (lost on restart), single node, per user view.
-- **Quota:** the whole source size is checked up front. Uploads during a copy can overshoot. Reservations are in memory (a restart forgets them, which is safe). Account page does not show in-flight bytes.
-- **Quota units:** `quota_gb` is GiB. Quotas stored before this change keep their bytes: a stored 1e9 bytes now reads back as `0.93` GiB.
-- **Group folders:** trash and versions are not counted in the folder quota. Deleting a folder keeps its files on disk. A folder named like a member's own top-level item shows as `Name (2)` for that member.
-- **Mount path edit:** creates a new storage row. Shares and trash of files that only existed in the old path stop working.
-- **Mount rescan:** web rescan runs inside the request (use the CLI for big buckets). No CLI `mount add`.
-- **Shares:** shares created before migration 005 have no parent and are not capped to their parent's expiry.
-- **Activity:** not recorded for share expiry edits, mount rescans, or changes made outside the app. Events in admin mounts and group folders reach only the actor. No pagination beyond id cursors. Search window is 20000 rows.
-- **Notifications:** shares only. No email or push.
-- **Jobs:** not persisted (a restart forgets them). Item-level progress only, no byte-level cancel for S3 mid-object. Errors joined per item; bulk actions stop at the first error.
-- **Zip:** skips unreadable files silently. No size cap.
-- **Thumbnails:** cache has no size cap; no WebP, HEIC or SVG.
-- **Favorites:** not exposed over DAV (`oc:favorite`), so the desktop client does not see them.
-- **Sessions:** per browser only (no device names).
-- **Move/Copy:** empty folders inside a dropped or chosen folder are not created. No drag-and-drop from the picker.
-- **Admin SSO and mount secrets:** not editable in place (unmount and re-add).
-- **Telemetry:** no per-job metrics, no Prometheus pull endpoint, no log export, no gRPC.
-- **Shortcuts:** `grep -rn "shortcut:"` lists known limits in code.
-
-### Audit run-1 residuals
-- **Startup refusal:** https `base_url` with empty `trusted_proxies` fails `newServer`. Existing https deployments must add their proxy address before upgrading.
-- **Account-wide ceiling:** `maxFailuresPerAccount` (300 per 15 min) reverses the old "no account-wide lock on purpose" decision. It is a trade-off, so review the number.
-- **Attempt lock:** `attemptLocks` (striped by client address) serialise password checks within one process. Multi-node deployments still race.
-- **Admin from IdP:** an OIDC admin grant lasts 24 h after the identity's last OIDC login (`oidcAdminTTL`). Existing OIDC admins lose admin at the upgrade until they log in with OIDC again. Local admins are not affected.
-- **Share links:** tokens are stored as SHA-256 hashes. The URL is shown once, in the reply to create. The share list and OCS list show no URL for links. Clear-token rows from before the change are hashed at startup (`HashLegacyLinkTokens`), so their URLs still work but the owner cannot list them again.
-- **Link owner check:** `LinkPublic` now checks the owner can still reach the item (`ownerReaches`). Before this, the parent-share chain (`validSharesCTE`) covered most cases. The check is defense in depth, and its unit test covers the function only, not a full link lifecycle.
-- **Login grant page:** shows the client name (marked unverified) and the address that started the flow. It has no extra confirmation step.
-- **PROPFIND:** the multistatus streams in 64 KiB chunks. `files.Children` still loads every entry of the folder into memory.
-- **Thumbnails:** source reads are capped by 4 read slots (`readSlots`), separate from the 2 decode slots.
-- **Chunked upload:** staged bytes are reserved per PUT before the body is read (`reserveStaged`), and in-flight reservations count toward the cap. The disk snapshot may double-count a partial chunk, so the cap is slightly conservative.
-- **Password change:** `ChangePassword` deletes all app passwords in one transaction. The current browser session stays signed in, and other sessions are revoked.
-- **S3:** `Remove("")` and `Rename` onto itself or into its own subtree return `fs.ErrInvalid`.
-- **Reserved name:** `.ncc` matches case-insensitively, ignoring trailing dots and spaces (`reserved` in `vfs/vfs.go`).
-
-### Audit run-1 low findings (18–37)
-- **WebDAV locks moved to `vfs`** (`vfs/davlocks.go`, `Service.DAVLocks`). Keys are `<storage id>:<physical path>`, so a lock holds through every view of the file. Every vfs write (Put, Mkdir, Delete, Move, Copy) checks them; web-UI writes hold no lock tokens, so they are refused while a lock is held. Delete and Move drop or re-key locks. MKCOL checks locks too.
-- **Lock cap:** 100 active locks per user (`MaxLocksPerUser`). LOCK on a missing name still creates an empty file, which stays after the lock expires.
-- **Staging caps:** 1000 upload folders and 10000 staged files per user (`maxUploadDirs`, `maxStagedFiles`). A PUT still walks the staging tree, but the walk is bounded.
-- **Rollback:** a transfer that fails before the commit rename no longer removes its destination (`rollbackOp(ctx, o, false)`). Only the commit-error path and crash recovery remove it.
-- **Login Flow v2:** the poll result keeps the flow's original expiry. A grant after the browser's session was revoked deletes its app password.
-- **Admin reset:** `users.ResetPassword` sets the password and signs the account out in one transaction.
-- **Session races:** `StartSession` re-reads the account after its row is written and drops the session if the password or disabled state changed (`CredentialsEqual`).
-- **Recipient search:** exact username only, 30 searches per user per minute (`allowRecipientSearch`).
-- **Link passwords:** a link is refused after 30 wrong passwords in 15 min, from any address (`linkPasswordBlocked`). A link can be locked out for 15 min by guessing.
-- **Zip:** 10000 entries and 8 GiB per request. The walk stops on a write error or a cap, so the download is cut short.
-- **OIDC claims:** control characters stripped; display name capped at 100 and email at 254 runes (`claimText`). An email without `@` is dropped.
-- **Shares:** incoming list uses the same validity test as access. Re-shares re-read the parent's permissions under the lock. Reserve needs Create on the destination.
-- **Quota:** an over-quota remaining value clamps to 0, never -1 (which means unlimited).
-- **Residuals:** plain `http://` behind a proxy still shares one throttle address (see above). LOCK files persist after expiry. Lock state is in memory and single-node.
-
-### Decisions made
-- Audit run-1 fixes (above) were made in one batch. Two of them reverse earlier choices: the account-wide ceiling and the link URL in the share list.
-- `escape` (XML) and `html.EscapeString` unified on `dav.escape`.
-- Size display: `sizeText` only (1024 units). `humanBytes` removed.
-- Quota input and display: GiB.
-- Render helpers kept as they are: package `render` (headers, template), `h.render` (adds `BasePath`), and the page builders `renderAccount`, `renderAdmin`, `renderShares`. Merging them would not remove code.
-
-## Roadmap (not started)
-
-### R1. Migrate from a remote ownCloud/Nextcloud server
-- Admin or user enters remote URL, username and app password. ncclone copies the account's files via the remote WebDAV (`/remote.php/dav/files/{user}`): PROPFIND depth-1 walk, GET each file, write through `vfs.Put` with remote mtime. No new dependency.
-- Resumable and idempotent: `migrations` table (id, owner, remote URL, remote user, state) and `migration_items` (remote path, etag, size, status). Re-run skips items whose etag and size match. Dry run counts files and bytes.
-- One-way, read-only on the remote. Credentials not stored after the run (or encrypted, if re-sync is wanted). Respect quota, bandwidth limit option, per-file size limit. Verify with `OC-Checksum` when the remote sends one.
-- Not in v1: shares, comments, tags, favorites, calendars, contacts, trash and versions of the remote. Users must exist locally first.
-- Tests: e2e against a second ncclone instance, including an interrupted and resumed run.
-
-### R2. [Storage Lifecycle Management](STORAGE-LIFECYCLE.md)
-
-SLM phases 1–8 are implemented on `devel/v1.0.0`. Policy previews and approvals, guarded tiering, reverse migration, administrator controls, and a bounded generation-scoped read cache are merged. Automatic destructive retirement remains disabled; release gates and PostgreSQL/provider verification remain before production rollout.
-
-## Next steps
-1. Decide on the security review scope and run it before exposing the server.
-2. Verify S3 against MinIO and OIDC against Authentik.
-3. Full SQLite and PostgreSQL matrices currently pass 246 tests each; rerun them before release sign-off.
-4. R1 migration from a remote server, then R2 Storage Lifecycle Management.
-5. Later: persist jobs, parallel S3 copies, worker and fsync settings, job metrics, Prometheus endpoint.
-
-## Retrospective — Project 10
-
-- Keep disposable VM data on the mountpoint itself. Sparse image files add no useful provider or namespace evidence.
-- Copy only source and test files to a VM. A recursive checkout copy also copies `.codex` state and creates noisy, failure-prone transfers.
-- For browser WebDriver, delete every session in `finally`. A leaked Firefox session caused misleading geckodriver 400/500 responses.
-- Treat policy save, preview, approval and execution as separate states. Preview evaluates matches and changes no data; approval authorizes a plan.
-- Form POST handlers must redirect back to their page. JSON remains for API requests.
+- **R1. Import from a remote ownCloud/Nextcloud** (not started): walk the remote WebDAV with PROPFIND depth 1 and write through `vfs.Put` with the remote mtime. Resumable through `migrations` and `migration_items` tables, with a dry run. Read-only on the remote, credentials not stored, quota respected. Not in v1: shares, comments, tags, favorites, calendars, contacts, remote trash and versions. Test end to end against a second instance, including an interrupted run.
+- **R2. SLM:** implementation and Project 10 gates are complete; production evidence gaps are listed above and in [STORAGE-LIFECYCLE.md](STORAGE-LIFECYCLE.md).
+- Later: persistent jobs, parallel S3 copies, worker settings, job metrics.
 
 ## Conventions
-- Paths are slash-separated and relative, `""` is root. `.ncc/` is reserved per storage for tmp, versions and trash.
-- Every write gives the item and all ancestors new ETags. `files.bump` does this.
+- Mounts marked SLM-only are hidden from non-admins; SLM mirror policies can target only those.
+- Paths are slash-separated and relative, `""` is the root. `.ncc/` is reserved in each storage for tmp, versions and trash.
+- Every write gives the item and all its ancestors new ETags (`files.bump`).
 - Known limits are marked `// shortcut: <limit>, <when to upgrade>`.
-- Download paths use `dav.SafeDownload` (`nosniff`, `CSP: sandbox`, attachment disposition). Do not bypass for new download paths.
-- Use one shared `vfs.Service` (per-file path locks in `vfs/locks.go` only work as a singleton).
+- Download paths use `dav.SafeDownload`. Do not bypass it.
+- Use the one shared `vfs.Service`; its path locks work only as a singleton.
+- Form POST handlers redirect back to their page; JSON is for API requests.
 - Write files with LF line endings.
 - Update this file after every finished item, decision and discovered gap.

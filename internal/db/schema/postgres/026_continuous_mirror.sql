@@ -1,0 +1,10 @@
+ALTER TABLE slm_policies ADD COLUMN approved_revision BIGINT;
+ALTER TABLE slm_policies ADD COLUMN scan_cursor BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE slm_policies ADD COLUMN last_scan BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE slm_policies ADD COLUMN scan_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE slm_generations ADD COLUMN source_etag TEXT NOT NULL DEFAULT '';
+ALTER TABLE slm_jobs ADD COLUMN destination_prefix TEXT NOT NULL DEFAULT '';
+ALTER TABLE slm_jobs ADD COLUMN finished_at BIGINT NOT NULL DEFAULT 0;
+CREATE INDEX slm_jobs_generation_dest ON slm_jobs(generation_id, destination_id, destination_prefix);
+CREATE INDEX slm_jobs_policy_state ON slm_jobs(policy_id, state);
+ALTER TABLE slm_policies ADD COLUMN deleting BOOLEAN NOT NULL DEFAULT FALSE;

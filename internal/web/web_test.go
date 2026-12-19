@@ -154,7 +154,7 @@ func TestBrowserFilenamesAreEscaped(t *testing.T) {
 	w := httptest.NewRecorder()
 	render(w, http.StatusOK, "home.html", map[string]any{
 		"User": &users.User{DisplayName: "Alice"}, "Crumbs": []breadcrumb{{Name: "Home", URL: "/", Current: true}},
-		"Items": []fileItem{{Entry: &files.Entry{Name: name, ETag: "etag"}, URL: "/safe", DAVURL: "/safe"}},
+		"Items": []fileItem{{Entry: &files.Entry{Name: name, ETag: "etag"}, URL: "/safe", DAVURL: "/safe"}}, "Pages": 1,
 	})
 	body := w.Body.String()
 	if strings.Contains(body, name) || strings.Contains(body, "<img src=x") || !strings.Contains(body, template.HTMLEscapeString(name)) {

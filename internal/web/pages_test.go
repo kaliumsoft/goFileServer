@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ncclone/internal/vfs"
 )
 
 func form(kv ...string) *strings.Reader {
@@ -239,6 +241,12 @@ func TestAdminHappyPaths(t *testing.T) {
 	}
 	if c := post("/admin/mounts/rescan"); c != http.StatusSeeOther {
 		t.Fatalf("rescan all: %d", c)
+	}
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(e.request("GET", "/admin?tab=mounts", nil, true).Body.String(), "Finished, folders read:"); {
+		if time.Now().After(deadline) {
+			t.Fatal("background rescan did not finish")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	post("/admin/mounts/" + mid + "/delete")
 	if w := e.request("POST", "/admin/mounts", strings.NewReader("point=Scan&root="+url.QueryEscape(dir2)+"&scope=all&scan=on"), true); !strings.Contains(w.Header().Get("Location"), "scanned=2") {
@@ -563,6 +571,27 @@ func TestZipDownload(t *testing.T) {
 	if !got["d/in.txt"] || !got["top.txt"] || len(got) != 2 {
 		t.Fatalf("zip entries: %v", got)
 	}
+	defer func(n int) { maxZipEntries = n }(maxZipEntries)
+	maxZipEntries = 1
+	func() {
+		defer func() {
+			if p := recover(); p != http.ErrAbortHandler {
+				t.Errorf("zip over the limit: recovered %v, want an aborted response", p)
+			}
+		}()
+		e.request("GET", "/zip?n=d&n=top.txt", nil, true)
+	}()
+	// An indexed file that cannot be opened aborts the download instead of being left out.
+	maxZipEntries = 100
+	must(os.Remove(filepath.Join(e.web.Files.DataDir, "home", "alice", "top.txt")))
+	func() {
+		defer func() {
+			if p := recover(); p != http.ErrAbortHandler {
+				t.Errorf("zip with an unreadable file: recovered %v, want an aborted response", p)
+			}
+		}()
+		e.request("GET", "/zip?n=top.txt", nil, true)
+	}()
 	for _, bad := range []string{"/zip?n=..", "/zip?n=a/b", "/zip", "/zip?n=missing"} {
 		if w := e.request("GET", bad, nil, true); w.Code == http.StatusOK {
 			t.Errorf("%s accepted", bad)
@@ -596,6 +625,24 @@ func TestSearchAcrossFolders(t *testing.T) {
 	}
 	if p := e.request("GET", "/", nil, true).Body.String(); !strings.Contains(p, `id="share-dialog"`) {
 		t.Fatal("home lacks the share dialog")
+	}
+}
+
+// A folder with more than one page shows the page links above and below the file table.
+func TestFolderPagerAboveAndBelowList(t *testing.T) {
+	e := browserServer(t, "")
+	ctx := context.Background()
+	for i := range pageSize + 1 {
+		if _, _, err := e.web.FS.Put(ctx, e.user, fmt.Sprintf("f%04d.txt", i), strings.NewReader("x"), 1, 0, "", vfs.Conditions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := e.request("GET", "/", nil, true).Body.String()
+	if n := strings.Count(p, `class="pager"`); n != 2 {
+		t.Fatalf("pager rendered %d times, want 2 (above and below the list)", n)
+	}
+	if top, table := strings.Index(p, `class="pager"`), strings.Index(p, `id="file-list"`); top > table {
+		t.Fatal("first pager is below the file table")
 	}
 }
 

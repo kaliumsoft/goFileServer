@@ -37,6 +37,7 @@ const usage = `usage: ncclone [-config FILE] <command>
   server stop     Request graceful shutdown
   user            Manage users
   mount           List or rescan mounts
+  scan            Read all files, pick up outside changes and record or check their hashes
   db migrate-sqlite -from PATH [-dry-run]
                   Copy SQLite data to PostgreSQL`
 
@@ -61,6 +62,8 @@ func main() {
 		err = userCmd(*cfgPath, flag.Args()[1:], os.Stdin, os.Stdout)
 	case "mount":
 		err = mountCmd(*cfgPath, flag.Args()[1:], os.Stdout)
+	case "scan":
+		err = scanCmd(*cfgPath, flag.Args()[1:], os.Stdout)
 	case "db":
 		err = dbCmd(*cfgPath, flag.Args()[1:], os.Stdout)
 	case "slm":
@@ -80,6 +83,7 @@ func run(cfgPath string) error {
 		return fmt.Errorf("read configuration: %w", err)
 	}
 	storage.SetFsync(cfg.FsyncOn())
+	slm.SetTimeScale(cfg.SLM.TimeScale)
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return fmt.Errorf("create data folder %q; check data_dir and folder permissions: %w", cfg.DataDir, err)
 	}
@@ -98,7 +102,8 @@ func run(cfgPath string) error {
 	if err := guardPostgresStart(ctx, cfg, d); err != nil {
 		return err
 	}
-	shutdownTelemetry, err := telemetry.Setup(ctx)
+	topts := telemetryOptions(cfg)
+	shutdownTelemetry, err := telemetry.Setup(ctx, topts)
 	if err != nil {
 		return fmt.Errorf("telemetry: %w", err)
 	}
@@ -115,7 +120,7 @@ func run(cfgPath string) error {
 	}
 	defer ap.files.Close()
 	h, store := ap.handler, ap.kv
-	if telemetry.Enabled() {
+	if topts.Enabled() {
 		h = telemetry.Middleware(h)
 	}
 	uploadDir := cfg.UploadTempDir()
@@ -125,7 +130,12 @@ func run(cfgPath string) error {
 	go watchStop(ctx, cfg.DataDir, stop)
 	return serve(ctx, srv, func(ctx context.Context) {
 		if cfg.SLM.Worker {
-			go (slm.Worker{Queue: slm.Queue{DB: d}, Files: ap.files}).Run(ctx, ap.files.InstanceID)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				(slm.Worker{Queue: slm.Queue{DB: d}, Files: ap.files, CheckInterval: cfg.SLM.CheckInterval, RecheckAfter: cfg.SLM.RecheckAfter}).Run(ctx, ap.files.InstanceID)
+			}()
+			defer func() { <-done }()
 		}
 		janitor(ctx, store, uploadDir, cfg.DataDir, ap.prune, ap.files.RetrySkipped)
 	})
@@ -178,6 +188,9 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 		return nil, err
 	}
 	fs.Observe = cfg.SLM.Observe
+	if cfg.SLM.Worker {
+		fs.Changes = make(chan files.Change, 4096)
+	}
 	if len(cfg.SLM.MirrorStorages) > 0 {
 		scheduler := slm.MirrorScheduler{DB: d, Destinations: cfg.SLM.MirrorStorages, PolicyRevision: 1}
 		fs.Mirror = scheduler.Schedule
@@ -207,6 +220,10 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	basePath := strings.TrimSuffix(base.Path, "/")
 
 	vfsvc := vfs.New(fs, us) // one instance: its lock serializes every mutation
+	// Links stored before tokens were hashed would not resolve; converting them is idempotent, and a no-op once done.
+	if err := vfsvc.HashLegacyLinkTokens(ctx); err != nil {
+		return nil, fmt.Errorf("convert legacy link tokens: %w", err)
+	}
 	vfsvc.TempDir = cfg.UploadTempDir()
 	vfsvc.NoActivity = !cfg.ActivityOn()
 	mux := http.NewServeMux()
@@ -225,7 +242,7 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	(&web.Handler{Auth: a, KV: store, Files: fs, FS: vfsvc, OIDC: cfg.OIDC, BaseURL: cfg.BaseURL,
 		ThumbRetryAfter: time.Duration(cfg.Thumbnails.RetryAfterHours) * time.Hour, ThumbGiveUpAfter: time.Duration(cfg.Thumbnails.GiveUpAfterHours) * time.Hour}).Register(mux)
 
-	a2 := &app{handler: limitBodies(mux), kv: store, files: fs}
+	a2 := &app{handler: limitBodies(a.SessionGate(telemetry.WithRoute(mux))), kv: store, files: fs}
 	a2.prune = func(ctx context.Context) error {
 		return errors.Join(
 			vfsvc.Prune(ctx, time.Duration(cfg.Retention.VersionDays)*24*time.Hour, time.Duration(cfg.Retention.TrashDays)*24*time.Hour),
@@ -236,6 +253,14 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 		a2.handler = http.StripPrefix(basePath, a2.handler)
 	}
 	return a2, nil
+}
+
+// telemetryOptions maps the config file's telemetry section onto the exporter setup.
+func telemetryOptions(cfg *config.Config) telemetry.Options {
+	t := cfg.Telemetry
+	return telemetry.Options{Endpoint: t.Endpoint, TracesEndpoint: t.TracesEndpoint, MetricsEndpoint: t.MetricsEndpoint,
+		ServiceName: t.ServiceName, ResourceAttributes: t.ResourceAttributes, Headers: t.Headers,
+		TracesSampler: t.TracesSampler, TracesSamplerArg: t.TracesSamplerArg}
 }
 
 // bootstrapAdmin creates the first admin from NCCLONE_ADMIN_USER / NCCLONE_ADMIN_PASSWORD when no users exist.

@@ -46,9 +46,27 @@ func TestQueueDeduplicatesClaimsAndRejectsStaleCompletion(t *testing.T) {
 	if err != nil || b.ID != a.ID {
 		t.Fatalf("dedupe: a=%+v b=%+v err=%v", a, b, err)
 	}
-	claimed, err := q.Claim(ctx, "worker-a", time.Minute)
-	if err != nil || claimed == nil {
-		t.Fatalf("claim: %+v %v", claimed, err)
+	type result struct {
+		job *Job
+		err error
+	}
+	results := make(chan result, 2)
+	start := make(chan struct{})
+	for _, owner := range []string{"worker-a", "worker-c"} {
+		go func() {
+			<-start
+			job, err := q.Claim(ctx, owner, time.Minute)
+			results <- result{job, err}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil || second.err != nil || (first.job == nil) == (second.job == nil) {
+		t.Fatalf("expected one successful claim: %+v %+v", first, second)
+	}
+	claimed := first.job
+	if claimed == nil {
+		claimed = second.job
 	}
 	if again, err := q.Claim(ctx, "worker-b", time.Minute); err != nil || again != nil {
 		t.Fatalf("claimed twice: %+v %v", again, err)
@@ -718,5 +736,111 @@ func TestWorkerDiskExhaustionLeavesJobRetryable(t *testing.T) {
 	var copies int
 	if err := d.QueryRow(ctx, `SELECT COUNT(*) FROM slm_copies WHERE generation_id = ?`, generation).Scan(&copies); err != nil || copies != 0 {
 		t.Fatalf("disk exhaustion published copies = %d, err=%v", copies, err)
+	}
+}
+
+func TestMirrorClaimOrderAndRetry(t *testing.T) {
+	f := newMirrorFixture(t)
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", SourceScope: "any", Destinations: []Destination{
+		{StorageID: f.destA, Priority: 1, Role: "optional"},
+		{StorageID: f.destB, Priority: 2, Role: "required"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gen int64
+	if err := f.d.QueryRow(f.ctx, "INSERT INTO slm_generations(size,sha256,created_at,state) VALUES(0,'',0,'ready') RETURNING id").Scan(&gen); err != nil {
+		t.Fatal(err)
+	}
+	q := Queue{DB: f.d}
+	for _, id := range []int64{f.destA, f.destB} {
+		if _, err := q.EnqueueForPolicy(f.ctx, gen, id, p.Revision, p.ID, "copy", fmt.Sprint(id), "object"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec := func(query string) {
+		t.Helper()
+		if _, err := f.d.Exec(f.ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := func(want int64) *Job {
+		t.Helper()
+		j, err := q.Claim(f.ctx, "worker", time.Minute)
+		if err != nil || want == 0 && j != nil || want != 0 && (j == nil || j.DestinationID != want || j.GenerationID != gen) {
+			t.Fatalf("want %d got %+v err %v", want, j, err)
+		}
+		return j
+	}
+	exec("UPDATE slm_policies SET enabled=FALSE")
+	claim(0)
+	exec("UPDATE slm_policies SET enabled=TRUE")
+	if err := q.Fail(f.ctx, claim(f.destB), time.Now().Add(time.Hour), "offline"); err != nil {
+		t.Fatal(err)
+	}
+	if j := claim(f.destA); j.Attempts != 1 {
+		t.Fatal(j)
+	}
+	exec("UPDATE slm_jobs SET next_run=0,lease_until=0")
+	exec("UPDATE slm_policy_destinations SET role='secondary'")
+	claim(f.destA)
+	exec("UPDATE slm_jobs SET lease_until=0")
+	exec("DELETE FROM slm_policy_destinations WHERE priority=1")
+	if j := claim(f.destB); j.Attempts != 2 {
+		t.Fatal(j)
+	}
+	exec("UPDATE slm_jobs SET lease_until=0")
+	exec("UPDATE slm_policies SET revision=revision+1")
+	claim(0)
+}
+
+func TestRepairFromSameGenerationWithoutPrimary(t *testing.T) {
+	f := newMirrorFixture(t)
+	f.put(t, "a.txt", "hello", 10)
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", SourceScope: "any", Destinations: []Destination{
+		{StorageID: f.destA, Priority: 1, Role: "required"},
+		{StorageID: f.destB, Priority: 2, Role: "secondary"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runMirror(t, p); err != nil {
+		t.Fatal(err)
+	}
+	var key string
+	if err := f.d.QueryRow(f.ctx, `SELECT a.object_key FROM slm_copies a JOIN slm_copies b ON a.generation_id=b.generation_id
+	WHERE a.storage_id=? AND b.storage_id=?`, f.destA, f.destB).Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	src, err := f.fs.Backend(f.ctx, f.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Remove(f.ctx, "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	dst, err := f.fs.Backend(f.ctx, f.destA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
+	for _, state := range []string{"missing", "quarantined"} {
+		if state == "missing" {
+			err = dst.Remove(f.ctx, key)
+		} else {
+			_, err = dst.Write(f.ctx, key, strings.NewReader("wrong"), 5, time.Time{})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.d.Exec(f.ctx, "UPDATE slm_copies SET state=? WHERE storage_id=?", state, f.destA); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := w.RunOnce(f.ctx, "repair"); err != nil || !ok {
+			t.Fatalf("%s repair %v %v", state, ok, err)
+		}
+		if f.verifiedCopies(t, f.destA) != 1 {
+			t.Fatal("missing verified repair")
+		}
 	}
 }

@@ -49,7 +49,17 @@ The copy runs in one PostgreSQL transaction. Row counts and content digests of e
 
 `ncclone -config config.yaml user list|add|passwd|delete|enable|disable|admin`. It reads the database directly, so it works with the server stopped or running. Lost the admin password: `ncclone -config config.yaml user passwd admin`.
 
-`ncclone -config config.yaml mount list` shows the mounts; `mount rescan [id|all]` reads a mount's whole tree now. Without it, files added or changed directly on disk or in a bucket show up folder by folder as users open them.
+A mount's local path or S3 prefix may contain `{username}`, for example `homes/{username}`. The part before it (`homes`) is one storage; each user the mount is visible to sees only their own folder in it, created on first access. The shared trash is limited to the user's own folder. A user who leaves the group loses the mount but the files stay. A new user created with a deleted user's name gets a new home folder with a random suffix (`home/<name>-xxxxxxxx`); the old files stay with the deleted account. Such a mount cannot be SLM-only. SLM jobs and `ncclone scan` treat the base folder like any mount, so they also cover folders added outside ncclone.
+
+`ncclone -config config.yaml mount list` shows the mounts; `mount rescan [id|all]` reads a mount's whole tree now. Outside watched local mirror sources, external edits appear as users open folders or run a rescan. `ncclone scan [-user NAME | -mount NAME|ID | -storage ID] [-path PATH]` (server stopped) also reads every file of the chosen home, mount or storage, or only those under PATH, records its SHA-256 and lists files that no longer match it.
+
+A local storage is refused when its folder is empty or has no `.ncc` folder while the database lists files or mirror copies on it, because that is what an unmounted disk looks like. The log names the folder. Mount the disk and the next request works, without a restart.
+
+If you emptied or replaced the disk on purpose, or restored it without `.ncc`, create the file `.ncc/accept-empty` in that folder. The server must be able to write to `.ncc`. It deletes the file when it opens the storage. Files missing from the disk then leave the index, with their shares and versions, when their folder is listed. Open the folder or run `mount rescan` right away: if the server restarts first, a storage that is still empty is refused again.
+
+## Storage Lifecycle Management
+
+SLM implementation status, phase checklists, operational limits and verification steps are in [`docs/STORAGE-LIFECYCLE.md`](docs/STORAGE-LIFECYCLE.md). The current implementation is on `devel/v1.0.0`; destructive retirement remains explicit and approval-bound.
 
 ## Storage Lifecycle Management
 
@@ -70,9 +80,45 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318   # OTLP over HTTP
 OTEL_SERVICE_NAME=ncclone                           # optional, this is the default
 ```
 
+Or set the same in the config file. Each key overrides its environment variable; keys you leave out keep using the environment:
+
+```yaml
+telemetry:
+  endpoint: "http://localhost:4318"        # base URL; /v1/traces and /v1/metrics are appended
+  traces_endpoint: ""                      # full URL, overrides endpoint for traces
+  metrics_endpoint: ""                     # full URL, overrides endpoint for metrics
+  service_name: "ncclone"
+  resource_attributes: {deployment.environment: "test"}   # OTEL_RESOURCE_ATTRIBUTES
+  headers: {}                              # OTEL_EXPORTER_OTLP_HEADERS; may hold tokens
+  traces_sampler: "parentbased_always_on"  # always_on, always_off, traceidratio, parentbased_* variants
+  traces_sampler_arg: 1.0                  # OTEL_TRACES_SAMPLER_ARG, 0 to 1, for the traceidratio samplers
+slm:
+  time_scale: 1                            # test only: 288 makes one policy day five minutes (env NCCLONE_SLM_TIME_SCALE)
+  check_interval: 1h                       # how often the background mirror check runs
+  recheck_after: 24h                       # least time between two read-backs of one replica
+```
+
+Credentials and paths stay environment-only: `NCCLONE_CONFIG`, `NCCLONE_ADMIN_USER`, `NCCLONE_ADMIN_PASSWORD`, `NCCLONE_PASSWORD`.
+
 You get a span and the standard `http.server.*` metrics (duration, sizes) for every request, a `files.transfer` span for every copy or move (with file count and bytes), and a `ncclone.lock.wait` histogram showing how long requests wait for file locks. Requests that wait for a lock get a `vfs.lock.wait` span; uploads get `vfs.put.body` (or `dav.upload.chunk.body`) spans with the bytes read from the client. Span names hold the method and the kind of endpoint (`GET dav files`, `POST web jobs`), never file paths or user names.
 
 SLM adds `ncclone.slm.jobs` with `action` (`copy` or `tier`) and `result` (`done` or `failed`) attributes, plus `ncclone.slm.bytes` with the action attribute. These attributes are bounded; paths, users, storage IDs and object keys are never metric labels. Alert when failed jobs stay nonzero for 15 minutes, when failures exceed 5 in 10 minutes, or when bytes increase without completed jobs. Use `ncclone.slm.bytes` as the transfer-volume signal for provider cost budgets. OTLP export is the delivery path; alert routing and budget notifications belong in the collector or monitoring system.
+
+### Continuous mirror policies
+
+Enable `slm.worker: true`, choose one or more distinct SLM-only storages and approve a mirror preview. Each destination has its own optional prefix. Approval covers future matching files for that revision. Saving an edit requires another approval. Pausing suspends new copy claims. Migration 028 preserves existing approvals and maps each legacy mirror to one required destination with a minimum of one.
+
+All destinations receive a copy of the same file version. Required copies run first, then secondary, then optional. Within each role, lower priority numbers run first. Reads and recovery prefer the configured order. A file meets the protection target when every required destination and at least the minimum number of distinct destinations hold verified copies of its current version. Optional copies count. The source and older versions do not count. Check physical independence yourself, since different mounts may share a disk or bucket.
+
+Adding a destination backfills matching files after approval. Reordering leaves verified copies in place. Removing a destination keeps its replicas until an administrator explicitly requests cleanup for the old storage and prefix. The worker checks up to 64 current replicas per minute for missing objects or size changes. Same-size corruption is detected during checksum verification.
+
+With **Restore missing files from mirror** enabled, an approved policy checks for missing source files at worker startup and roughly every ten minutes. While recovery is pending, the web UI and WebDAV keep a missing file visible and readable if its parent folder remains and the current approved policy revision has a verified copy of that version. This also applies to a file deleted directly on disk while its folder remains: it is restored. Files deleted or renamed in ncclone are not restored, nor are files whose whole folder was deleted on disk and then noticed by ncclone; the copies of deleted files move to the mirror trash. If the newest replica is missing, corrupt or quarantined, recovery tries other copies of that version before older verified copies from that policy. The restored file may lack recent edits.
+
+Approved continuous mirrors react to uploads, copies, moves and restores as soon as ncclone commits them. The worker checks for new local source roots every five seconds and groups filesystem events until a path stays quiet for 400 ms. Copy time depends on the worker backlog. The worker also scans filecache at startup and every minute in pages of 1,000 files. Refresh the folder or run a mount rescan for external bucket edits or local changes missed while watches were offline or overloaded. The optional destination prefix is relative to the storage root. Different prefixes can share one destination.
+
+A mirror keeps the source folders and file names under `<destination prefix>/<mount name>/` (homes under `home/<user>/`, group folders under `groups/<name>/`), so files can be copied straight back. When a file changes, the previous copy moves to `.versions/` with a number appended. Renaming or moving a file in ncclone renames its copy. Copies of deleted files move to `.trash/` and are removed after the job's "Keep deleted files" days (default 30; -1 removes them at once, 0 keeps them).
+
+Overwrites and renames create new replicas. Deleting a source keeps its backups. Monitor retained bytes in Admin because older replicas remain until explicit cleanup. Tiering and retirement stay manual.
 
 ## SLM deferred scope
 

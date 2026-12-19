@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -254,6 +256,101 @@ func TestCrossStorageMoveKeepsIDsAndCopyGetsNewIDs(t *testing.T) {
 	root, err = s.Get(ctx, dstSID, "")
 	if err != nil || root.Size != int64(2*len("cross storage")) {
 		t.Fatalf("destination size: %+v, %v", root, err)
+	}
+}
+
+// A move inside one storage renames: the child keeps its row and the journal is left empty.
+func TestMoveInsideStorageRenames(t *testing.T) {
+	ctx := context.Background()
+	s, sid, _ := lifecycleService(t)
+	if _, err := s.Mkdir(ctx, sid, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	child := putText(t, s, sid, "docs/note.txt", "same storage")
+	source, err := s.Get(ctx, sid, "docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, created, err := s.MoveTo(ctx, source, sid, "renamed", false)
+	if err != nil || !created || moved.ID != source.ID {
+		t.Fatalf("move: %+v, %v, %v", moved, created, err)
+	}
+	got, err := s.Get(ctx, sid, "renamed/note.txt")
+	if err != nil || got.ID != child.ID {
+		t.Fatalf("child ID changed: %+v, %v", got, err)
+	}
+	if got := readText(t, s, sid, "renamed/note.txt"); got != "same storage" {
+		t.Fatalf("contents %q", got)
+	}
+	if _, err := s.Get(ctx, sid, "docs"); !errors.Is(err, ErrNotExist) {
+		t.Fatalf("source still present: %v", err)
+	}
+	var journal int
+	if err := s.DB.QueryRow(ctx, `SELECT COUNT(*) FROM file_operations`).Scan(&journal); err != nil || journal != 0 {
+		t.Fatalf("journal rows %d, %v", journal, err)
+	}
+}
+
+// crossDisk is a backend whose rename fails as a rename across a mounted disk does.
+type crossDisk struct{ storage.Backend }
+
+func (c crossDisk) Rename(context.Context, string, string) error {
+	return &os.LinkError{Op: "rename", Err: syscall.EXDEV}
+}
+
+// A rename that crosses a mounted disk reports errCrossDevice and leaves the item and journal untouched.
+func TestRenameAcrossMountReportsCrossDevice(t *testing.T) {
+	ctx := context.Background()
+	s, sid, _ := lifecycleService(t)
+	if _, err := s.Mkdir(ctx, sid, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	putText(t, s, sid, "docs/note.txt", "x")
+	src, err := s.Get(ctx, sid, "docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	be, err := s.Backend(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.renameInStorage(ctx, crossDisk{be}, src, "moved", tree{}); !errors.Is(err, errCrossDevice) {
+		t.Fatalf("got %v, want errCrossDevice", err)
+	}
+	if _, err := s.Get(ctx, sid, "docs/note.txt"); err != nil {
+		t.Fatalf("source moved: %v", err)
+	}
+	var journal int
+	if err := s.DB.QueryRow(ctx, `SELECT COUNT(*) FROM file_operations`).Scan(&journal); err != nil || journal != 0 {
+		t.Fatalf("journal rows %d, %v", journal, err)
+	}
+}
+
+// A folder that changes between the listing and the rename is put back, and nothing is recorded.
+func TestRenameInStorageUndoesChangedTree(t *testing.T) {
+	ctx := context.Background()
+	s, sid, _ := lifecycleService(t)
+	if _, err := s.Mkdir(ctx, sid, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	putText(t, s, sid, "docs/note.txt", "before")
+	src, err := s.Get(ctx, sid, "docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	be, err := s.Backend(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The listing said the folder was empty, but it holds a file: the fingerprints differ.
+	if _, _, err := s.renameInStorage(ctx, be, src, "renamed", tree{}); err == nil {
+		t.Fatal("rename with a stale listing succeeded")
+	}
+	if _, err := s.Get(ctx, sid, "docs/note.txt"); err != nil {
+		t.Fatalf("source was not put back: %v", err)
+	}
+	if _, err := s.Get(ctx, sid, "renamed"); !errors.Is(err, ErrNotExist) {
+		t.Fatalf("destination left behind: %v", err)
 	}
 }
 

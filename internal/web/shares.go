@@ -293,6 +293,12 @@ func (h *Handler) linkUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sh, err := h.FS.LinkPublic(r.Context(), token)
+	if err == nil {
+		// Held from the count check to its increment, so parallel guesses cannot all pass the same count.
+		mu := auth.KeyLock(strconv.FormatInt(sh.ID, 10))
+		mu.Lock()
+		defer mu.Unlock()
+	}
 	if err == nil && h.linkPasswordBlocked(r, sh.ID) {
 		http.Error(w, "too many attempts", http.StatusTooManyRequests)
 		return

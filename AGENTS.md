@@ -15,7 +15,7 @@
 
 ## Project
 - Container images are published only by the Release workflow, never by CI on a master push.
-- Session start: read every file in `docs/`, `docs/HANDOVER.md` first. Design: `docs/DESIGN.md`.
+- Session start: read `docs/HANDOVER.md`, then `docs/DESIGN.md`; read other docs only when relevant to the task.
 - Codebase questions: if `graphify-out/` exists, `/graphify query ...` first; `/graphify . --update` after large changes.
 - Tests: `go test ./...`; Postgres needs `NCCLONE_TEST_PG`.
 - `dbtest.Open` does not migrate: Postgres tests call `Migrate(ctx)` before writing rows.
@@ -43,6 +43,7 @@
 - Security policy or user-visible behavior (lockouts, admin expiry, link URLs, refused configs): state the trade-off first and wait for a yes. Never add the heads-up after the work.
 - Review requests (`/ponytail-review`, `/code-review`, "review"): report only, change no code unless asked. Each finding needs a concrete input or situation that fails.
 - PR merge and release only when asked. If branch policy blocks the merge, ask; never use `--admin`. Release: `gh workflow run release.yml --ref master`, then watch the run.
+- "Do the enchilada" means: commit, push a branch, open a PR, wait for green CI, squash-merge, then deploy to the VM (steps in `docs/HANDOVER.md`). Saying it is the request for all of these; it does not include a release.
 - Code-scanning alerts: give each a verdict. Dismiss only false positives or accepted risks, with a reason, after the user picks.
 
 ## Session limits
