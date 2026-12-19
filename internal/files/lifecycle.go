@@ -535,6 +535,29 @@ func copyBetween(ctx context.Context, src storage.Backend, sp string, dst storag
 	return g.Wait()
 }
 
+// renameInStorage moves src to dst inside its storage by renaming it. The caller holds the storage lock, so the
+// source cannot change meanwhile. The move is journaled, and it is undone if the database commit fails.
+func (s *Service) renameInStorage(ctx context.Context, be storage.Backend, src *Entry, dst string, t tree) (*Entry, bool, error) {
+	o := operation{ID: randHex(16), Kind: "move", FileID: src.ID, SrcSID: src.StorageID, SrcPath: src.Path,
+		DstSID: src.StorageID, DstPath: dst, Details: operationDetails{Fingerprint: fingerprint(t)}}
+	if err := s.beginOperation(ctx, &o); err != nil {
+		return nil, false, err
+	}
+	if err := be.Rename(ctx, src.Path, dst); err != nil {
+		return nil, false, errors.Join(err, s.forgetOperation(context.WithoutCancel(ctx), o))
+	}
+	if err := s.commitTransfer(ctx, &o, t); err != nil {
+		undo := be.Rename(context.WithoutCancel(ctx), dst, src.Path)
+		return nil, false, errors.Join(err, undo, s.forgetOperation(context.WithoutCancel(ctx), o))
+	}
+	s.changed(src.StorageID, dst, src.IsDir)
+	if err := s.forgetOperation(ctx, o); err != nil {
+		return nil, false, err
+	}
+	e, err := s.Get(ctx, src.StorageID, dst)
+	return e, true, err
+}
+
 func (s *Service) MoveTo(ctx context.Context, src *Entry, dstSID int64, dst string, overwrite bool) (*Entry, bool, error) {
 	return s.transfer(ctx, src, dstSID, dst, overwrite, true)
 }
@@ -580,6 +603,10 @@ func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst st
 	t, err := backendTree(ctx, srcBE, src.Path)
 	if err != nil {
 		return nil, false, err
+	}
+	// A move inside one storage that replaces nothing is a rename: no bytes are copied, so a big folder needs no space.
+	if move && src.StorageID == dstSID && old == nil {
+		return s.renameInStorage(ctx, srcBE, src, dst, t)
 	}
 	o := operation{ID: randHex(16), Kind: "copy", FileID: src.ID, SrcSID: src.StorageID, SrcPath: src.Path,
 		DstSID: dstSID, DstPath: dst, Details: operationDetails{Old: old, Fingerprint: fingerprint(t)}}
