@@ -113,8 +113,8 @@ func ipKey(ip netip.Addr) string {
 	return ip.String()
 }
 
-// kvFailed logs a store error on a counter. Throttling then counts as zero, so an outage would quietly switch
-// brute-force protection off; failing closed instead would lock everyone out during the same outage.
+// kvFailed logs a store error on a throttle counter. Callers fail closed on it: an unreadable counter means
+// the attempt is refused, so a store outage cannot switch brute-force protection off.
 func kvFailed(err error) {
 	if err != nil && !errors.Is(err, kv.ErrNotFound) {
 		slog.Warn("login throttle store", "err", err)
@@ -129,7 +129,9 @@ func (a *Auth) FailLink(r *http.Request) {
 	}
 }
 func (a *Auth) LinkThrottled(r *http.Request) bool {
-	return a.count(r, "lfail:"+a.ClientIP(r)) >= maxFailures
+	n, err := a.counted(r.Context(), "lfail:"+a.ClientIP(r))
+	kvFailed(err)
+	return err != nil || n >= maxFailures
 }
 
 // maxFlowStarts is how many Login Flow v2 flows one IP may start per failWindow. Each flow stores a few hundred
@@ -141,7 +143,7 @@ func (a *Auth) FlowStartAllowed(r *http.Request) bool {
 	n, err := a.KV.Incr(r.Context(), "lfs:"+a.ClientIP(r), failWindow)
 	if err != nil {
 		kvFailed(err)
-		return true
+		return false // store down: refuse the flow start rather than allow unlimited starts
 	}
 	return n <= maxFlowStarts
 }
@@ -180,12 +182,6 @@ func (a *Auth) counted(ctx context.Context, key string) (int, error) {
 	return n, nil
 }
 
-func (a *Auth) count(r *http.Request, key string) int {
-	n, err := a.counted(r.Context(), key)
-	kvFailed(err)
-	return n
-}
-
 // UserKey hashes the name: a raw name can exceed the key-value index limit, and then the counter write fails silently.
 func UserKey(ip, name string) string {
 	sum := sha256.Sum256([]byte(strings.ToLower(name)))
@@ -209,7 +205,7 @@ func (a *Auth) AttemptLock(r *http.Request) func() {
 func (a *Auth) Throttled(r *http.Request, name string) bool {
 	blocked, err := a.throttleState(r, name)
 	kvFailed(err)
-	return blocked
+	return err != nil || blocked // unknown counters: refuse, as Basic sign-in does
 }
 
 // throttleState reports whether password checks for name from r's address are blocked. A non-nil error means the
