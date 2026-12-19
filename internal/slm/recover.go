@@ -17,7 +17,7 @@ import (
 )
 
 // recoverPageLimit bounds one read of candidate generations; the cursor walks the rest.
-const recoverPageLimit = 500
+const recoverPageLimit = 5000
 
 type recoverCandidate struct {
 	generationID, sourceID, size, copyID, replicaID int64
@@ -51,11 +51,11 @@ func recoverMissing(ctx context.Context, w Worker, p Policy) error {
 
 // recoverPage returns the next page of replicated generations, unfiltered by selector, so the cursor always advances.
 func recoverPage(ctx context.Context, w Worker, p Policy, after int64) ([]recoverCandidate, error) {
-	// Semi-joins, not a join: the old form ran a correlated MAX per row (2.5 s a page on 200k copies).
+	// Probe for a newer generation per row (index on source) instead of a MAX over the whole table every page.
 	query := `SELECT g.id, g.source_storage_id, g.source_path, g.size
 		FROM slm_generations g
 		WHERE g.source_storage_id IS NOT NULL AND g.sha256 <> '' AND g.id > ?
-		AND g.id IN (SELECT MAX(id) FROM slm_generations WHERE source_storage_id IS NOT NULL GROUP BY source_storage_id, source_path)
+		AND NOT EXISTS (SELECT 1 FROM slm_generations x WHERE x.source_storage_id = g.source_storage_id AND x.source_path = g.source_path AND x.id > g.id)
 		AND EXISTS (SELECT 1 FROM slm_copies c WHERE c.generation_id = g.id AND c.state IN ('verified','quarantined')
 			AND EXISTS (SELECT 1 FROM slm_jobs j JOIN slm_policy_destinations d ON d.policy_id=j.policy_id AND d.storage_id=j.destination_id AND d.prefix=j.destination_prefix
 				WHERE j.generation_id=g.id AND j.policy_id=? AND j.destination_id=c.storage_id AND j.object_key=c.object_key AND j.action='copy'))` + notMovedOrDeleted
