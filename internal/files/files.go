@@ -681,6 +681,7 @@ func (s *Service) CachedChildren(ctx context.Context, dir *Entry) ([]*Entry, err
 // Rescan reconciles every folder of a storage with its backend, so files added, changed or removed
 // behind our back show up everywhere now instead of when each folder is next opened. It returns the folders read.
 func (s *Service) Rescan(ctx context.Context, sid int64, progress ...func(dir string, files int)) (int, error) {
+	ctx = context.WithValue(ctx, hashChangesKey{}, true) // the startup scan hashes every file whose size or mtime moved
 	root, err := s.Get(ctx, sid, "")
 	if err != nil {
 		return 0, err
@@ -744,6 +745,7 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 
 	var added []tree
 	var changed []storage.Info
+	var changedFiles []changedFile
 	var skipped []string
 	seen := map[string]bool{}
 	for _, i := range list {
@@ -779,7 +781,7 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 		return nil
 	}
 	s.noteSkipped(dir.StorageID, skipped) // a failed commit leaves a stale entry, which RetrySkipped drops
-	return s.DB.InTx(ctx, func(tx *db.Tx) error {
+	err = s.DB.InTx(ctx, func(tx *db.Tx) error {
 		if err := tx.Lock(ctx, dir.StorageID); err != nil {
 			return err
 		}
@@ -806,10 +808,15 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 				continue
 			}
 			mt := i.MTime.Unix()
+			var prev string
+			if err := tx.QueryRow(ctx, `SELECT sha256 FROM filecache WHERE id = ?`, c.ID).Scan(&prev); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, `UPDATE filecache SET size = ?, mtime = ?, storage_mtime = ?, etag = ?, checksum = '', sha256 = '' WHERE id = ?`,
 				i.Size, mt, mt, newETag(), c.ID); err != nil {
 				return err
 			}
+			changedFiles = append(changedFiles, changedFile{path: p, id: c.ID, oldSize: c.Size, oldMTime: c.StorageMTime, size: i.Size, mtime: mt, prev: prev})
 			delta += i.Size - c.Size
 		}
 		for _, t := range added {
@@ -824,6 +831,58 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 		}
 		return bump(ctx, tx, dir.StorageID, dir.Path, delta)
 	})
+	if err != nil || len(changedFiles) == 0 || !hashChanges(ctx) {
+		return err
+	}
+	s.hashChanged(ctx, be, dir.StorageID, changedFiles)
+	return nil
+}
+
+// changedFile is a file whose size or mtime moved on disk during a scan.
+type changedFile struct {
+	path            string
+	id              int64
+	oldSize, size   int64
+	oldMTime, mtime int64
+	prev            string // sha256 recorded before the change, "" if none
+}
+
+type hashChangesKey struct{}
+
+func hashChanges(ctx context.Context) bool {
+	on, _ := ctx.Value(hashChangesKey{}).(bool)
+	return on
+}
+
+// hashChanged records the SHA-256 of each changed file (after the transaction, so reads do not hold it) and logs it.
+func (s *Service) hashChanged(ctx context.Context, be storage.Backend, sid int64, files []changedFile) {
+	for _, f := range files {
+		sum, err := sha256File(ctx, be, f.path)
+		if err != nil {
+			slog.Warn("scan: hash of changed file failed", "storage", sid, "path", f.path, "err", err)
+			continue
+		}
+		if _, err := s.DB.Exec(ctx, `UPDATE filecache SET sha256 = ? WHERE id = ?`, sum, f.id); err != nil {
+			slog.Warn("scan: store hash of changed file failed", "storage", sid, "path", f.path, "err", err)
+			continue
+		}
+		slog.Info("scan: file changed on disk", "storage", sid, "path", f.path,
+			"old_size", f.oldSize, "new_size", f.size, "old_mtime", f.oldMTime, "new_mtime", f.mtime,
+			"sha256", sum, "content_same", f.prev != "" && f.prev == sum)
+	}
+}
+
+func sha256File(ctx context.Context, be storage.Backend, p string) (string, error) {
+	f, err := be.Open(ctx, p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func isDirIn(list []storage.Info, name string) bool {
