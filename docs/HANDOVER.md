@@ -5,7 +5,7 @@ Last updated: 2026-12-20. The long change log through 2026-12-19 is in git: `git
 
 ## Current state
 
-- `feature/server-logging` branches from `devel/v1.0.0`. Server logs default to INFO text on stderr. Configure format and level independently under `logging.console` and `logging.file`. A file path enables append mode. See [Server logging](../README.md#server-logging). Rotation is external. No deployment yet.
+- `feature/server-logging` branches from `devel/v1.0.0`. Server logs default to INFO text on stderr. Configure format and level independently under `logging.console` and `logging.file`. A file path enables append mode. See [Server logging](../README.md#server-logging). Rotation is external. Merged as PR #116 (`f5ce444`) and deployed to the VM: PID 617526, `listening` line shows `f5ce444`, `/status.php` returns 200. Rollback binary: `ncclone-vm.prev-222034`.
 - Logging verification on 2026-12-20 passed gofmt, vet, SQLite (386 passed, 17 skipped) and PostgreSQL 17 (393 passed, 11 skipped). Local HTTP checks covered mixed and single outputs, append, permissions, token privacy and startup errors. Production rotation and load remain unchecked.
 - PR #115 (squash-merged as `e5d6a37`, branch commit `e8738c5`) split `internal/files/lifecycle.go` into `versions.go`, `operation.go`, `trash.go`, `recover.go` and `prune.go`, and committed the SLM quarantine, recovery, schema 038/039 and WebDAV upload work. Deployed to the VM at `e8738c5`: new PID 410294, `listening` line shows that commit, `/status.php` returns 200. Rollback binary: `ncclone-vm.prev-<time>` in `/home/vboxuser/ncclone-vm/`.
 - Tests at `e8738c5`: `go vet ./...` and `gofmt` clean; `go test -count=1 ./...` passes on SQLite (382) and on PostgreSQL 17 (389).
