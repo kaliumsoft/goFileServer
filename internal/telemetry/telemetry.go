@@ -172,7 +172,7 @@ func Middleware(h http.Handler) http.Handler {
 		h.ServeHTTP(w, r)
 	})
 	return otelhttp.NewHandler(annotated, "ncclone", otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
-		return r.Method + " " + endpoint(r.URL.Path)
+		return r.Method + " " + Endpoint(r.URL.Path)
 	}))
 }
 
@@ -196,7 +196,8 @@ func WithRoute(mux *http.ServeMux) http.Handler {
 	})
 }
 
-func endpoint(p string) string {
+// Endpoint groups requests for traces and logs without including file names or public link tokens.
+func Endpoint(p string) string {
 	switch {
 	case strings.HasPrefix(p, "/remote.php/dav/files/"):
 		return "dav files"

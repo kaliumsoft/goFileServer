@@ -11,6 +11,17 @@ slm:
   mirror_storages: []
 data_dir: "./data"
 
+# Server logs. Each output accepts text or json and trace, debug, info, warn or error.
+logging:
+  console:
+    enabled: true    # stderr. Set false for file only.
+    format: text
+    level: info
+  file:
+    path: ""         # Set a path to append to a file, e.g. /var/log/ncclone/server.log.
+    format: json
+    level: info
+
 # Reverse proxies allowed to set X-Forwarded-For (used for login throttling).
 trusted_proxies: []   # e.g. ["127.0.0.1", "10.0.0.0/8"]
 

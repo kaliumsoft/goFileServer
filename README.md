@@ -71,6 +71,36 @@ SLM implementation status, phase checklists, operational limits and verification
 
 For live test traces, copy the `OTEL_*` settings from `start.ps1` into the test process without running that script (it starts the server). Use `OTEL_TRACES_SAMPLER=always_on` and `OTEL_SERVICE_NAME=ncclone-pg-tests`. Database test packages initialize and flush OTLP automatically, and exporter errors fail the run.
 
+## Server logging
+
+`server start` defaults to text on stderr at INFO. Set `logging.file.path` to append to a file too.
+For file only, set `logging.console.enabled` to false. Restart to apply changes.
+
+```yaml
+logging:
+  console: {enabled: true, format: text, level: info}
+  file: {path: /var/log/ncclone/server.log, format: json, level: debug}
+```
+
+Each output accepts `text` (key=value) or `json` (one object per line). Omitted formats default to text.
+Each level includes the levels above it in this table.
+
+| Minimum level | Events |
+| --- | --- |
+| ERROR | Server startup or shutdown fails, recovery fails, HTTP server failures |
+| WARN | A retry or fallback is needed, a replica is quarantined, cleanup fails |
+| INFO | Server starts or stops, an admin is created, a rescan finishes, a missing file is restored |
+| DEBUG | Routine mirror jobs, replica reads, file changes and client cancellations. `debugf` is an alias for `debug`. |
+| TRACE | Individual HTTP requests with method, endpoint category, status, duration, protocol and declared body length |
+
+Use a private directory outside served storage. Create it first and make it writable by the server.
+Relative paths use the process working directory. New files use mode 0600 on Unix. Existing permissions stay unchanged.
+Logs can include usernames, IPs, file names and errors. Limit access and arrange external rotation.
+Restart after renaming a log file. TRACE is independent of OpenTelemetry.
+
+Invalid levels or formats, no enabled output, or failure to open the file stop startup with an error on stderr.
+If a later write fails, the server reports the first failure on stderr and keeps trying the file.
+
 ## Monitoring (OpenTelemetry)
 
 Off by default. Set the standard OTLP variables and restart to send traces and metrics to a collector, Grafana, Jaeger and so on:

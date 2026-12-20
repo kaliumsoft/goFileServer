@@ -34,6 +34,6 @@ func (a *Auth) SessionGate(next http.Handler) http.Handler {
 // A cancelled request shows here with how long it had been waiting.
 func (a *Auth) checkFailed(r *http.Request, what string, start time.Time, err error) error {
 	slog.Warn(what+" check failed", "err", err, "cause", context.Cause(r.Context()), "after", time.Since(start),
-		"method", r.Method, "path", r.URL.Path, "ip", a.ClientIP(r))
+		"method", r.Method, "ip", a.ClientIP(r))
 	return ErrUnavailable
 }

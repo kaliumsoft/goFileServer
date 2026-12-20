@@ -276,7 +276,7 @@ func (q Queue) updateClaimAt(ctx context.Context, job *Job, state string, next t
 		return ErrStaleJob
 	}
 	if err == nil {
-		level := slog.LevelInfo
+		level := slog.LevelDebug
 		if state == StatePending && message != "" {
 			level = slog.LevelWarn
 		}
@@ -286,10 +286,13 @@ func (q Queue) updateClaimAt(ctx context.Context, job *Job, state string, next t
 }
 
 func logJob(ctx context.Context, d *db.DB, job Job, message, state string) {
-	logJobLevel(ctx, d, job, slog.LevelInfo, message, state, "")
+	logJobLevel(ctx, d, job, slog.LevelDebug, message, state, "")
 }
 
 func logJobLevel(ctx context.Context, d *db.DB, job Job, level slog.Level, message, state, jobError string) {
+	if !slog.Default().Enabled(ctx, level) {
+		return
+	}
 	var sourcePath string
 	_ = d.QueryRow(ctx, `SELECT source_path FROM slm_generations WHERE id = ?`, job.GenerationID).Scan(&sourcePath)
 	slog.Log(ctx, level, message, "job_id", job.ID, "action", job.Action, "state", state, "attempt", job.Attempts,
