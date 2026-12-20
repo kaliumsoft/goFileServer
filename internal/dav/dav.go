@@ -167,7 +167,7 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		code = http.StatusBadRequest
 	}
 	if code == http.StatusInternalServerError {
-		slog.Log(r.Context(), telemetry.RequestErrorLevel(r.Context(), err), "dav", "method", r.Method, "path", r.URL.Path, "err", err)
+		slog.Log(r.Context(), telemetry.RequestErrorLevel(r.Context(), err), "dav", "method", r.Method, "err", err)
 	}
 	msg := http.StatusText(code)
 	if m := files.UserMessage(err); m != "" && code == http.StatusForbidden { // fixed texts only, never a joined system error

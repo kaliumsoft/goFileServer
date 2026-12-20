@@ -52,7 +52,9 @@ func main() {
 	case "server":
 		switch {
 		case flag.NArg() == 2 && flag.Arg(1) == "start":
-			err = run(*cfgPath)
+			if run(*cfgPath) != nil {
+				os.Exit(1)
+			}
 		case flag.NArg() == 2 && flag.Arg(1) == "stop":
 			err = stopServer(*cfgPath)
 		default:
@@ -77,11 +79,30 @@ func main() {
 	}
 }
 
-func run(cfgPath string) error {
+func run(cfgPath string) (err error) {
+	previous := slog.Default()
+	var file *os.File
+	defer func() {
+		if err != nil {
+			slog.Error("server failed", "err", err)
+		}
+		slog.SetDefault(previous)
+		if file != nil {
+			if closeErr := file.Close(); closeErr != nil {
+				slog.Error("close log file", "err", closeErr)
+				err = errors.Join(err, closeErr)
+			}
+		}
+	}()
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return fmt.Errorf("read configuration: %w", err)
 	}
+	logger, file, err := serverLogger(cfg.Logging, os.Stderr)
+	if err != nil {
+		return err
+	}
+	slog.SetDefault(logger)
 	storage.SetFsync(cfg.FsyncOn())
 	slm.SetTimeScale(cfg.SLM.TimeScale)
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
@@ -124,11 +145,15 @@ func run(cfgPath string) error {
 		h = telemetry.Middleware(h)
 	}
 	uploadDir := cfg.UploadTempDir()
-	srv := &http.Server{Addr: cfg.Listen, Handler: logRequests(h), ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute}
+	srv := &http.Server{
+		Addr: cfg.Listen, Handler: logRequests(h),
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
+		ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute,
+	}
 	v, c := buildInfo()
 	slog.Info("listening", "version", v, "commit", c, "addr", cfg.Listen, "base_url", cfg.BaseURL, "db", cfg.Database.Driver)
 	go watchStop(ctx, cfg.DataDir, stop)
-	return serve(ctx, srv, func(ctx context.Context) {
+	err = serve(ctx, srv, func(ctx context.Context) {
 		if cfg.SLM.Worker {
 			done := make(chan struct{})
 			go func() {
@@ -139,6 +164,10 @@ func run(cfgPath string) error {
 		}
 		janitor(ctx, store, uploadDir, cfg.DataDir, ap.prune, ap.files.RetrySkipped)
 	})
+	if err == nil {
+		slog.Info("server stopped")
+	}
+	return err
 }
 
 func serve(ctx context.Context, srv *http.Server, runJanitor func(context.Context)) error {
@@ -343,6 +372,15 @@ func logRequests(h http.Handler) http.Handler {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, code: 200}
 		h.ServeHTTP(sw, r)
-		slog.Debug("http", "method", r.Method, "path", r.URL.Path, "status", sw.code, "dur", time.Since(start))
+		level := levelTrace
+		if sw.code >= 500 && sw.code != http.StatusInsufficientStorage && r.Context().Err() == nil {
+			level = slog.LevelError
+		}
+		if !slog.Default().Enabled(r.Context(), level) {
+			return
+		}
+		slog.Log(r.Context(), level, "http", "method", r.Method, "endpoint", telemetry.Endpoint(r.URL.Path),
+			"status", sw.code, "dur", time.Since(start),
+			"protocol", r.Proto, "content_length", r.ContentLength)
 	})
 }

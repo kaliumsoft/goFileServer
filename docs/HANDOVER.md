@@ -1,21 +1,26 @@
 # Handover — ncclone
 
 Read this first. Then read `docs/DESIGN.md` (architecture) and `README.md` (how to run).
-Last updated: 2026-12-18. The long change log up to that date is in git: `git show 136e455:docs/HANDOVER.md`.
+Last updated: 2026-12-20. The long change log through 2026-12-19 is in git: `git show 136e455:docs/HANDOVER.md`.
 
 ## Current state
 
+- `feature/server-logging` branches from `devel/v1.0.0`. Server logs default to INFO text on stderr. Configure format and level independently under `logging.console` and `logging.file`. A file path enables append mode. See [Server logging](../README.md#server-logging). Rotation is external. No deployment yet.
+- Logging verification on 2026-12-20 passed gofmt, vet, SQLite (386 passed, 17 skipped) and PostgreSQL 17 (393 passed, 11 skipped). Local HTTP checks covered mixed and single outputs, append, permissions, token privacy and startup errors. Production rotation and load remain unchecked.
+- PR #115 (squash-merged as `e5d6a37`, branch commit `e8738c5`) split `internal/files/lifecycle.go` into `versions.go`, `operation.go`, `trash.go`, `recover.go` and `prune.go`, and committed the SLM quarantine, recovery, schema 038/039 and WebDAV upload work. Deployed to the VM at `e8738c5`: new PID 410294, `listening` line shows that commit, `/status.php` returns 200. Rollback binary: `ncclone-vm.prev-<time>` in `/home/vboxuser/ncclone-vm/`.
+- Tests at `e8738c5`: `go vet ./...` and `gofmt` clean; `go test -count=1 ./...` passes on SQLite (382) and on PostgreSQL 17 (389).
 - Deployed SLM auto-recovery to the VM as `9043ac9+recovery-page` (rollback binary `ncclone-vm.prev-172115`). PostgreSQL 17 on the VM checked 100,001 candidates in 201 pages in 2.17 seconds in a read-only SQL loop. The old first page alone took 2.12 seconds. Both queries selected the same IDs. The measurement excludes filesystem checks and network round trips. Login returned HTTP 200. PostgreSQL averaged 3.3% of one core over six seconds after startup. Peak CPU during recovery remains unmeasured.
 
 - Branch `devel/v1.0.0`, last merge #86. Latest release: 0.0.12 from `master`; Ansible pins that image. Releases are published only by the Release workflow.
 - All work up to #86 is committed, including mirrors, per-user mounts, the versions and info dialogs and the Performance tab. The schema is at migration 037.
-- `go vet ./...` and the full SQLite suite pass at `136e455`. Last recorded PostgreSQL run: 333 tests passed.
 - SLM capabilities and Project 10 release gates are documented in [STORAGE-LIFECYCLE.md](STORAGE-LIFECYCLE.md). Power-loss injection and broader provider evidence remain open. Source retirement and reverse cutover have no production caller, only tests, so "Retirement grace days" has no effect today.
 
 ## Open work
 
-### Audit of 2026-12-18 (A1 to A4 and A6 fixed, the rest open)
-Details, fixes and consequences are in `docs/audit.md`, which stays uncommitted until the security findings are fixed (the repository is public).
+### Audit of 2026-12-18 (A1 to A6 and A8 to A12 fixed; A7 open)
+Details, fixes and consequences are in `docs/audit.md`, which stays uncommitted until the security findings are fixed (the repository is public). `docs/audit.md` now lists only the open item 14 (folder listing queries). Completed items were removed from it. A8 was checked in code this round: the rescan re-stats each missing row under the lock (`files.go` ~line 780).
+
+- WebDAV lock table (`internal/vfs/davlocks.go`) scans every lock on each write. Fine for the expected load (tens of users). Not indexed; decision pending.
 
 Reproduced with throwaway tests:
 - A1. Fixed: `files.checkDisk` refuses a local storage that looks unmounted, see Decisions.
@@ -48,7 +53,7 @@ From reading the code:
 - 12. An SLM copy batch (64 jobs) can outlast its 10-minute lease.
 - 13. One `ncc_link` cookie for all links: unlocking a second link locks the first.
 - 14. A thumbnail build uses the first request's context; if it disconnects, the others waiting get 404.
-- 15. Two INFO lines and one extra query per SLM job.
+- 15. Fixed on `feature/server-logging`. Routine mirror jobs log at DEBUG. When filtered, they skip the source-path query. Retries with an error log at WARN.
 - 16. `Browse` loads all children of a folder before paging.
 - Log a warning before the zip abort. Large mirror replicas are read in full on every request.
 
@@ -139,7 +144,7 @@ NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" g
 | `db` | SQLite/PostgreSQL via `otelsql`; `?` rebound to `$n`; migrations `schema/{sqlite,postgres}/NNN_*.sql`; SQLite to PostgreSQL copy |
 | `kv` | TTL store (sessions, login flow, throttling), DB-backed or Redis |
 | `storage` | Backends: `Local` (`os.Root`), `S3` (minio-go) |
-| `files` | filecache, ETags, folder sizes, reconcile, versions, trash, transfers, `file_operations` journal, prune, recover, scan |
+| `files` | filecache, ETags, folder sizes, reconcile, transfers (`lifecycle.go`), versions (`versions.go`), trash and restore (`trash.go`), `file_operations` journal (`operation.go`), prune (`prune.go`), recover (`recover.go`), scan |
 | `slm` | mirror and tier policies, plans, job queue, worker, replica checks, recovery, manifests |
 | `users` | accounts, passwords, app passwords, groups, OIDC provisioning |
 | `auth` | Basic, app password and session sign-in, throttling, same-origin check |

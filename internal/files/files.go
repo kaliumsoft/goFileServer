@@ -247,7 +247,7 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 			return nil, err
 		}
 		if data, ok := s.readCache.get(cacheKey{generation: generation, path: p}); ok {
-			slog.Info("served from mirror replica", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "cache", true)
+			slog.Debug("served from mirror replica", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "cache", true)
 			return &memoryFile{data: data}, nil
 		}
 		b, err := s.Backend(ctx, replicaStorage)
@@ -267,7 +267,7 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 				continue
 			}
 			if (expectedSize == 0 && expectedHash == "" || n == expectedSize) && (expectedHash == "" || hex.EncodeToString(hash.Sum(nil)) == expectedHash) {
-				slog.Info("served from mirror replica", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "cache", false)
+				slog.Debug("served from mirror replica", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "cache", false)
 				if !head.over {
 					f.Close()
 					s.readCache.put(cacheKey{generation: generation, path: p}, head.data)
@@ -854,7 +854,7 @@ func (s *Service) hashChanged(ctx context.Context, be storage.Backend, sid int64
 			slog.Warn("scan: store hash of changed file failed", "storage", sid, "path", f.path, "err", err)
 			continue
 		}
-		slog.Info("scan: file changed on disk", "storage", sid, "path", f.path,
+		slog.Debug("scan: file changed on disk", "storage", sid, "path", f.path,
 			"old_size", f.oldSize, "new_size", f.size, "old_mtime", f.oldMTime, "new_mtime", f.mtime,
 			"sha256", sum, "content_same", f.prev != "" && f.prev == sum)
 	}
