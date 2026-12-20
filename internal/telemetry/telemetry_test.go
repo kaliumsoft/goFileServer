@@ -21,7 +21,7 @@ func TestEndpointHidesNames(t *testing.T) {
 		"/":                                           "web home",
 		"/admin/users/7":                              "web admin",
 	} {
-		if got := endpoint(p); got != want {
+		if got := Endpoint(p); got != want {
 			t.Errorf("%s: %q, want %q", p, got, want)
 		}
 	}

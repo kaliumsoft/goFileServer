@@ -23,11 +23,25 @@ const (
 
 var oidcID = regexp.MustCompile(`^[a-z0-9_-]{1,40}$`)
 
+type Logging struct {
+	Console struct {
+		Enabled bool   `yaml:"enabled"`
+		Format  string `yaml:"format"`
+		Level   string `yaml:"level"`
+	} `yaml:"console"`
+	File struct {
+		Path   string `yaml:"path"`
+		Format string `yaml:"format"`
+		Level  string `yaml:"level"`
+	} `yaml:"file"`
+}
+
 type Config struct {
-	Listen  string `yaml:"listen"`
-	BaseURL string `yaml:"base_url"` // public URL, e.g. https://cloud.example.com
-	DataDir string `yaml:"data_dir"`
-	Redis   string `yaml:"redis_url"` // empty = DB-backed kv; may hold a password, never log it
+	Logging Logging `yaml:"logging"`
+	Listen  string  `yaml:"listen"`
+	BaseURL string  `yaml:"base_url"` // public URL, e.g. https://cloud.example.com
+	DataDir string  `yaml:"data_dir"`
+	Redis   string  `yaml:"redis_url"` // empty = DB-backed kv; may hold a password, never log it
 	// Reverse proxies whose X-Forwarded-For is trusted for client IPs (login throttling), e.g. ["10.0.0.0/8"].
 	TrustedProxiesRaw []string       `yaml:"trusted_proxies"`
 	TrustedProxies    []netip.Prefix `yaml:"-"`
@@ -112,6 +126,7 @@ func (c *Config) UploadTempDir() string {
 
 func Load(path string) (*Config, error) {
 	c := &Config{Listen: ":8080", DataDir: "./data"}
+	c.Logging.Console.Enabled = true
 	if path != "" {
 		b, err := os.ReadFile(path)
 		if err != nil {
