@@ -1,5 +1,9 @@
 # Agent instructions — ncclone
 
+## Project website
+
+Edit the public project website in [`site/gofileserver/` in `kaliumsoft/website`](https://github.com/kaliumsoft/website/tree/main/site/gofileserver). With sibling checkouts, use `../kaliumsoft/site/gofileserver/`. The site is published at https://kaliumsoft.dev/gofileserver/.
+
 ## Style
 - `/ponytail ultra` (smallest complete change) and `/ultracave` (terse replies) stay on all session. Persisted text (code, comments, docs, commits) is plain prose.
 
