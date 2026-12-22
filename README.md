@@ -1,5 +1,7 @@
 # goFileServer (ncclone)
 
+[Website](https://kaliumsoft.dev/gofileserver/)
+
 goFileServer is a self-hosted file server for storing, sharing and syncing files. It provides a browser interface and a WebDAV API compatible with the Nextcloud desktop client, so you can access files from the web or keep folders in sync across computers.
 
 You can upload and download files, organize folders, share files with other users or through public links, and recover deleted files or earlier versions. It supports multiple users, group folders and OpenID Connect sign-in.
