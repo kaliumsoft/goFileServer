@@ -1,11 +1,43 @@
 package dav
 
 import (
+	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestDepthOneListingSlots(t *testing.T) {
+	h, u := uploadHandler(t)
+	const root = "/remote.php/dav/files/alice/"
+	for range cap(listingSlots) {
+		listingSlots <- struct{}{}
+	}
+	func() {
+		defer func() {
+			for len(listingSlots) > 0 {
+				<-listingSlots
+			}
+		}()
+		uploadRequest(t, h, u, "PROPFIND", root, "", http.StatusMultiStatus, "Depth", "0")
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		r := httptest.NewRequestWithContext(ctx, "PROPFIND", root, nil)
+		r.Header.Set("Depth", "1")
+		w := httptest.NewRecorder()
+		h.propfind(w, r, u, target{prefix: root})
+		if w.Body.Len() != 0 || len(listingSlots) != cap(listingSlots) {
+			t.Fatal("canceled listing wrote a response or took another request's slot")
+		}
+	}()
+	uploadRequest(t, h, u, "PROPFIND", root, "", http.StatusMultiStatus, "Depth", "1")
+	if len(listingSlots) != 0 {
+		t.Fatal("listing did not release its slot")
+	}
+}
 
 func TestParsePropfindLimitsAndDeduplicates(t *testing.T) {
 	body := func(n int, name func(int) string) string {

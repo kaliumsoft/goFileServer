@@ -21,4 +21,7 @@ func TestThrottleFailsClosedWhenStoreDown(t *testing.T) {
 	if a.FlowStartAllowed(r) {
 		t.Fatal("FlowStartAllowed allowed a flow start with the store down")
 	}
+	if a.AllowRecipientSearch(r, 1) {
+		t.Fatal("recipient search allowed with the store down")
+	}
 }

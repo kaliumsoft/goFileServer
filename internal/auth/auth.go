@@ -65,16 +65,22 @@ func With(ctx context.Context, id *Identity) context.Context {
 
 // ClientIP returns the address a client is counted under. X-Forwarded-For is read only from trusted proxies.
 func (a *Auth) ClientIP(r *http.Request) string {
+	key, _ := a.clientIP(r)
+	return key
+}
+
+// The second result says a trusted proxy supplied a usable client address.
+func (a *Auth) clientIP(r *http.Request) (string, bool) {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
 	ip, err := netip.ParseAddr(host)
 	if err != nil {
-		return host
+		return host, false
 	}
 	if !a.trusted(ip) {
-		return ipKey(ip)
+		return ipKey(ip), false
 	}
 	// Each proxy appends the address it received from, so the list runs client first. Walk it from the right, past
 	// trusted proxies: the first other address is the client. Stop at anything unparsable. Proxies may send one
@@ -84,14 +90,14 @@ func (a *Auth) ClientIP(r *http.Request) string {
 	for i := len(hops) - 1; i >= 0; i-- {
 		addr, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
 		if err != nil {
-			break
+			return ipKey(client), false
 		}
 		client = addr
 		if !a.trusted(addr) {
 			break
 		}
 	}
-	return ipKey(client)
+	return ipKey(client), true
 }
 
 func (a *Auth) trusted(ip netip.Addr) bool {
@@ -132,6 +138,13 @@ func (a *Auth) LinkThrottled(r *http.Request) bool {
 	n, err := a.counted(r.Context(), "lfail:"+a.ClientIP(r))
 	kvFailed(err)
 	return err != nil || n >= maxFailures
+}
+
+// AllowRecipientSearch shares one per-user limit across the web and OCS share dialogs.
+func (a *Auth) AllowRecipientSearch(r *http.Request, uid int64) bool {
+	n, err := a.KV.Incr(r.Context(), "rcpt:"+strconv.FormatInt(uid, 10), time.Minute)
+	kvFailed(err)
+	return err == nil && n <= 30
 }
 
 // maxFlowStarts is how many Login Flow v2 flows one IP may start per failWindow. Each flow stores a few hundred

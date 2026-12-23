@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	"path"
 	"sort"
@@ -616,8 +617,12 @@ func (s *Service) Put(ctx context.Context, u *users.User, p string, r io.Reader,
 	}
 	defer func() { tmp.Close(); os.Remove(tmp.Name()) }()
 	src := r
-	if limit >= 0 {
-		src = io.LimitReader(r, limit+1) // one byte over the limit proves the client exceeds it
+	readLimit := limit
+	if size >= 0 {
+		readLimit = size // spoolLimit already checked that the declared size fits the quota.
+	}
+	if readLimit >= 0 && readLimit < math.MaxInt64 {
+		src = io.LimitReader(r, readLimit+1) // one byte over the limit proves the client exceeds it
 	}
 	var dst io.Writer = tmp
 	sum, want := newChecksum(checksum)
@@ -728,7 +733,7 @@ func (s *Service) Delete(ctx context.Context, u *users.User, p string, cond Cond
 		return err
 	}
 	if key != "" {
-		s.DAVLocks.Drop(key)
+		return s.DAVLocks.Drop(key)
 	}
 	return nil
 }
@@ -875,8 +880,7 @@ func (s *Service) Move(ctx context.Context, u *users.User, src, dst string, over
 	}
 	n, created, err := s.move(ctx, u, src, dst, overwrite, cond)
 	if err == nil && srcKey != "" && dstKey != "" && srcKey != dstKey {
-		s.DAVLocks.Drop(dstKey)
-		s.DAVLocks.Move(srcKey, dstKey)
+		err = s.DAVLocks.Move(srcKey, dstKey)
 	}
 	return n, created, err
 }

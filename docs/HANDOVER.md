@@ -1,9 +1,23 @@
 # Handover — ncclone
 
+2026-12-23 — Added the [FUSE and Samba proposal](FUSE-SAMBA.md). The [Windows drive options](FUSE-SAMBA.md#remote-windows-drives) compare Samba over QUIC with WinFsp over WebDAV and outline a possible client API. Native mounts remain deferred. Neither remote path nor tier migration through a mount has been tested.
+
 Read this first. Then read `docs/DESIGN.md` (architecture) and `README.md` (how to run).
-Last updated: 2026-12-20. The long change log through 2026-12-19 is in git: `git show 136e455:docs/HANDOVER.md`.
+Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git show 136e455:docs/HANDOVER.md`.
+
+- 2026-12-21: Recovery of an interrupted same-storage rename checks the destination tree when the source has disappeared before the database commit. It keeps the original IDs and skips source deletion during cleanup so a replacement created during recovery survives. Regression: `TestRecoverFinishesInterruptedInStorageRename`.
 
 ## Current state
+
+- 2026-12-21: Updated the GitHub About description and verified 13 repository topics for `mbartsch/goFileServer`.
+
+- 2026-12-21: Verification passed gofmt, vet, SQLite (393 passed) and PostgreSQL 17 (400 passed, 11 skipped). The initial disposable PostgreSQL instance hit its connection ceiling. The full rerun used 300 connections. Both containers were stopped.
+
+- 2026-12-21: File PROPFIND requests at Depth 1 share two slots through the end of response streaming. Waiting requests can cancel. There is no 100,000-child cutoff because a sync client needs the full listing. A single listing still retains all child metadata.
+
+- 2026-12-21: Interrupted renames compare destination bytes with recorded SHA-256 values, including descendants. A mismatch keeps the journal for retry. Files without a digest still use the tree check. Normal renames do not read file contents.
+- 2026-12-21: Upload spooling stops after one byte beyond a declared size even with unlimited quota. Unknown lengths still use the available quota.
+- 2026-12-21: WebDAV locks survive a restart of the single server. Keep `data_dir/dav-locks.json` private because it holds lock tokens. Startup rejects an unreadable or malformed snapshot. If saving fails after a file move or deletion, the live locks follow the change but the snapshot can remain stale until the next successful save.
 
 - `feature/server-logging` branches from `devel/v1.0.0`. Server logs default to INFO text on stderr. Configure format and level independently under `logging.console` and `logging.file`. A file path enables append mode. See [Server logging](../README.md#server-logging). Rotation is external. Merged as PR #116 (`f5ce444`) and deployed to the VM: PID 617526, `listening` line shows `f5ce444`, `/status.php` returns 200. Rollback binary: `ncclone-vm.prev-222034`.
 - Logging verification on 2026-12-20 passed gofmt, vet, SQLite (386 passed, 17 skipped) and PostgreSQL 17 (393 passed, 11 skipped). Local HTTP checks covered mixed and single outputs, append, permissions, token privacy and startup errors. Production rotation and load remain unchecked.
@@ -17,7 +31,7 @@ Last updated: 2026-12-20. The long change log through 2026-12-19 is in git: `git
 
 ## Open work
 
-### Audit of 2026-12-18 (A1 to A6 and A8 to A12 fixed; A7 open)
+### Audit of 2026-12-18 (A1 to A12 fixed)
 Details, fixes and consequences are in `docs/audit.md`, which stays uncommitted until the security findings are fixed (the repository is public). `docs/audit.md` now lists only the open item 14 (folder listing queries). Completed items were removed from it. A8 was checked in code this round: the rescan re-stats each missing row under the lock (`files.go` ~line 780).
 
 - WebDAV lock table (`internal/vfs/davlocks.go`) scans every lock on each write. Fine for the expected load (tens of users). Not indexed; decision pending.
@@ -31,7 +45,7 @@ Reproduced with throwaway tests:
 From reading the code:
 - A5. Fixed: S3 `Stat` and `List` report the backend's `LastModified`, the only time a listing on AWS returns. The client's time stays in `mtime`.
 - A6. Fixed: mirror objects move outside database transactions, see Decisions.
-- A7. A move inside one storage copies all bytes, then deletes the source (`files.transfer`). `Trash` already renames.
+- A7. Fixed: a move inside one storage uses a rename unless it replaces an item or crosses a filesystem boundary.
 - A8. Fixed: a rescan checks the disk again under the storage lock before it removes a row.
 - A9. Fixed: a failed mirror job no longer ends the drain; its destination is skipped for the rest of that drain.
 - A10. Fixed: a reused username gets a new home folder `home/<name>-xxxxxxxx`, see Decisions.
@@ -42,12 +56,12 @@ From reading the code:
 - P3. Fixed: folder rescan is one pass over the listing (was O(n²) per folder).
 - P4. Fixed: upload staging totals are walked at most once a minute or after an upload ends. A retried chunk is counted again until the next walk (at most a minute); this only refuses early.
 - P5. Fixed: the account password page takes the per-address sign-in lock.
-- P6. Fixed: the login throttle, link-guess throttle and Login Flow start limit refuse when their counters cannot be read (a store outage now blocks these, as Basic sign-in already did). Trade-off accepted by the owner.
+- P6. Fixed: a counter store outage blocks sign-in, current-password checks, public-link guesses and Login Flow starts. See `TestThrottleFailsClosedWhenStoreDown` and `TestAccountPasswordFailsClosedWhenCountersUnreadable`. Trade-off accepted by the owner.
 
 ### Older backlog (carried forward; needs revalidation)
 - 6. Fixed: `vfs.children` builds ordinary child nodes from the already listed entries, avoiding one DB lookup per file. Mount/share roots still use full path resolution; listings with added roots still sort.
 - 8. Fixed: guesses at one link are serialised, so parallel requests cannot all pass the count.
-- 9. OCS `sharees` gives partial user matches without a rate limit; web search is exact-name, 30 per minute. Needs the owner's yes, because the client stops suggesting names while typing.
+- 9. Fixed: OCS and web recipient searches require exact usernames and share a limit of 30 per minute per user. A counter outage returns no matches. Group searches still allow partial names and return at most 25 matches.
 - 10. `EmptyTrash` stops at the first failing item and runs on the request context.
 - 11. `files.Put` returns the `slm.mirror_storages` scheduling error although the file is stored.
 - 12. An SLM copy batch (64 jobs) can outlast its 10-minute lease.
@@ -59,9 +73,7 @@ From reading the code:
 
 ### Decide or verify before internet exposure
 - Re-run a security review, `govulncheck` and a secrets scan.
-- S3 keys (`storages.config`) and OIDC client secrets (`oidc_providers`) are stored unencrypted.
-- When the counter store is down, account-password login returns 503, but current-password checks, public-link throttling and login-flow starts run without limits. Decide whether to block those too.
-- Behind a proxy with a plain `http://` base URL, `trusted_proxies` is not enforced and all clients share one throttle address.
+- S3 keys (`storages.config`) and OIDC client secrets (`oidc_providers`) remain unencrypted by owner decision on 2026-12-21. Protect database access and backups accordingly.
 - 300 failures per 15 minutes lock an account from every address, so anyone can lock a victim out. 2FA or a captcha would lift that.
 
 ### Not verified
@@ -97,14 +109,14 @@ From reading the code:
 - Auto-recover restores files lost from the source, never files deleted or renamed in ncclone.
 - The account-wide login ceiling and showing a link URL only once reverse earlier choices, on purpose.
 - OIDC admin rights lapse 24 hours after the last OIDC login. Local admins are not affected.
-- An https `base_url` with empty `trusted_proxies` refuses to start.
+- An https `base_url` with empty `trusted_proxies` refuses to start. For HTTP and HTTPS, requests with proxy forwarding headers require a trusted peer and a usable `X-Forwarded-For`. A proxy that sends no forwarding headers looks like a direct client.
 - With `database.driver: postgres`, startup refuses when `ncclone.db` exists and PostgreSQL has no schema.
 - Sizes and quotas use 1024 units; `quota_gb` is GiB.
 - CI does not build the Docker image. Run `scripts/test-docker.sh` before a release.
 
 ## Known gaps (by design or deferred)
 
-- **Single node:** path locks, WebDAV locks, login attempt locks, quota reservations, jobs and rescan status live in memory. Chunk staging is on local disk.
+- **Single node:** path locks, login attempt locks, quota reservations, jobs and rescan status live in memory. WebDAV lock snapshots and chunk staging are on local disk.
 - **Chunked upload:** assembly writes the file a second time, so peak disk is about twice the file.
 - **WebDAV LOCK** on a missing name creates an empty file that stays after the lock expires.
 - **Quota:** uploads during a copy can overshoot. Trash and versions are not counted.

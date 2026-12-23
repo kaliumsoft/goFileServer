@@ -83,7 +83,12 @@ func (h *Handler) lock(w http.ResponseWriter, r *http.Request, u *users.User, t 
 			fail(w, r, err)
 			return
 		}
-		if l := h.FS.DAVLocks.Refresh(key, heldTokens(r), time.Now().Add(timeout)); key != "" && l != nil {
+		l, err := h.FS.DAVLocks.Refresh(key, heldTokens(r), time.Now().Add(timeout))
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		if key != "" && l != nil {
 			h.lockReply(w, r, t, l, http.StatusOK)
 			return
 		}
@@ -136,6 +141,9 @@ func (h *Handler) lock(w http.ResponseWriter, r *http.Request, u *users.User, t 
 	case errors.Is(err, vfs.ErrTooManyLocks):
 		http.Error(w, "too many locks", http.StatusForbidden)
 		return
+	case err != nil:
+		fail(w, r, err)
+		return
 	}
 	h.lockReply(w, r, t, l, status)
 }
@@ -158,9 +166,16 @@ func (h *Handler) lockReply(w http.ResponseWriter, r *http.Request, t target, l 
 func (h *Handler) unlock(w http.ResponseWriter, r *http.Request, u *users.User, t target) {
 	tok := strings.Trim(strings.TrimSpace(r.Header.Get("Lock-Token")), "<>")
 	key, err := h.FS.LockKey(r.Context(), u, t.path)
-	if err == nil && key != "" && h.FS.DAVLocks.Remove(key, tok) {
-		w.WriteHeader(http.StatusNoContent)
-		return
+	if err == nil && key != "" {
+		removed, err := h.FS.DAVLocks.Remove(key, tok)
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		if removed {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 	}
 	http.Error(w, "no such lock", http.StatusConflict)
 }

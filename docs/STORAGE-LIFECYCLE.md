@@ -3,6 +3,8 @@
 Current branch: `devel/v1.0.0`  
 Current status: SLM implementation and documented Project 10 release gates are complete. Crash power-loss injection and broader provider evidence remain limitations. See [HANDOVER.md](HANDOVER.md) for current repository and release status.
 
+See the [FUSE and Samba proposal](FUSE-SAMBA.md) for deferred filesystem integration.
+
 ## Product contract
 
 SLM moves file bytes between local and S3-compatible storage without changing the user-visible namespace. File IDs, paths, metadata, versions, shares and permissions remain DB-owned. Reads use `files.Service.Open`; source retirement is never automatic.

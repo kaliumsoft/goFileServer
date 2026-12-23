@@ -2,8 +2,13 @@ package vfs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
+	"os"
 	"path"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,8 +18,7 @@ import (
 	"ncclone/internal/users"
 )
 
-// shortcut: WebDAV locks live in memory (exclusive write locks only), so a restart drops them and they are not shared
-// between processes; fine for the single-node design, move to a DB table if that ever changes.
+// shortcut: one process owns the lock snapshot. Multiple servers would need a shared transaction.
 
 // Lock is a WebDAV write lock. Key is LockKeyOf the storage path it covers, so a lock follows the file: it holds
 // through every view of that file (a share, a mount, the owner's own tree) and not only through one name.
@@ -26,8 +30,72 @@ type Lock struct {
 
 // LockTable holds the WebDAV locks of the service. Web-UI writes check it too, so a lock stops them as well.
 type LockTable struct {
-	mu sync.Mutex
-	m  map[string]*Lock // by token
+	mu   sync.Mutex
+	m    map[string]Lock // by token
+	file string
+}
+
+// Load restores the single server's locks before it starts accepting requests.
+func (t *LockTable) Load(dataDir string) error {
+	t.file = filepath.Join(dataDir, "dav-locks.json")
+	b, err := os.ReadFile(t.file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var locks map[string]Lock
+	if err := json.Unmarshal(b, &locks); err != nil {
+		return err
+	}
+	if locks == nil {
+		return errors.New("empty WebDAV lock snapshot")
+	}
+	now := time.Now()
+	for tok, l := range locks {
+		if tok == "" || tok != l.Token || l.Key == "" || l.Expires.IsZero() {
+			return errors.New("invalid WebDAV lock snapshot")
+		}
+		if !now.Before(l.Expires) {
+			delete(locks, tok)
+		}
+	}
+	t.m = locks
+	return nil
+}
+
+// saveLocked publishes the new table only after replacing the snapshot. Moves and deletes
+// already changed the files, so their caller updates the live table even if the write fails.
+func (t *LockTable) saveLocked(locks map[string]Lock) error {
+	if t.file == "" {
+		t.m = locks
+		return nil
+	}
+	dir := filepath.Dir(t.file)
+	f, err := os.CreateTemp(dir, ".dav-locks-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err = json.NewEncoder(f).Encode(locks); err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), t.file); err != nil {
+		return err
+	}
+	t.m = locks
+	if runtime.GOOS == "windows" {
+		return nil // Windows does not support syncing a directory handle.
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
 }
 
 // MaxLocksPerUser caps the active locks one user may hold. Each LOCK may also create an empty file.
@@ -72,11 +140,12 @@ func (t *LockTable) Add(l *Lock, held map[string]bool) error {
 	if t.countLocked(l.User) >= MaxLocksPerUser {
 		return ErrTooManyLocks
 	}
-	if t.m == nil {
-		t.m = map[string]*Lock{}
+	locks := maps.Clone(t.m)
+	if locks == nil {
+		locks = map[string]Lock{}
 	}
-	t.m[l.Token] = l
-	return nil
+	locks[l.Token] = *l
+	return t.saveLocked(locks)
 }
 
 // Empty reports whether no lock is held (expired ones included until they are swept).
@@ -94,49 +163,58 @@ func (t *LockTable) Count(user string) int {
 }
 
 // Refresh extends the lock at key that held presents, and returns it (nil when there is none).
-func (t *LockTable) Refresh(key string, held map[string]bool, expires time.Time) *Lock {
+func (t *LockTable) Refresh(key string, held map[string]bool, expires time.Time) (*Lock, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for tok, l := range t.m {
 		if held[tok] && l.Key == key && time.Now().Before(l.Expires) {
 			l.Expires = expires
-			return l
+			locks := maps.Clone(t.m)
+			locks[tok] = l
+			return &l, t.saveLocked(locks)
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // Remove deletes the lock with token at key (UNLOCK). It reports whether one was removed.
-func (t *LockTable) Remove(key, token string) bool {
+func (t *LockTable) Remove(key, token string) (bool, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if l, ok := t.m[token]; ok && l.Key == key {
-		delete(t.m, token)
-		return true
+		locks := maps.Clone(t.m)
+		delete(locks, token)
+		err := t.saveLocked(locks)
+		return err == nil, err
 	}
-	return false
+	return false, nil
 }
 
 // Drop removes the locks at key and below it (the file was deleted or overwritten).
-func (t *LockTable) Drop(key string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for tok, l := range t.m {
-		if l.Key == key || strings.HasPrefix(l.Key, key+"/") {
-			delete(t.m, tok)
-		}
-	}
+func (t *LockTable) Drop(key string) error {
+	return t.Move("", key)
 }
 
-// Move re-keys the locks at oldKey and below it to newKey, so their tokens keep working at the new name.
-func (t *LockTable) Move(oldKey, newKey string) {
+// Move drops overwritten locks and re-keys the locks at oldKey and below it in one snapshot.
+// An empty oldKey means only the destination was deleted.
+func (t *LockTable) Move(oldKey, newKey string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for _, l := range t.m {
-		if l.Key == oldKey || strings.HasPrefix(l.Key, oldKey+"/") {
+	changed := false
+	for tok, l := range t.m {
+		if l.Key == newKey || strings.HasPrefix(l.Key, newKey+"/") {
+			delete(t.m, tok)
+			changed = true
+		} else if oldKey != "" && (l.Key == oldKey || strings.HasPrefix(l.Key, oldKey+"/")) {
 			l.Key = newKey + l.Key[len(oldKey):]
+			t.m[tok] = l
+			changed = true
 		}
 	}
+	if changed {
+		return t.saveLocked(t.m)
+	}
+	return nil
 }
 
 // blockedLocked sweeps expired locks as it scans. Keys are "<sid>:<path>", so "/" separates the path levels.

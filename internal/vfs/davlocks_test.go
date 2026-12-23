@@ -2,9 +2,60 @@ package vfs
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
+
+func TestLockSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	load := func() *LockTable {
+		t.Helper()
+		var tab LockTable
+		if err := tab.Load(dir); err != nil {
+			t.Fatal(err)
+		}
+		return &tab
+	}
+	tab := load()
+	now := time.Now()
+	for _, l := range []Lock{
+		{Token: "source", Key: "1:a/f", Expires: now.Add(time.Minute), Infinity: true},
+		{Token: "dest", Key: "1:b", Expires: now.Add(time.Minute)},
+		{Token: "expired", Key: "1:c", Expires: now.Add(-time.Minute)},
+	} {
+		if err := tab.Add(&l, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fi, err := os.Stat(tab.file); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm()&0077 != 0 {
+		t.Fatalf("snapshot permissions: %v, %v", fi, err)
+	}
+	tab = load()
+	if len(tab.m) != 2 {
+		t.Fatalf("restored %d locks", len(tab.m))
+	}
+	until := now.Add(time.Hour)
+	if l, err := tab.Refresh("1:a/f", map[string]bool{"source": true}, until); err != nil || l == nil {
+		t.Fatalf("refresh: %v, %v", l, err)
+	}
+	if err := tab.Move("1:a", "1:b"); err != nil {
+		t.Fatal(err)
+	}
+	tab = load()
+	if len(tab.m) != 1 || !tab.m["source"].Expires.Equal(until) || !tab.Blocked("1:b/f/child", nil) {
+		t.Fatalf("locks after restart: %v", tab.m)
+	}
+	tab.file = filepath.Join(dir, "missing", "snapshot")
+	if _, err := tab.Remove("1:b/f", "source"); err == nil || !tab.Blocked("1:b/f", nil) {
+		t.Fatal("failed unlock lost the live lock")
+	}
+	if ok, err := load().Remove("1:b/f", "source"); err != nil || !ok || !load().Empty() {
+		t.Fatalf("unlock: %v, %v", ok, err)
+	}
+}
 
 func TestLockFollowsMoveAndDropsOnDelete(t *testing.T) {
 	var tab LockTable

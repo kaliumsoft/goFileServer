@@ -249,6 +249,9 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	basePath := strings.TrimSuffix(base.Path, "/")
 
 	vfsvc := vfs.New(fs, us) // one instance: its lock serializes every mutation
+	if err := vfsvc.DAVLocks.Load(cfg.DataDir); err != nil {
+		return nil, fmt.Errorf("load WebDAV locks: %w", err)
+	}
 	// Links stored before tokens were hashed would not resolve; converting them is idempotent, and a no-op once done.
 	if err := vfsvc.HashLegacyLinkTokens(ctx); err != nil {
 		return nil, fmt.Errorf("convert legacy link tokens: %w", err)

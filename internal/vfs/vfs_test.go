@@ -3,6 +3,7 @@ package vfs
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -717,6 +718,19 @@ func TestShareNotificationsAndExtraActivity(t *testing.T) {
 	page2, _, _ := f.s.Activity(f.ctx, f.a, 2, page1[1].ID, 0, "")
 	if len(page2) == 0 || page2[0].ID >= page1[1].ID {
 		t.Fatalf("pagination: %+v then %+v", page1, page2)
+	}
+}
+
+func TestPutStopsAfterDeclaredSizePlusOne(t *testing.T) {
+	f := newFixture(t)
+	for _, quota := range []int64{-1, 100} {
+		_, err := f.d.Exec(f.ctx, `UPDATE users SET quota = ? WHERE id = ?`, quota, f.a.ID)
+		f.must(err)
+		body := strings.NewReader("abcdef")
+		_, _, err = f.s.Put(f.ctx, f.a, "file", body, 2, 0, "", Conditions{})
+		if !errors.Is(err, io.ErrUnexpectedEOF) || body.Len() != 3 {
+			t.Fatalf("quota %d: %v, unread bytes %d", quota, err, body.Len())
+		}
 	}
 }
 
