@@ -506,10 +506,14 @@ func (h *Handler) folderUpdate(r *http.Request) error {
 		return err
 	}
 	var access []vfs.FolderGroup
-	for _, g := range groups {
-		k := strconv.FormatInt(g.ID, 10)
-		if r.FormValue("g_"+k) != "" {
-			access = append(access, vfs.FolderGroup{GroupID: g.ID, Write: r.FormValue("w_"+k) != ""})
+	if r.FormValue("all_users") != "" {
+		access = append(access, vfs.FolderGroup{Write: r.FormValue("all_write") != ""})
+	} else {
+		for _, g := range groups {
+			k := strconv.FormatInt(g.ID, 10)
+			if r.FormValue("g_"+k) != "" {
+				access = append(access, vfs.FolderGroup{GroupID: g.ID, Write: r.FormValue("w_"+k) != ""})
+			}
 		}
 	}
 	return h.FS.UpdateGroupFolder(r.Context(), id, strings.TrimSpace(r.FormValue("name")), quota, access)

@@ -201,6 +201,8 @@
         <div class="field"><label for="fq{{.ID}}">Quota (GiB, empty = unlimited)</label><input id="fq{{.ID}}" name="quota_gb" inputmode="decimal" value="{{.QuotaGB}}"></div>
       </div>
       <fieldset class="access"><legend>Who can use it</legend>
+      <div class="access-row"><label class="check"><input type="checkbox" name="all_users"{{if .AllUsers}} checked{{end}}> All users</label>
+        <label class="check"><input type="checkbox" name="all_write"{{if .AllUsersWrite}} checked{{end}}> may change files</label></div>
       {{range .Access}}<div class="access-row"><label class="check"><input type="checkbox" name="g_{{.ID}}"{{if .Has}} checked{{end}}> {{.Name}}</label>
         <label class="check"><input type="checkbox" name="w_{{.ID}}"{{if .Write}} checked{{end}}> may change files</label></div>
       {{else}}<p class="muted">No groups yet: create one on the Groups tab.</p>{{end}}</fieldset>

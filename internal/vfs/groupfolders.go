@@ -28,6 +28,8 @@ type GroupFolder struct {
 	ID, StorageID, Quota, Used int64
 	Name                       string
 	Groups                     []FolderGroup
+	AllUsers                   bool
+	AllUsersWrite              bool
 }
 
 func validFolderName(n string) bool {
@@ -71,6 +73,12 @@ func (s *Service) GroupFolders(ctx context.Context) ([]GroupFolder, error) {
 		}
 		gr.Close()
 		if err := gr.Err(); err != nil {
+			return nil, err
+		}
+		var readOnly bool
+		if err := s.Files.DB.QueryRow(ctx, `SELECT read_only FROM mounts WHERE folder_id = ? AND user_id IS NULL AND group_id IS NULL`, f.ID).Scan(&readOnly); err == nil {
+			f.AllUsers, f.AllUsersWrite = true, !readOnly
+		} else if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
 	}
@@ -123,6 +131,10 @@ func (s *Service) UpdateGroupFolder(ctx context.Context, id int64, name string, 
 			return ErrInvalidFolder
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM mounts WHERE folder_id = ?`, id); err != nil {
+			return err
+		}
+		if len(groups) > 0 && groups[0].GroupID == 0 {
+			_, err := tx.Exec(ctx, `INSERT INTO mounts (storage_id, mount_point, read_only, folder_id) VALUES (?, ?, ?, ?)`, sid, name, !groups[0].Write, id)
 			return err
 		}
 		for _, g := range groups {
