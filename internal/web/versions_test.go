@@ -46,6 +46,9 @@ func TestVersionListDownloadDelete(t *testing.T) {
 		}
 		return rows
 	}
+	if p := e.request("GET", "/versions/list?path=a.txt", nil, true).Body.String(); strings.Contains(p, "keep") {
+		t.Fatalf("own version list: %s", p)
+	}
 	rows := list()
 	if len(rows) != 1 {
 		t.Fatalf("versions: %v", rows)
@@ -101,5 +104,8 @@ func TestReadOnlyFileExplainsClosedVersions(t *testing.T) {
 	}
 	if p := e.request("GET", "/", nil, true).Body.String(); strings.Contains(p, closed) || !strings.Contains(p, link) {
 		t.Fatalf("editable file list: %s", p)
+	}
+	if p := e.request("GET", "/versions/list?path=his.txt", nil, true).Body.String(); !strings.Contains(p, `"keep":"Only the owner of this shared file can delete its older versions."`) {
+		t.Fatalf("recipient's version list: %s", p)
 	}
 }

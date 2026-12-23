@@ -248,3 +248,91 @@ func TestOlderVersionsNeedEditRights(t *testing.T) {
 	f.must(f.s.UpdateSharePermissions(f.ctx, f.a, sh.ID, Read|Update))
 	f.must(open())
 }
+
+// A recipient with every right can take items out of a share, replace files and delete them, but the owner can get each
+// of them back.
+func TestRecipientsCannotEraseTheOwnersFiles(t *testing.T) {
+	f := newFixture(t)
+	put := func(u *users.User, p, body string) {
+		t.Helper()
+		_, _, err := f.s.Put(f.ctx, u, p, strings.NewReader(body), int64(len(body)), 0, "", Conditions{})
+		f.must(err)
+	}
+	mkdir := func(u *users.User, p string) {
+		t.Helper()
+		_, err := f.s.Mkdir(f.ctx, u, p)
+		f.must(err)
+	}
+	move := func(src, dst string, overwrite bool) error {
+		_, _, err := f.s.Move(f.ctx, f.b, src, dst, overwrite, Conditions{})
+		return err
+	}
+	versions := func(p string) []files.Version {
+		t.Helper()
+		_, vs, err := f.s.Versions(f.ctx, f.a, p)
+		f.must(err)
+		return vs
+	}
+	mkdir(f.a, "Work")
+	mkdir(f.a, "Work/dir")
+	put(f.a, "Work/dir/in", "in")
+	put(f.a, "Work/a", "one")
+	put(f.a, "Work/a", "two")
+	put(f.a, "Work/b", "keep")
+	_, err := f.s.CreateShare(f.ctx, f.a, "Work", "user", "bob", Read|Update|Create|Delete, 0, "")
+	f.must(err)
+
+	// Older versions.
+	put(f.b, "Work/b", "")
+	vs := versions("Work/b")
+	if len(vs) != 1 {
+		t.Fatalf("%d versions after bob's overwrite", len(vs))
+	}
+	if err := f.s.DeleteVersion(f.ctx, f.b, "Work/b", vs[0].ID); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("bob deleted a version: %v", err)
+	}
+	f.must(f.s.DeleteVersion(f.ctx, f.a, "Work/b", vs[0].ID))
+
+	// Replacing a folder, or a file with a folder.
+	mkdir(f.b, "empty")
+	put(f.b, "file", "x")
+	for _, c := range [][2]string{{"empty", "Work/dir"}, {"empty", "Work/a"}, {"file", "Work/dir"}, {"Work/a", "Work/dir"}} {
+		if err := move(c[0], c[1], true); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("move %s onto %s: %v", c[0], c[1], err)
+		}
+		if _, _, err := f.s.Copy(f.ctx, f.b, c[0], c[1], true, Conditions{}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("copy %s onto %s: %v", c[0], c[1], err)
+		}
+	}
+	f.must(move("file", "Work/b", true)) // a file over a file keeps a version
+	if len(versions("Work/b")) != 1 {
+		t.Fatal("replacing a file kept no version")
+	}
+
+	// Moving inside the share keeps the item, moving out leaves it in alice's trash, versions included.
+	f.must(move("Work/a", "Work/a2", false))
+	if items, err := f.s.TrashItems(f.ctx, f.a); err != nil || len(items) != 0 {
+		t.Fatalf("a move inside the share reached the trash: %v %v", items, err)
+	}
+	f.must(move("Work/a2", "mine", false))
+	f.must(move("Work/dir", "mydir", false))
+	for _, p := range []string{"mine", "mydir"} {
+		f.must(f.s.Delete(f.ctx, f.b, p, Conditions{}))
+	}
+	f.must(f.s.EmptyTrash(f.ctx, f.b))
+	if f.visible(f.a, "Work/a2") || f.visible(f.a, "Work/dir") {
+		t.Fatal("the moved items are still in the share")
+	}
+	items, err := f.s.TrashItems(f.ctx, f.a)
+	f.must(err)
+	if len(items) != 2 {
+		t.Fatalf("alice's trash: %+v", items)
+	}
+	for _, i := range items {
+		_, err := f.s.RestoreTrash(f.ctx, f.a, i.ID)
+		f.must(err)
+	}
+	if !f.visible(f.a, "Work/dir/in") || len(versions("Work/a2")) != 1 {
+		t.Fatal("alice did not get everything back")
+	}
+}

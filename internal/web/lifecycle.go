@@ -178,7 +178,7 @@ func (h *Handler) versionList(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	_, vs, err := h.FS.Versions(r.Context(), id.User, r.URL.Query().Get("path"))
+	n, vs, err := h.FS.Versions(r.Context(), id.User, r.URL.Query().Get("path"))
 	if err != nil {
 		versionReply(w, err)
 		return
@@ -187,10 +187,17 @@ func (h *Handler) versionList(w http.ResponseWriter, r *http.Request) {
 		ID    int64  `json:"id"`
 		Saved string `json:"saved"`
 		Size  string `json:"size"`
+		Keep  string `json:"keep,omitempty"` // why the user cannot delete it; empty when they can
+	}
+	keep := ""
+	if n.ShareID != 0 {
+		keep = "Only the owner of this shared file can delete its older versions."
+	} else if n.Permissions&vfs.Delete == 0 {
+		keep = "You do not have delete rights on this file."
 	}
 	rows := make([]row, 0, len(vs))
 	for _, v := range vs {
-		rows = append(rows, row{ID: v.ID, Saved: when(v.CreatedAt), Size: sizeText(v.Size)})
+		rows = append(rows, row{ID: v.ID, Saved: when(v.CreatedAt), Size: sizeText(v.Size), Keep: keep})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")

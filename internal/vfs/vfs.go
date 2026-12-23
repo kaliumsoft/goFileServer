@@ -806,6 +806,9 @@ func (s *Service) transfer(ctx context.Context, u *users.User, src, dst string, 
 		if old.Permissions&Delete == 0 {
 			return nil, false, forbid("an item with this name already exists at the destination and you cannot replace it")
 		}
+		if old.ShareID != 0 && (old.Entry.IsDir || n.Entry.IsDir) {
+			return nil, false, forbid("replacing a folder, or a file with a folder, would erase the owner's item for good; delete it first, then its owner can still restore it")
+		}
 		previous = old.Entry.Size
 	}
 	if !(move && n.Entry.StorageID == par.Entry.StorageID) {
@@ -817,11 +820,16 @@ func (s *Service) transfer(ctx context.Context, u *users.User, src, dst string, 
 			return nil, false, ErrQuota
 		}
 	}
+	// What a recipient takes out of a share stays in the owner's trash, with its older versions, as when they delete it.
+	takeOut := move && n.ShareID != 0 && n.Entry.StorageID != par.Entry.StorageID
 	var created bool
-	if move {
+	if move && !takeOut {
 		_, created, err = s.Files.MoveTo(ctx, n.Entry, par.Entry.StorageID, physicalChild(par, dst), overwrite)
 	} else {
 		_, created, err = s.Files.CopyTo(ctx, n.Entry, par.Entry.StorageID, physicalChild(par, dst), overwrite)
+	}
+	if err == nil && takeOut {
+		_, err = s.Files.Trash(ctx, n.Entry, u.ID, src)
 	}
 	if err != nil {
 		return nil, false, err

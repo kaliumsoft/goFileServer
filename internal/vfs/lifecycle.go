@@ -188,7 +188,8 @@ func (s *Service) Versions(ctx context.Context, u *users.User, p string) (*Node,
 	return n, v, err
 }
 
-// DeleteVersion needs Delete on the file; the version must belong to that file.
+// DeleteVersion needs Delete on the file, and not through a share: only the owner may erase what a recipient overwrote.
+// The version must belong to that file.
 func (s *Service) DeleteVersion(ctx context.Context, u *users.User, p string, versionID int64) error {
 	unlock, lerr := s.lockPaths(ctx, u, p)
 	if lerr != nil {
@@ -204,6 +205,9 @@ func (s *Service) DeleteVersion(ctx context.Context, u *users.User, p string, ve
 	}
 	if n.Permissions&Delete == 0 {
 		return ErrForbidden
+	}
+	if n.ShareID != 0 {
+		return forbid("only the owner of the shared file can delete its older versions")
 	}
 	return s.Files.DeleteVersion(ctx, n.Entry.ID, versionID)
 }

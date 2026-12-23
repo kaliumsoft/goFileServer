@@ -301,7 +301,9 @@ async function showVersions(path, done = "") {
         return button;
       };
       const actions = document.createElement("td");
-      actions.append(download, act("Restore", "restore", "quiet"), act("Delete", "delete", "quiet", `Delete the version of ${version.saved}? This cannot be undone.`));
+      const remove = act("Delete", "delete", "quiet", `Delete the version of ${version.saved}? This cannot be undone.`);
+      if (version.keep) Object.assign(remove, { disabled: true, title: version.keep });
+      actions.append(download, act("Restore", "restore", "quiet"), remove);
       row.append(cell(version.saved), cell(version.size), actions);
       return row;
     }));
