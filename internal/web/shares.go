@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"path"
 	"strconv"
-	"strings"
 	"time"
 
 	"ncclone/internal/auth"
@@ -116,24 +115,41 @@ func (h *Handler) sharePermissions(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// recipients is the share form's search-as-you-type: usernames and group names containing q (3+ letters, signed-in users only).
+// recipients fills the share form's list: every active user or every group. Any signed-in user may see these names.
 func (h *Handler) recipients(w http.ResponseWriter, r *http.Request) {
-	id := h.session(r)
-	q := strings.ToLower(strings.TrimSpace(r.FormValue("q")))
-	out := []string{}
-	// Usernames are found only by exact name, and each user may search 30 times a minute: a search must not list accounts.
-	if id != nil && len(q) >= 3 && h.allowRecipientSearch(r, id.User.ID) {
-		if r.FormValue("type") != "group" {
-			if u, err := h.Auth.Users.ByName(r.Context(), q); err == nil && u.ID != id.User.ID && !u.Disabled {
-				out = append(out, u.Username)
-			}
+	type option struct {
+		Value string `json:"value"`
+		Label string `json:"label"`
+	}
+	id, out := h.session(r), []option{}
+	if id == nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.FormValue("type") == "group" {
+		gs, err := h.Auth.Users.Groups(r.Context())
+		if err != nil {
+			http.Error(w, "unavailable", http.StatusInternalServerError)
+			return
 		}
-		if gs, err := h.Auth.Users.Groups(r.Context()); err == nil && r.FormValue("type") == "group" {
-			for _, g := range gs {
-				if len(out) < 25 && strings.Contains(strings.ToLower(g.Name), q) {
-					out = append(out, g.Name)
-				}
+		for _, g := range gs {
+			out = append(out, option{g.Name, g.Name})
+		}
+	} else {
+		us, err := h.Auth.Users.List(r.Context())
+		if err != nil {
+			http.Error(w, "unavailable", http.StatusInternalServerError)
+			return
+		}
+		for _, u := range us {
+			if u.ID == id.User.ID || u.Disabled {
+				continue
 			}
+			label := u.Username
+			if u.DisplayName != "" && u.DisplayName != u.Username {
+				label = u.DisplayName + " (" + u.Username + ")"
+			}
+			out = append(out, option{u.Username, label})
 		}
 	}
 	writeJSON(w, out)
@@ -144,12 +160,6 @@ func (h *Handler) linkPasswordBlocked(r *http.Request, id int64) bool {
 	v, err := h.KV.Get(r.Context(), "lpw:"+strconv.FormatInt(id, 10))
 	n, _ := strconv.Atoi(v)
 	return err == nil && n >= 30
-}
-
-// allowRecipientSearch counts a recipient search for user uid: at most 30 a minute.
-func (h *Handler) allowRecipientSearch(r *http.Request, uid int64) bool {
-	n, err := h.KV.Incr(r.Context(), "rcpt:"+strconv.FormatInt(uid, 10), time.Minute)
-	return err != nil || n <= 30
 }
 
 func permText(p int) string {

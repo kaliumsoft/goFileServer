@@ -12,6 +12,12 @@
 </dialog>
 <main class="files-shell" data-file-manager data-dav-url="{{.CurrentDAV}}" data-dav-root="{{.DAVRoot}}" data-view-path="{{.ViewPath}}" data-total="{{.Total}}" data-query="{{.Query}}" data-zip-url="{{.BasePath}}/zip" data-info-url="{{.BasePath}}/info" data-versions-url="{{.BasePath}}/versions" data-favorite-url="{{.BasePath}}/favorites" data-thumb-url="{{.BasePath}}/thumb">
 {{template "header" .}}
+{{range .MountWarnings}}<div class="notice error" role="alert">
+  <p>Folder mount {{.Point}}: {{.Message}}</p>
+  {{if and .Admin .AcceptEmpty}}<form method="post" action="{{$.BasePath}}/admin/storages/{{.Storage}}/accept-empty" data-confirm="Accept storage {{.Storage}} as intentionally empty? Missing files may be removed from the database.">
+    <button class="secondary" type="submit">Accept empty storage {{.Storage}}</button>
+  </form><small>Mount the original disk if its files should still be there.</small>{{end}}
+</div>{{end}}
 <nav class="breadcrumbs" aria-label="Breadcrumb"><ol>
   {{range .Crumbs}}<li>{{if .Current}}<span aria-current="page">{{.Name}}</span>{{else}}<a href="{{.URL}}">{{.Name}}</a>{{end}}</li>{{end}}
 </ol></nav>
@@ -69,6 +75,8 @@
   {{end}}</tbody>
 </table>
 {{template "pager" .}}
+{{else if .MountWarnings}}
+<div class="empty-state"><h2>No files available</h2><p class="muted">Check the storage warnings above and refresh this folder when the disk is available.</p></div>
 {{else}}
 <div class="empty-state">
   <span class="file-icon folder-icon" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M7 14a3 3 0 0 1 3-3h10l4 4h14a3 3 0 0 1 3 3v20H7V14Z" fill="currentColor" opacity=".12"/><path d="M7 14a3 3 0 0 1 3-3h10l4 4h14a3 3 0 0 1 3 3v20H7V14Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></span>
@@ -107,11 +115,10 @@
     <input type="hidden" name="path" id="share-path">
     <label for="share-type">Share with</label>
     <select id="share-type" name="type"><option value="user">A user</option><option value="group">A group</option><option value="link">Anyone with the link</option></select>
-    <label for="share-recipient">User or group name (not used for links)</label>
-    <input id="share-recipient" name="recipient" autocomplete="off" list="share-recipient-list" data-recipients="{{.BasePath}}/shares/recipients"><datalist id="share-recipient-list"></datalist>
-    <label for="share-password">Link password (optional, links only)</label><input id="share-password" name="password" type="password" autocomplete="new-password">
+    <div data-share-for="people"><label for="share-recipient">User</label><select id="share-recipient" name="recipient" required data-recipients="{{.BasePath}}/shares/recipients"></select></div>
+    <div data-share-for="link" hidden><label for="share-password">Link password (optional)</label><input id="share-password" name="password" type="password" autocomplete="new-password"></div>
     <label for="share-expires">Expires on (optional)</label><input id="share-expires" name="expires" type="date">
-    <fieldset><legend>Permissions (read is always on; links are read-only)</legend>
+    <fieldset data-share-for="people"><legend>Permissions (read is always on)</legend>
       <label class="check"><input type="checkbox" name="edit"> Edit</label> <label class="check"><input type="checkbox" name="create"> Create</label>
       <label class="check"><input type="checkbox" name="delete"> Delete</label> <label class="check"><input type="checkbox" name="reshare"> Re-share</label>
     </fieldset>
@@ -152,5 +159,5 @@
 </dialog>
 <script src="{{.BasePath}}/static/files.js" defer></script>
 <script src="{{.BasePath}}/static/shares.js" defer></script>
-{{template "foot"}}
+{{template "foot" .}}
 {{define "pager"}}{{if gt .Pages 1}}<nav class="pager" aria-label="Pages">{{if .FirstURL}}<a class="button secondary" href="{{.FirstURL}}">« First</a><a class="button secondary" href="{{.PrevURL}}" aria-label="Previous page">‹</a>{{end}}{{range .PageLinks}}{{if not .N}}<span>…</span>{{else if .Current}}<span class="button" aria-current="page">{{.N}}</span>{{else}}<a class="button secondary" href="{{.URL}}" aria-label="Page {{.N}}">{{.N}}</a>{{end}}{{end}}{{if .NextURL}}<a class="button secondary" href="{{.NextURL}}" aria-label="Next page">›</a><a class="button secondary" href="{{.LastURL}}">Last »</a>{{end}}<span class="muted">{{.Total}} items</span></nav>{{end}}{{end}}

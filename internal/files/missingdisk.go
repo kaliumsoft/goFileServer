@@ -13,6 +13,8 @@ import (
 	"ncclone/internal/storage"
 )
 
+var ErrEmptyStorage = errors.New("storage is empty while database files remain")
+
 // acceptEmpty is the file an admin creates to open a storage that was emptied or replaced on purpose.
 const acceptEmpty = storage.Internal + "/accept-empty"
 
@@ -47,7 +49,42 @@ func (s *Service) checkDisk(ctx context.Context, sid int64, config string) (mark
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	return "", fmt.Errorf("%s is empty or has no %s folder, but the database lists files on it: mount its disk, or create %s to accept it as it is", root, storage.Internal, marker)
+	return "", fmt.Errorf("%w: %s is empty or has no %s folder, but the database lists files on it: mount its disk, remove it under Admin, Pending tasks if its account was deleted, or create %s to accept it as it is", ErrEmptyStorage, root, storage.Internal, marker)
+}
+
+// AcceptEmpty creates the explicit marker that permits opening a local storage after its contents were intentionally removed.
+func (s *Service) AcceptEmpty(ctx context.Context, sid int64) (string, error) {
+	var kind, cfg string
+	if err := s.DB.QueryRow(ctx, `SELECT kind, config FROM storages WHERE id = ?`, sid).Scan(&kind, &cfg); err != nil {
+		return "", err
+	}
+	if kind != "local" {
+		return "", errors.New("only local storage can be accepted as empty")
+	}
+	var c struct{ Root string }
+	if err := json.Unmarshal([]byte(cfg), &c); err != nil {
+		return "", err
+	}
+	root := storage.LocalRoot(c.Root, s.DataDir)
+	info, err := os.Stat(root)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", errors.New("storage root is not a directory")
+	}
+	marker := filepath.Join(root, filepath.FromSlash(acceptEmpty))
+	if err := os.MkdirAll(filepath.Dir(marker), 0o750); err != nil {
+		return "", err
+	}
+	f, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	return marker, nil
 }
 
 // diskState reports whether root has no .ncc folder, and whether it holds nothing at all: no files, trash, versions

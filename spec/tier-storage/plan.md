@@ -140,6 +140,8 @@ Keep the logical storage ID and namespace. Verify all source-resident files and 
 
 #### Checkpoint 5 — Live lifecycle and scale
 
+Next, plan only: [mirror a tiered source](mirror-tiered-source.md).
+
 - [ ] T20 — Add a guarded Cubbit test with one ordered policy, fast local source, slow local tier and S3. Keep the separate mirror-plus-tier scenario as regression coverage.
 
 1. Use synthetic files with recorded hashes and a unique, nonempty child prefix under the configured test storage. Register cleanup before writing. Fix `TestFastSlowS3Live` too. S3 rejects `Remove("")`. Remove only the test child prefix, check errors and verify it is empty even after a failed test.

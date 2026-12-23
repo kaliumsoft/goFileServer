@@ -29,6 +29,19 @@
       <div class="field"><label for="display_name">Display name</label><input id="display_name" name="display_name" value="{{.DisplayName}}" maxlength="100" autocomplete="name"></div>
       <div class="field"><label for="email">Email</label><input id="email" name="email" type="email" value="{{.Email}}" maxlength="254" autocomplete="email"></div>
       </div>
+      <fieldset class="theme-picker" aria-describedby="theme-help">
+        <legend>Theme</legend>
+        <p id="theme-help" class="muted">Preview a theme here. Save your profile to use it on all your devices.</p>
+        <div class="theme-options">
+          <label><span class="theme-preview preview-light" aria-hidden="true"></span>
+            <input type="radio" name="theme" value="light"{{if eq .User.Theme "light"}} checked{{end}}> Light</label>
+          <label><span class="theme-preview preview-dark" aria-hidden="true"></span>
+            <input type="radio" name="theme" value="dark"{{if eq .User.Theme "dark"}} checked{{end}}> Dark</label>
+          <label><span class="theme-preview preview-auto" aria-hidden="true"></span>
+            <input type="radio" name="theme" value="auto"{{if eq .User.Theme "auto"}} checked{{end}}> Auto</label>
+        </div>
+        <p class="field-hint">Auto follows each device’s light or dark setting.</p>
+      </fieldset>
       <div class="form-actions"><button type="submit">Save profile</button></div>
     </form>
   </section>
@@ -69,4 +82,4 @@
   {{else}}<p class="muted">No other browser sessions are recorded.</p>{{end}}
 </section>
 {{end}}
-{{template "foot"}}
+{{template "foot" .}}

@@ -7,8 +7,10 @@
 <style>{{css}}</style>
 </head>
 <body>{{end}}
-{{define "foot"}}</main><footer class="build-meta">Version {{.Version}} · Commit {{.Commit}} · Built {{.BuildDate}}</footer></body></html>{{end}}
-{{define "header"}}<header class="app-header">
+{{define "foot"}}</main>
+{{if .Version}}<footer class="build-meta">Version {{.Version}} · Commit {{.Commit}} · Built {{.BuildDate}}</footer>{{end}}
+</body></html>{{end}}
+{{define "header"}}<header class="app-header" data-theme="{{.User.Theme}}">
   <a class="wordmark" href="{{.BasePath}}/">ncclone</a>
   <nav class="app-nav" aria-label="Main">
     <a href="{{.BasePath}}/"{{if eq .Active "files"}} aria-current="page"{{end}}>Files</a>
@@ -19,7 +21,7 @@
     {{if .User.IsAdmin}}<a href="{{.BasePath}}/admin"{{if eq .Active "admin"}} aria-current="page"{{end}}>Admin</a>{{end}}
   </nav>
   <div class="account">
-    <a class="account-name" href="{{.BasePath}}/account"{{if eq .Active "account"}} aria-current="page"{{end}}>{{.User.DisplayName}}</a>
+    <a class="account-name" href="{{.BasePath}}/account"{{if eq .Active "account"}} aria-current="page"{{end}}>{{if .User.DisplayName}}{{.User.DisplayName}}{{else}}{{.User.Username}}{{end}}</a>
     <form method="post" action="{{.BasePath}}/logout"><button class="quiet" type="submit">Log out</button></form>
   </div>
 <script src="{{.BasePath}}/static/notify.js" defer></script><script src="{{.BasePath}}/static/confirm.js" defer></script></header>

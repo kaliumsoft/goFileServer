@@ -23,6 +23,7 @@ import (
 	"ncclone/internal/files"
 	"ncclone/internal/kv"
 	"ncclone/internal/telemetry"
+	"ncclone/internal/users"
 	"ncclone/internal/vfs"
 )
 
@@ -106,7 +107,9 @@ func (h *Handler) basePath() string {
 
 func (h *Handler) render(w http.ResponseWriter, code int, name string, data map[string]any) {
 	data["BasePath"] = h.basePath()
-	data["Version"], data["Commit"], data["BuildDate"] = h.Version, h.Commit, h.BuildDate
+	if user, _ := data["User"].(*users.User); user != nil && user.IsAdmin {
+		data["Version"], data["Commit"], data["BuildDate"] = h.Version, h.Commit, h.BuildDate
+	}
 	render(w, code, name, data)
 }
 
@@ -185,12 +188,31 @@ func (h *Handler) home(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid folder path", http.StatusBadRequest)
 		return
 	}
-	_, kids, err := h.FS.Browse(r.Context(), id.User, p)
+	var mountWarnings []map[string]any
+	browseCtx := r.Context()
+	if p == "" {
+		warned := make(map[int64]bool)
+		browseCtx = vfs.WithMountWarnings(browseCtx, func(m vfs.MountWarning) {
+			// Root resolution runs again after the path locks are acquired.
+			if warned[m.StorageID] {
+				return
+			}
+			warned[m.StorageID] = true
+			recordPerfRequestError(m.Err)
+			message := "This mounted folder is unavailable. An administrator can review it."
+			if id.User.IsAdmin {
+				message = m.Err.Error()
+			}
+			mountWarnings = append(mountWarnings, map[string]any{"Point": m.Point, "Storage": m.StorageID, "Message": message, "Admin": id.User.IsAdmin, "AcceptEmpty": errors.Is(m.Err, files.ErrEmptyStorage)})
+		})
+	}
+	_, kids, err := h.FS.Browse(browseCtx, id.User, p)
 	if errors.Is(err, files.ErrNotExist) || errors.Is(err, files.ErrNotDir) || errors.Is(err, files.ErrInvalid) || errors.Is(err, vfs.ErrForbidden) {
 		h.render(w, http.StatusNotFound, "message.html", map[string]any{"Title": "Folder not found", "Text": "This folder may have been moved or deleted."})
 		return
 	}
 	if err != nil {
+		recordPerfRequestError(err)
 		slog.Log(r.Context(), telemetry.RequestErrorLevel(r.Context(), err), "file browser", "err", err)
 		http.Error(w, "could not open folder", http.StatusInternalServerError)
 		return
@@ -240,7 +262,7 @@ func (h *Handler) home(w http.ResponseWriter, r *http.Request) {
 	}
 	data := map[string]any{"Active": "files", "User": id.User, "BasePath": h.basePath(), "Items": items, "Crumbs": crumbs, "CurrentDAV": currentDAV, "DAVRoot": davRoot, "ViewPath": strings.Trim(p, "/"),
 		"Total": total, "Page": page, "Pages": pages, "Query": q, "SortKey": key, "SortDesc": desc,
-		"SortName": sortLink("name"), "SortSize": sortLink("size"), "SortMTime": sortLink("mtime")}
+		"SortName": sortLink("name"), "SortSize": sortLink("size"), "SortMTime": sortLink("mtime"), "MountWarnings": mountWarnings}
 	pageURL := func(n int) string {
 		s := st
 		s.Page = n

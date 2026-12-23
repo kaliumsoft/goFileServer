@@ -1,5 +1,5 @@
 {{template "head" "Connect to your account"}}
-<main class="auth-card">
+<main class="auth-card" data-theme="{{.User.Theme}}">
 <h1>Connect to your account</h1>
 <p>A client is asking to access the files of <strong>{{.User.Username}}</strong>.</p>
 <p class="muted">Client name (set by the app, not verified): {{.Client}}</p>
@@ -9,4 +9,4 @@
   <input type="hidden" name="token" value="{{.Token}}">
   <button type="submit">Grant access</button>
 </form>
-{{template "foot"}}
+{{template "foot" .}}

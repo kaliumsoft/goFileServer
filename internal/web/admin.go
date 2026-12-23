@@ -3,7 +3,9 @@ package web
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"ncclone/internal/config"
+	"ncclone/internal/files"
 	"net/http"
 	"slices"
 	"strconv"
@@ -18,6 +20,8 @@ import (
 func (h *Handler) registerAdmin(mux *http.ServeMux) {
 	startPerfSampler()
 	mux.HandleFunc("GET /admin/perf", h.perfFragment)
+	mux.HandleFunc("POST /admin/storages/{id}/accept-empty", h.adminDo(h.storageAcceptEmpty))
+	mux.HandleFunc("POST /admin/pending/homes/{id}/delete", h.adminDo(h.leftoverDelete))
 	mux.HandleFunc("GET /admin", h.adminPage)
 	mux.HandleFunc("POST /admin/users", h.adminDo(h.userCreate))
 	mux.HandleFunc("POST /admin/users/{id}", h.adminDo(h.userUpdate))
@@ -38,6 +42,37 @@ func (h *Handler) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/oidc", h.adminDo(h.oidcSave))
 	mux.HandleFunc("POST /admin/oidc/{id}/delete", h.adminDo(h.oidcDelete))
 	mux.HandleFunc("POST /admin/mounts/{id}/delete", h.adminDo(h.mountDelete))
+}
+
+func (h *Handler) storageAcceptEmpty(r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	marker, err := h.FS.Files.AcceptEmpty(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	slog.Warn("admin accepted empty storage", "storage", id, "marker", marker, "user", h.session(r).User.Username)
+	return nil
+}
+
+// leftoverDelete permanently removes the home folder of a deleted account.
+func (h *Handler) leftoverDelete(r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	if err := h.FS.Files.RemoveLeftoverHome(r.Context(), id); err != nil {
+		return err
+	}
+	slog.Warn("admin removed the home of a deleted account", "storage", id, "user", h.session(r).User.Username)
+	return nil
+}
+
+type pendingHome struct {
+	files.LeftoverHome
+	SizeText string
 }
 
 // oidcRow carries BasePath into the shared provider form.
@@ -97,12 +132,14 @@ func adminTab(r *http.Request) string {
 			return "folders"
 		case strings.Contains(p, "/admin/oidc"):
 			return "sso"
+		case strings.Contains(p, "/admin/pending"):
+			return "pending"
 		case strings.Contains(p, "/admin/slm"), strings.Contains(p, "/api/admin/slm"):
 			return "slm"
 		}
 		return "users"
 	}
-	if t := r.URL.Query().Get("tab"); t == "groups" || t == "folders" || t == "mounts" || t == "sso" || t == "slm" || t == "quarantine" || t == "perf" {
+	if t := r.URL.Query().Get("tab"); t == "groups" || t == "folders" || t == "mounts" || t == "sso" || t == "slm" || t == "quarantine" || t == "pending" || t == "perf" {
 		return t
 	}
 	return "users"
@@ -172,7 +209,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 				}
 				label := name + " · " + kind + " · storage #" + strconv.FormatInt(id, 10)
 				slmNames[id] = name
-				if !slmOnly {
+				if !slmOnly && kind != "removed" {
 					slmSourceStorages = append(slmSourceStorages, slmStorageRow{ID: id, Label: label})
 				}
 				if slmOnly {
@@ -184,6 +221,16 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 	var quarantined []slm.QuarantinedCopy
 	if adminTab(r) == "quarantine" {
 		quarantined, _ = slm.ListQuarantined(ctx, h.Files.DB)
+	}
+	leftovers, err := h.Files.LeftoverHomes(ctx)
+	if err != nil {
+		slog.Error("list leftover homes", "err", err)
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+		return
+	}
+	var pending []pendingHome
+	for _, l := range leftovers {
+		pending = append(pending, pendingHome{l, sizeText(l.Size)})
 	}
 	var perf *perfData
 	if adminTab(r) == "perf" {
@@ -218,7 +265,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		}
 		rows = append(rows, row)
 	}
-	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "SLMSourceStorages": slmSourceStorages, "SLMNames": slmNames, "SLMDrains": slmDrains, "SLMSourceMigrations": slmSourceMigrations, "Quarantined": quarantined, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
+	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "SLMSourceStorages": slmSourceStorages, "SLMNames": slmNames, "SLMDrains": slmDrains, "SLMSourceMigrations": slmSourceMigrations, "Quarantined": quarantined, "Pending": pending, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
 }
 
 func pathID(r *http.Request) (int64, error) {

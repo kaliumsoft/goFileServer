@@ -1,16 +1,20 @@
 package web
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"ncclone/internal/db"
 	"ncclone/internal/files"
+	"ncclone/internal/slm"
 	"ncclone/internal/storage"
 	"ncclone/internal/vfs"
 )
@@ -61,6 +65,20 @@ func (h *Handler) itemInfo(w http.ResponseWriter, r *http.Request) {
 		}
 		add("Items", fmt.Sprintf("%d indexed", count))
 	} else {
+		placement, err := slm.FilePlacement(ctx, db, e)
+		if err != nil {
+			fail(err)
+			return
+		}
+		var names map[int64]string
+		if id.User.IsAdmin {
+			names, err = placementNames(ctx, db, placement)
+			if err != nil {
+				fail(err)
+				return
+			}
+		}
+		addPlacement(placement, names, add)
 		var day sql.NullString
 		var reads sql.NullInt64
 		if err := db.QueryRow(ctx, `SELECT MAX(day), SUM(reads) FROM slm_access_buckets WHERE file_id = ?`, e.ID).Scan(&day, &reads); err != nil {
@@ -129,4 +147,84 @@ func (h *Handler) itemInfo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	json.NewEncoder(w).Encode(rows)
+}
+
+func placementNames(ctx context.Context, d *db.DB, p slm.Placement) (map[int64]string, error) {
+	args := []any{p.Current, p.Next}
+	for _, id := range p.Mirrors {
+		args = append(args, id)
+	}
+	rows, err := d.Query(ctx, `SELECT s.id, COALESCE((SELECT MIN(m.mount_point) FROM mounts m WHERE m.storage_id=s.id),
+		(SELECT MIN('Home of ' || username) FROM users WHERE home_storage_id=s.id), ''), s.config
+		FROM storages s WHERE s.id IN (?`+strings.Repeat(",?", len(args)-1)+")", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := make(map[int64]string)
+	for rows.Next() {
+		var id int64
+		var name, raw string
+		if err := rows.Scan(&id, &name, &raw); err != nil {
+			return nil, err
+		}
+		if name == "" {
+			var c struct{ Root, Bucket string }
+			if json.Unmarshal([]byte(raw), &c) == nil {
+				name = c.Bucket
+				if c.Root != "" {
+					name = filepath.Base(c.Root)
+				}
+			}
+		}
+		names[id] = name
+	}
+	return names, rows.Err()
+}
+
+func addPlacement(p slm.Placement, names map[int64]string, add func(string, string)) {
+	named := func(label string, id int64) string {
+		if names[id] != "" {
+			return label + " · " + names[id]
+		}
+		return label
+	}
+	mirrors := "No verified copies"
+	if len(p.Mirrors) == 1 {
+		mirrors = "1 verified copy"
+	} else if len(p.Mirrors) > 1 {
+		mirrors = fmt.Sprintf("%d verified copies", len(p.Mirrors))
+	}
+	for _, id := range p.Mirrors {
+		mirrors = named(mirrors, id)
+	}
+	add("Mirrors", mirrors)
+	current := "Source"
+	if p.Current == 0 {
+		current = "In transition"
+	} else if p.Tier < 0 {
+		current = "Tiered"
+	} else if p.Tier > 0 {
+		current = fmt.Sprintf("Tier %d", p.Tier)
+	}
+	add("Current tier", named(current, p.Current))
+	if p.Next == 0 {
+		add("Next move", p.Status)
+		return
+	}
+	target := named(fmt.Sprintf("tier %d", p.Tier+1), p.Next)
+	left := p.EligibleAt - time.Now().Unix()
+	if left <= 0 {
+		add("Next move", "Eligible now for "+target)
+		return
+	}
+	wait := fmt.Sprintf("%ds", left)
+	if left >= 60 {
+		minutes := (left + 59) / 60
+		wait = fmt.Sprintf("%dm", minutes)
+		if minutes >= 60 {
+			wait = fmt.Sprintf("%dh %dm", minutes/60, minutes%60)
+		}
+	}
+	add("Next move", fmt.Sprintf("Eligible for %s in %s if unread (%s UTC)", target, wait, when(p.EligibleAt)))
 }

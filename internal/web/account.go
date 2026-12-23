@@ -255,8 +255,12 @@ func (h *Handler) accountProfile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	if err := h.Auth.Users.SetProfile(r.Context(), id.User.ID, r.FormValue("display_name"), r.FormValue("email")); err != nil {
-		h.renderAccount(w, r, id, "That name or email is not valid.", false, http.StatusBadRequest)
+	theme := r.PostFormValue("theme")
+	if !r.PostForm.Has("theme") {
+		theme = id.User.Theme
+	}
+	if err := h.Auth.Users.SetProfile(r.Context(), id.User.ID, r.FormValue("display_name"), r.FormValue("email"), theme); err != nil {
+		h.renderAccount(w, r, id, "Could not save your profile. Check the name, email and theme.", false, http.StatusBadRequest)
 		return
 	}
 	fresh, err := h.Auth.Users.ByID(r.Context(), id.User.ID)

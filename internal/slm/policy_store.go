@@ -279,17 +279,17 @@ func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
 	return p, nil
 }
 
-func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
+const policySelect = `SELECT id, revision, enabled, source_scope, priority, COALESCE(storage_id, 0), COALESCE(destination_storage_id, 0), destination_prefix, COALESCE(approved_revision,0), scan_cursor,last_scan,scan_error,path_prefix, glob, exclude_json, size_gte, action,
+		selector_json, minimum_copies, grace_days, auto_recover, trash_days, tier_since FROM slm_policies`
+
+func scanPolicy(row scanner) (Policy, error) {
 	var p Policy
-	var storage sql.NullInt64
 	var excludes string
 	var selector string
-	err := d.QueryRow(ctx, `SELECT id, revision, enabled, source_scope, priority, COALESCE(storage_id, 0), COALESCE(destination_storage_id, 0), destination_prefix, COALESCE(approved_revision,0), scan_cursor,last_scan,scan_error,path_prefix, glob, exclude_json, size_gte, action,
-		selector_json, minimum_copies, grace_days, auto_recover, trash_days, tier_since FROM slm_policies WHERE id = ?`, id).Scan(&p.ID, &p.Revision, &p.Enabled, &p.SourceScope, &p.Priority, &storage, &p.DestinationID, &p.DestinationPrefix, &p.ApprovedRevision, &p.Cursor, &p.LastScan, &p.ScanError, &p.PathPrefix, &p.Glob, &excludes, &p.SizeGTE, &p.Action, &selector, &p.MinimumCopies, &p.GraceDays, &p.AutoRecover, &p.TrashDays, &p.tierSince)
+	err := row.Scan(&p.ID, &p.Revision, &p.Enabled, &p.SourceScope, &p.Priority, &p.StorageID, &p.DestinationID, &p.DestinationPrefix, &p.ApprovedRevision, &p.Cursor, &p.LastScan, &p.ScanError, &p.PathPrefix, &p.Glob, &excludes, &p.SizeGTE, &p.Action, &selector, &p.MinimumCopies, &p.GraceDays, &p.AutoRecover, &p.TrashDays, &p.tierSince)
 	if err != nil {
 		return Policy{}, err
 	}
-	p.StorageID = storage.Int64
 	if p.SourceScope == "" {
 		p.SourceScope = "any"
 	}
@@ -297,6 +297,14 @@ func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
 		return Policy{}, err
 	}
 	if err := json.Unmarshal([]byte(selector), &p.Selector); err != nil {
+		return Policy{}, err
+	}
+	return p, nil
+}
+
+func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
+	p, err := scanPolicy(d.QueryRow(ctx, policySelect+" WHERE id = ?", id))
+	if err != nil {
 		return Policy{}, err
 	}
 	if p.Action == "mirror" || p.Action == "tier" {

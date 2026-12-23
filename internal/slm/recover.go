@@ -64,7 +64,8 @@ func recoverPage(ctx context.Context, w Worker, p Policy, after int64) ([]recove
 			AND EXISTS (SELECT 1 FROM slm_jobs j JOIN slm_policy_destinations d ON d.policy_id=j.policy_id AND d.storage_id=j.destination_id AND d.prefix=j.destination_prefix
 				WHERE j.generation_id=g.id AND j.policy_id=? AND j.destination_id=c.storage_id AND j.object_key=c.object_key AND j.action='copy'))` + notMovedOrDeleted + `
 		FROM slm_generations g
-		WHERE g.source_storage_id IS NOT NULL AND g.sha256 <> '' AND g.id > ?`
+		WHERE g.source_storage_id IS NOT NULL AND g.sha256 <> '' AND g.id > ?
+		AND NOT EXISTS (SELECT 1 FROM storages s WHERE s.id=g.source_storage_id AND s.kind='removed')`
 	args := []any{p.ID, after}
 	switch p.SourceScope {
 	case "storage":

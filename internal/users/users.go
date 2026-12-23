@@ -34,6 +34,7 @@ type User struct {
 	Username      string
 	DisplayName   string
 	Email         string
+	Theme         string
 	IsAdmin       bool
 	LocalAdmin    bool
 	Disabled      bool
@@ -53,13 +54,13 @@ var validName = regexp.MustCompile(`^[a-zA-Z0-9_@-][a-zA-Z0-9._@-]{0,63}$`)
 
 // cols ends with the latest admin_until granted by OIDC (0 when none). scan turns it into IsAdmin, so an IdP admin
 // grant lapses when the identity has not logged in again within oidcAdminTTL.
-const cols = `id, username, display_name, email, is_admin, disabled, home_storage_id, password_hash, quota,
+const cols = `id, username, display_name, email, theme, is_admin, disabled, home_storage_id, password_hash, quota,
 	(SELECT COALESCE(MAX(admin_until), 0) FROM identities WHERE identities.user_id = users.id AND provider_admin = TRUE)`
 
 func scan(r interface{ Scan(...any) error }) (*User, error) {
 	u := &User{}
 	var adminUntil int64
-	err := r.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.LocalAdmin, &u.Disabled, &u.HomeStorageID, &u.passwordHash, &u.Quota, &adminUntil)
+	err := r.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.Theme, &u.LocalAdmin, &u.Disabled, &u.HomeStorageID, &u.passwordHash, &u.Quota, &adminUntil)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -168,13 +169,16 @@ func (s *Service) ChangePassword(ctx context.Context, id int64, password string)
 	})
 }
 
-// SetProfile lets a user change their own display name and email.
-func (s *Service) SetProfile(ctx context.Context, id int64, displayName, email string) error {
+// SetProfile saves a user's name, email and theme together.
+func (s *Service) SetProfile(ctx context.Context, id int64, displayName, email, theme string) error {
+	if theme != "dark" && theme != "light" && theme != "auto" {
+		return ErrInvalid
+	}
 	displayName, email = strings.TrimSpace(displayName), strings.TrimSpace(email)
 	if len(displayName) > 100 || len(email) > 254 || strings.ContainsAny(displayName+email, "\r\n\x00") || (email != "" && !strings.Contains(email, "@")) {
 		return ErrInvalid
 	}
-	_, err := s.DB.Exec(ctx, `UPDATE users SET display_name = ?, email = ? WHERE id = ?`, displayName, email, id)
+	_, err := s.DB.Exec(ctx, `UPDATE users SET display_name = ?, email = ?, theme = ? WHERE id = ?`, displayName, email, theme, id)
 	return err
 }
 

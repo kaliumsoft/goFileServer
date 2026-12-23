@@ -251,9 +251,14 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
       row.querySelector(".slm-role").hidden = !mirror;
       row.querySelector(".slm-idle").hidden = !tier;
       row.querySelector(".slm-order").hidden = !multiple;
-      row.querySelector("[data-move=up]").disabled = i === 0;
-      row.querySelector("[data-move=down]").disabled = i === rows.length - 1;
-      row.querySelector("[data-move=remove]").disabled = rows.length === 1;
+      function setMove(action, disabled, reason) {
+        const button = row.querySelector("[data-move=" + action + "]");
+        button.disabled = disabled;
+        button.title = disabled ? reason : "";
+      }
+      setMove("up", i === 0, "This is the first destination.");
+      setMove("down", i === rows.length - 1, "This is the last destination.");
+      setMove("remove", rows.length === 1, "The policy needs at least one destination.");
     });
     copies.required = mirror;
     // No min/max here: a range derived from destinations collapses the spinner (min = max) and the server validates the value.
@@ -343,6 +348,17 @@ document.querySelectorAll("form [name=grace_days]").forEach(function (input) {
     const mirror = action.value === "mirror";
     (input.closest(".field") || input).hidden = mirror;
     if (label && label.tagName === "LABEL") label.hidden = mirror;
+  }
+  action.addEventListener("change", refresh);
+  refresh();
+});
+
+// Only a mirror can restore missing files. A hidden box is not sent.
+document.querySelectorAll("form [name=auto_recover]").forEach(function (input) {
+  const action = input.form.elements.namedItem("action");
+  function refresh() {
+    input.disabled = action.value !== "mirror";
+    input.closest("label").hidden = input.disabled;
   }
   action.addEventListener("change", refresh);
   refresh();
@@ -498,20 +514,23 @@ document.querySelectorAll("form.slm-purge").forEach(function (form) {
   });
 })();
 
-// Create job is a plain form post that can take a while on a large tree: show that it is running.
+// Creating jobs and rescanning mounts can take a while on large trees.
 (function () {
-  document.querySelectorAll("form[action$='/api/admin/slm/plans']").forEach(function (form) {
+  document.querySelectorAll("form[action$='/api/admin/slm/plans'], form[action$='/rescan']").forEach(function (form) {
     const button = form.querySelector("button[type=submit]");
+    const label = button.textContent;
     form.addEventListener("submit", function () {
       button.disabled = true;
-      button.textContent = "Running…";
+      button.textContent = form.getAttribute("action").endsWith("/rescan") ? "Rescanning…" : "Running…";
+      button.title = button.textContent;
       button.classList.add("busy");
     });
     // Back navigation can restore the page as it was left.
     window.addEventListener("pageshow", function (event) {
       if (!event.persisted) return;
       button.disabled = false;
-      button.textContent = "Create job";
+      button.textContent = label;
+      button.removeAttribute("title");
       button.classList.remove("busy");
     });
   });

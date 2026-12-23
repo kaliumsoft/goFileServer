@@ -13,11 +13,11 @@
   <div class="form-grid">
   <div class="field"><label for="path">File or folder path</label><input id="path" placeholder="Documents/report.pdf" name="path" required value="{{.Path}}"></div>
   <div class="field"><label for="type">Share with</label><select id="type" name="type"><option value="user">A user</option><option value="group">A group</option><option value="link">Anyone with the link</option></select></div>
-  <div class="field"><label for="recipient">User or group name</label><input id="recipient" name="recipient" autocomplete="off" list="recipient-list" data-recipients="{{.BasePath}}/shares/recipients"><datalist id="recipient-list"></datalist></div>
-  <div class="field"><label for="password">Link password (optional)</label><input id="password" name="password" type="password" autocomplete="new-password"></div>
+  <div class="field" data-share-for="people"><label for="recipient">User</label><select id="recipient" name="recipient" required data-recipients="{{.BasePath}}/shares/recipients"></select></div>
+  <div class="field" data-share-for="link" hidden><label for="password">Link password (optional)</label><input id="password" name="password" type="password" autocomplete="new-password"></div>
   <div class="field"><label for="expires">Expires on (optional)</label><input id="expires" name="expires" type="date"></div>
   </div>
-  <fieldset class="access"><legend>Permissions (links are read-only)</legend>
+  <fieldset class="access" data-share-for="people"><legend>Permissions (read is always on)</legend>
     <div class="checks">
     <label class="check"><input type="checkbox" name="edit"> Edit</label>
     <label class="check"><input type="checkbox" name="create"> Create</label>
@@ -57,4 +57,4 @@
 </section>
 {{end}}
 <script src="{{.BasePath}}/static/shares.js" defer></script>
-{{template "foot"}}
+{{template "foot" .}}

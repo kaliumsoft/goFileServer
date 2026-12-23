@@ -9,5 +9,4 @@
 <td><form method="post" action="{{$.BasePath}}/versions/restore"><input type="hidden" name="path" value="{{$.Path}}"><input type="hidden" name="version" value="{{.ID}}"><button class="small" type="submit">Restore this version</button></form></td></tr>{{end}}</tbody></table>
 {{else}}<p class="muted">No older versions yet. A version is kept each time the file is overwritten.</p>{{end}}
 </section>
-</main>
-{{template "foot"}}
+{{template "foot" .}}

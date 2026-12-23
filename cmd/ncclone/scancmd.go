@@ -94,7 +94,7 @@ func scanRun(ctx context.Context, us *users.Service, vs *vfs.Service, user strin
 	case storageID != 0:
 		ids = []int64{storageID}
 	default:
-		rows, err := us.DB.Query(ctx, `SELECT id FROM storages WHERE slm_only = FALSE ORDER BY id`)
+		rows, err := us.DB.Query(ctx, `SELECT id FROM storages WHERE slm_only = FALSE AND kind <> 'removed' ORDER BY id`)
 		if err != nil {
 			return err
 		}

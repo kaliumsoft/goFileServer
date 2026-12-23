@@ -25,6 +25,7 @@ type Job struct {
 	DedupeKey, Action, State          string
 	PolicyRevision, Attempts          int64
 	NextRun, LeaseUntil, Fence        int64
+	StartedAt                         int64
 	LeaseOwner, Checkpoint, LastError string
 	ObjectKey                         string
 	PolicyID                          int64
@@ -125,7 +126,7 @@ func (q Queue) enqueue(ctx context.Context, generationID, destinationID, policyR
 			return err
 		}
 		return scanJob(tx.QueryRow(ctx, `SELECT id, dedupe_key, generation_id, action, destination_id,
-			policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key, COALESCE(policy_id, 0)
+			policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key, COALESCE(policy_id, 0), started_at
 			FROM slm_jobs WHERE dedupe_key = ?`, dedupeKey), &job)
 	})
 	if err == nil {
@@ -232,13 +233,13 @@ func (q Queue) expire(ctx context.Context) error {
 func (q Queue) claimID(ctx context.Context, id int64, owner string, lease time.Duration) (*Job, error) {
 	now := time.Now().Unix()
 	var job Job
-	row := q.DB.QueryRow(ctx, `UPDATE slm_jobs SET state = 'running', attempts = attempts + 1,
+	row := q.DB.QueryRow(ctx, `UPDATE slm_jobs SET state = 'running', attempts = attempts + 1, started_at = ?,
 		lease_owner = ?, lease_until = ?, fence = fence + 1
 		WHERE id = (SELECT j.id`+claimable+` AND j.id=?)
 		AND ((state = 'pending' AND next_run <= ?) OR (state = 'running' AND lease_until <= ?))
 		RETURNING id, dedupe_key, generation_id, action, destination_id,
-		policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key, COALESCE(policy_id, 0)`,
-		owner, time.Now().Add(lease).Unix(), now, now, id, now, now)
+		policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key, COALESCE(policy_id, 0), started_at`,
+		now, owner, time.Now().Add(lease).Unix(), now, now, id, now, now)
 	err := scanJob(row, &job)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -296,6 +297,7 @@ func logJobLevel(ctx context.Context, d *db.DB, job Job, level slog.Level, messa
 	var sourcePath string
 	_ = d.QueryRow(ctx, `SELECT source_path FROM slm_generations WHERE id = ?`, job.GenerationID).Scan(&sourcePath)
 	slog.Log(ctx, level, message, "job_id", job.ID, "action", job.Action, "state", state, "attempt", job.Attempts,
+		"started_at", time.Unix(job.StartedAt, 0).UTC().Format(time.RFC3339),
 		"generation_id", job.GenerationID, "source_path", sourcePath, "destination_storage", job.DestinationID,
 		"destination_object", job.ObjectKey, "policy_revision", job.PolicyRevision, "error", jobError)
 }
@@ -305,5 +307,5 @@ type scanner interface{ Scan(...any) error }
 func scanJob(row scanner, j *Job) error {
 	return row.Scan(&j.ID, &j.DedupeKey, &j.GenerationID, &j.Action, &j.DestinationID,
 		&j.PolicyRevision, &j.State, &j.Attempts, &j.NextRun, &j.LeaseOwner, &j.LeaseUntil,
-		&j.Fence, &j.Checkpoint, &j.LastError, &j.ObjectKey, &j.PolicyID)
+		&j.Fence, &j.Checkpoint, &j.LastError, &j.ObjectKey, &j.PolicyID, &j.StartedAt)
 }

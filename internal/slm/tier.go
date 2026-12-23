@@ -163,6 +163,23 @@ func queueTier(ctx context.Context, d *db.DB, p Policy, pins pinSet, now int64) 
 	}
 }
 
+// tierLevel returns zero for the source and one-based levels for destinations.
+func tierLevel(targets []Destination, current int64) int {
+	for i, dst := range targets {
+		if dst.StorageID == current {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+func (p Policy) tierIdleStart(entered, last, mtime int64) int64 {
+	if entered == 0 {
+		return max(p.tierSince, last, mtime)
+	}
+	return max(entered, last)
+}
+
 func queueOrderedTier(ctx context.Context, d *db.DB, p Policy, pins pinSet, now int64) error {
 	query := `SELECT f.id,f.storage_id,f.path,f.size,f.mtime,f.etag,COALESCE(t.entered_at,0),
 		COALESCE(c.storage_id,f.storage_id),COALESCE(MAX(b.last_at),0),
@@ -202,21 +219,11 @@ func queueOrderedTier(ctx context.Context, d *db.DB, p Policy, pins pinSet, now 
 			if !matches(p, e) || pins.covers(e.StorageID, e.Path) || copies < int64(p.MinimumCopies) {
 				continue
 			}
-			level := -1
-			for i, dst := range targets {
-				if dst.StorageID == current {
-					level = i
-					break
-				}
-			}
-			next := level + 1
+			next := tierLevel(targets, current)
 			if next >= len(targets) {
 				continue
 			}
-			start := max(int64(entered), last)
-			if entered == 0 {
-				start = max(p.tierSince, last, e.MTime)
-			}
+			start := p.tierIdleStart(entered, last, e.MTime)
 			if now-start < days(targets[next].IdleDays) {
 				continue
 			}

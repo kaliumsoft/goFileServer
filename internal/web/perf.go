@@ -26,10 +26,11 @@ type perfSample struct {
 
 // The samples are about the whole process, so every handler shares them.
 var (
-	perfOnce    sync.Once
-	perfMu      sync.Mutex
-	perfSamples []perfSample
-	perfStarted = time.Now()
+	perfOnce          sync.Once
+	perfMu            sync.Mutex
+	perfSamples       []perfSample
+	perfRequestErrors []perfRequestError
+	perfStarted       = time.Now()
 )
 
 func startPerfSampler() {
@@ -110,13 +111,22 @@ func queryStats(label string, samples []perfSample, window time.Duration) perfQu
 
 type perfJob struct {
 	ID, Destination, Attempts int64
+	StartedAt, ErrorAt        string
 	Action, Path, Size, Error string
+	EmptyStorage              int64
+}
+
+type perfRequestError struct {
+	At           time.Time
+	Message      string
+	EmptyStorage int64
 }
 
 // perfTransfer is one user's move, copy or delete. File names are left out: the tab is about load, not content.
 type perfTransfer struct{ User, Op, Items, Files, Data string }
 
 type perfData struct {
+	BasePath                       string
 	Transfers                      []perfTransfer
 	Rescan                         string // progress of "Rescan all mounts"; "" when none runs
 	CPU, Memory, QueryRate         perfGraph
@@ -126,6 +136,29 @@ type perfData struct {
 	Pending, Running, Done, Failed int64
 	Rates                          []perfRate
 	Active, Errors                 []perfJob
+	RequestErrors                  []perfRequestError
+}
+
+// A copy can fail on the source as well as the destination. Only offer the
+// marker for the storage identified by the disk check itself.
+func emptyStorageID(message string) int64 {
+	var id int64
+	if strings.HasSuffix(message, " to accept it as it is") && strings.Contains(message, "accept-empty") {
+		if _, err := fmt.Sscanf(message, "storage %d:", &id); err == nil && id > 0 {
+			return id
+		}
+	}
+	return 0
+}
+
+func recordPerfRequestError(err error) {
+	e := perfRequestError{At: time.Now(), Message: err.Error(), EmptyStorage: emptyStorageID(err.Error())}
+	perfMu.Lock()
+	defer perfMu.Unlock()
+	perfRequestErrors = append(perfRequestErrors, e)
+	if len(perfRequestErrors) > 20 {
+		perfRequestErrors = perfRequestErrors[len(perfRequestErrors)-20:]
+	}
 }
 
 // perfStats reads this node's process figures and the job queue, which all nodes share.
@@ -133,6 +166,7 @@ type perfData struct {
 func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 	perfMu.Lock()
 	samples := append([]perfSample(nil), perfSamples...)
+	requestErrors := append([]perfRequestError(nil), perfRequestErrors...)
 	perfMu.Unlock()
 	var cpu, mem, rate []float64
 	for _, s := range samples {
@@ -158,13 +192,15 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 			Data: sizeText(j.BytesDone) + " of " + sizeText(j.Bytes)})
 	}
 	d := &perfData{
-		Transfers:  transfers,
-		Rescan:     rescan,
-		CPU:        graph(fmt.Sprintf("CPU (100%% = one of %d cores)", runtime.NumCPU()), cpu, func(v float64) string { return fmt.Sprintf("%.0f%%", v) }),
-		Memory:     graph("Memory", mem, func(v float64) string { return sizeText(int64(v)) }),
-		QueryRate:  graph("Database queries per second", rate, func(v float64) string { return fmt.Sprintf("%.0f", v) }),
-		Queries:    []perfQueries{queryStats("Last minute", samples, time.Minute), queryStats("Last 5 minutes", samples, 5*time.Minute)},
-		Goroutines: runtime.NumGoroutine(), DBInUse: pool.InUse, DBOpen: pool.OpenConnections,
+		BasePath:      h.basePath(),
+		RequestErrors: requestErrors,
+		Transfers:     transfers,
+		Rescan:        rescan,
+		CPU:           graph(fmt.Sprintf("CPU (100%% = one of %d cores)", runtime.NumCPU()), cpu, func(v float64) string { return fmt.Sprintf("%.0f%%", v) }),
+		Memory:        graph("Memory", mem, func(v float64) string { return sizeText(int64(v)) }),
+		QueryRate:     graph("Database queries per second", rate, func(v float64) string { return fmt.Sprintf("%.0f", v) }),
+		Queries:       []perfQueries{queryStats("Last minute", samples, time.Minute), queryStats("Last 5 minutes", samples, 5*time.Minute)},
+		Goroutines:    runtime.NumGoroutine(), DBInUse: pool.InUse, DBOpen: pool.OpenConnections,
 		Uptime: time.Since(perfStarted).Round(time.Second).String(),
 	}
 	rows, err := base.Query(ctx, `SELECT state, COUNT(*) FROM slm_jobs GROUP BY state`)
@@ -208,7 +244,7 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 		}
 	}
 	list := func(where, order string, limit int) ([]perfJob, error) {
-		rows, err := base.Query(ctx, `SELECT j.id, j.action, j.destination_id, j.attempts, g.source_path, g.size, j.last_error
+		rows, err := base.Query(ctx, `SELECT j.id, j.action, j.destination_id, j.attempts, g.source_path, g.size, j.last_error, j.started_at, j.finished_at
 			FROM slm_jobs j JOIN slm_generations g ON g.id=j.generation_id WHERE `+where+` ORDER BY `+order+` LIMIT ?`, limit)
 		if err != nil {
 			return nil, err
@@ -218,10 +254,18 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 		for rows.Next() {
 			var j perfJob
 			var size int64
-			if err := rows.Scan(&j.ID, &j.Action, &j.Destination, &j.Attempts, &j.Path, &size, &j.Error); err != nil {
+			var started, finished int64
+			if err := rows.Scan(&j.ID, &j.Action, &j.Destination, &j.Attempts, &j.Path, &size, &j.Error, &started, &finished); err != nil {
 				return nil, err
 			}
 			j.Size = sizeText(size)
+			if started > 0 {
+				j.StartedAt = time.Unix(started, 0).UTC().Format(time.RFC3339)
+			}
+			if finished > 0 {
+				j.ErrorAt = time.Unix(finished, 0).UTC().Format(time.RFC3339)
+			}
+			j.EmptyStorage = emptyStorageID(j.Error)
 			out = append(out, j)
 		}
 		return out, rows.Err()

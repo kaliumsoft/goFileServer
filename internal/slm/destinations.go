@@ -126,7 +126,7 @@ func validateTarget(ctx context.Context, tx *db.Tx, t *Destination) error {
 	return nil
 }
 
-func (p *Policy) loadTargets(ctx context.Context, d *db.DB) error {
+func (p *Policy) loadDestinations(ctx context.Context, d *db.DB) error {
 	query := "SELECT storage_id,prefix,priority,role FROM slm_policy_destinations WHERE policy_id=? ORDER BY priority"
 	if p.Action == "tier" {
 		query = "SELECT storage_id,prefix,priority,role,idle_days FROM slm_policy_destinations WHERE policy_id=? ORDER BY priority"
@@ -149,7 +149,11 @@ func (p *Policy) loadTargets(ctx context.Context, d *db.DB) error {
 		}
 		p.Destinations = append(p.Destinations, t)
 	}
-	if err := rows.Err(); err != nil {
+	return rows.Err()
+}
+
+func (p *Policy) loadTargets(ctx context.Context, d *db.DB) error {
+	if err := p.loadDestinations(ctx, d); err != nil {
 		return err
 	}
 	if p.Action == "tier" {

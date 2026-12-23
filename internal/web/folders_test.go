@@ -57,13 +57,14 @@ func TestAdminGroupFolders(t *testing.T) {
 	if c := post("/admin/folders/"+id, "name", "Renamed", "all_users", "on"); c != http.StatusSeeOther {
 		t.Fatalf("give all users read access: %d", c)
 	}
-	if p := page(); !strings.Contains(p, `name="all_users" checked`) || strings.Contains(p, `name="g_`+gid+`" checked`) {
+	if p := page(); !strings.Contains(p, `name="all_users" checked`) || strings.Contains(p, `name="g_`+gid+`" checked`) ||
+		!strings.Contains(p, "All users (read-only)") || strings.Contains(p, "nobody sees it") {
 		t.Fatalf("all users access not shown or group access remains: %s", p)
 	}
 	if c := post("/admin/folders/"+id, "name", "Renamed", "all_users", "on", "all_write", "on"); c != http.StatusSeeOther {
 		t.Fatalf("give all users write access: %d", c)
 	}
-	if p := page(); !strings.Contains(p, `name="all_write" checked`) {
+	if p := page(); !strings.Contains(p, `name="all_write" checked`) || strings.Contains(p, "All users (read-only)") {
 		t.Fatalf("all users write access not shown: %s", p)
 	}
 	if c := post("/admin/folders/" + id + "/delete"); c != http.StatusSeeOther {

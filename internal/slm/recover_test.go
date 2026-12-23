@@ -312,3 +312,16 @@ func TestAutoRecoverReapprovedPriorities(t *testing.T) {
 		})
 	}
 }
+
+func TestAutoRecoverSkipsRemovedHome(t *testing.T) {
+	f, p := mirrorAndDropSource(t)
+	if _, err := f.d.Exec(f.ctx, `UPDATE storages SET kind='removed' WHERE id=?`, f.source); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverMissing(f.ctx, Worker{Queue: Queue{DB: f.d}, Files: f.fs}, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.readSource(t, "docs/a.txt"); ok {
+		t.Fatal("restored files of a removed home")
+	}
+}

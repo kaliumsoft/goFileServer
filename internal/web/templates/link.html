@@ -4,5 +4,4 @@
 {{if .Items}}<table><thead><tr><th>Name</th><th>Size</th></tr></thead><tbody>
 {{range .Items}}<tr><td><a href="{{.URL}}">{{.Name}}{{if .IsDir}}/{{end}}</a></td><td>{{if not .IsDir}}{{.Size}}{{end}}</td></tr>{{end}}
 </tbody></table>{{else}}<p class="muted">This folder is empty.</p>{{end}}
-</main>
-{{template "foot"}}
+{{template "foot" .}}

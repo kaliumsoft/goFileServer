@@ -34,6 +34,28 @@ func form(kv ...string) *strings.Reader {
 	return strings.NewReader(v.Encode())
 }
 
+func TestBuildFooterRequiresAdmin(t *testing.T) {
+	e := browserServer(t, "")
+	e.web.Version, e.web.Commit, e.web.BuildDate = "v1.2.3", "abcde42", "2026-12-23T12:34:56Z"
+	for _, path := range []string{"/login", "/s/bad-link", "/", "/account"} {
+		body := e.request("GET", path, nil, path == "/" || path == "/account").Body.String()
+		for _, private := range []string{`<footer class="build-meta">`, e.web.Version, e.web.Commit, e.web.BuildDate} {
+			if strings.Contains(body, private) {
+				t.Errorf("%s exposed build information to a non-admin", path)
+			}
+		}
+	}
+	if _, err := e.files.DB.Exec(t.Context(), `UPDATE users SET is_admin = TRUE WHERE id = ?`, e.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/", "/admin?tab=mounts", "/account"} {
+		body := e.request("GET", path, nil, true).Body.String()
+		if !strings.Contains(body, "Version v1.2.3 · Commit abcde42 · Built 2026-12-23T12:34:56Z") {
+			t.Errorf("%s missing admin build info", path)
+		}
+	}
+}
+
 func TestPagesRequireLoginAndAdminRole(t *testing.T) {
 	e := browserServer(t, "")
 	for _, p := range []string{"/shares", "/trash", "/versions?path=a", "/admin"} {
@@ -169,6 +191,60 @@ func TestLoginThrottleIsPerUsername(t *testing.T) {
 	}
 }
 
+func TestHomeSkipsUnavailableMountAndOffersAdminRecovery(t *testing.T) {
+	e := browserServer(t, "/cloud")
+	ctx := t.Context()
+	root := t.TempDir()
+	mount := filepath.Join(root, "Photos")
+	for _, name := range []string{"Photos", "Music"} {
+		if err := e.web.FS.AddMount(ctx, name, filepath.Join(root, name), "all", "", false, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entry, _, err := e.web.FS.Put(ctx, e.user, "Photos/picture.jpg", strings.NewReader("abc"), 3, 0, "", vfsNoCond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The folder is indexed but its disk is absent when the server reopens it.
+	e.files.Close()
+	if err := os.Rename(mount, filepath.Join(root, "detached")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(mount, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	action := fmt.Sprintf("/cloud/admin/storages/%d/accept-empty", entry.Entry.StorageID)
+	get := func() string {
+		t.Helper()
+		w := e.request("GET", "/cloud/", nil, true)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `href="/cloud/?dir=Music"`) {
+			t.Fatalf("healthy mount not accessible: %d", w.Code)
+		}
+		return w.Body.String()
+	}
+	body := get()
+	if strings.Contains(body, mount) || strings.Contains(body, action) || strings.Contains(body, `href="/cloud/?dir=Photos"`) ||
+		strings.Count(body, "Folder mount Photos") != 1 {
+		t.Fatal("expected one private warning in place of the unavailable mount")
+	}
+	if w := e.request("POST", action, form(), true); w.Code != http.StatusForbidden {
+		t.Fatalf("non-admin could accept storage: %d", w.Code)
+	}
+	if _, err := e.files.DB.Exec(ctx, `UPDATE users SET is_admin = TRUE WHERE id = ?`, e.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	body = get()
+	if !strings.Contains(body, mount) || strings.Count(body, `action="`+action+`"`) != 1 || !strings.Contains(body, "data-confirm=") {
+		t.Fatal("missing admin warning, confirmation or recovery action")
+	}
+	if w := e.request("POST", action, form(), true); w.Code != http.StatusSeeOther {
+		t.Fatalf("admin accept: %d", w.Code)
+	}
+	if body = get(); strings.Contains(body, "Folder mount Photos") || !strings.Contains(body, `href="/cloud/?dir=Photos"`) {
+		t.Fatal("mount was not restored after explicit acceptance")
+	}
+}
+
 func TestAdminHappyPaths(t *testing.T) {
 	e := browserServer(t, "")
 	ctx := context.Background()
@@ -217,6 +293,11 @@ func TestAdminHappyPaths(t *testing.T) {
 	}
 	page = tab("mounts")
 	mid := regexp.MustCompile(`/admin/mounts/(\d+)/delete`).FindStringSubmatch(page)[1]
+	for _, want := range []string{`?tab=mounts" aria-current="page"`, `id="mount-edit-` + mid + `"`, `form="mount-edit-` + mid + `"`, `action="/admin/mounts/` + mid + `/rescan"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("mount controls missing %s", want)
+		}
+	}
 	if c := post("/admin/mounts/"+mid, "point", "Moved", "path", dir2, "scope", "all", "read_only", "on"); c != http.StatusSeeOther {
 		t.Fatalf("edit mount: %d", c)
 	}
@@ -281,6 +362,9 @@ func TestAdminHappyPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	page = tab("users")
+	if !strings.Contains(page, `data-confirm="Delete user carol?`) {
+		t.Fatal("user deletion has no confirmation")
+	}
 	ap := regexp.MustCompile(`/admin/apppasswords/(\d+)/revoke`).FindStringSubmatch(page)
 	if ap == nil || post("/admin/apppasswords/"+ap[1]+"/revoke") != http.StatusSeeOther {
 		t.Fatal("revoke app password failed")
@@ -531,16 +615,16 @@ func TestSharePermissionsEditAndRecipients(t *testing.T) {
 	if _, err := e.web.FS.Mkdir(ctx, e.user, "pub"); err != nil {
 		t.Fatal(err)
 	}
-	if w := e.request("GET", "/shares/recipients?type=user&q=bobby", nil, true); !strings.Contains(w.Body.String(), "bobby") {
-		t.Fatalf("exact recipient search: %s", w.Body)
+	if w := e.request("GET", "/shares/recipients?type=user&", nil, true); w.Body.String() != `[{"value":"bobby","label":"Bobby Tables (bobby)"}]`+"\n" {
+		t.Fatalf("recipient list: %s", w.Body)
 	}
-	if w := e.request("GET", "/shares/recipients?type=user&q=tab", nil, true); w.Body.String() != "[]\n" {
-		t.Fatalf("partial name listed accounts: %s", w.Body)
+	if _, err := e.users.CreateGroup(ctx, "staff"); err != nil {
+		t.Fatal(err)
 	}
-	if w := e.request("GET", "/shares/recipients?type=user&q=bo", nil, true); w.Body.String() != "[]\n" {
-		t.Fatalf("short query not empty: %s", w.Body)
+	if w := e.request("GET", "/shares/recipients?type=group", nil, true); w.Body.String() != `[{"value":"staff","label":"staff"}]`+"\n" {
+		t.Fatalf("group list: %s", w.Body)
 	}
-	if w := e.request("GET", "/shares/recipients?type=user&q=bobby", nil, false); w.Body.String() != "[]\n" {
+	if w := e.request("GET", "/shares/recipients?type=user", nil, false); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "bobby") {
 		t.Fatalf("anonymous recipient search leaked: %s", w.Body)
 	}
 	e.request("POST", "/shares", form("path", "pub", "type", "user", "recipient", "bobby"), true)
@@ -746,6 +830,36 @@ func TestNotificationsPageAndBadge(t *testing.T) {
 	}
 	if w := e.request("GET", "/notifications/count", nil, false); w.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous count: %d", w.Code)
+	}
+}
+
+func TestProfileTheme(t *testing.T) {
+	e := browserServer(t, "/cloud")
+	page := func() string { return e.request("GET", "/cloud/account", nil, true).Body.String() }
+	if !strings.Contains(page(), `name="theme" value="dark" checked`) {
+		t.Fatal("expected dark theme for a new account")
+	}
+	for _, theme := range []string{"light", "dark", "auto"} {
+		w := e.request("POST", "/cloud/account/profile", form("display_name", "Example", "theme", theme), true)
+		attr := `data-theme="` + theme + `"`
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), attr) ||
+			!strings.Contains(page(), `name="theme" value="`+theme+`" checked`) ||
+			!strings.Contains(e.request("GET", "/cloud/", nil, true).Body.String(), attr) {
+			t.Fatalf("theme %q did not apply on save, reload and file browsing", theme)
+		}
+	}
+	if w := e.request("POST", "/cloud/account/profile", form("display_name", "Legacy"), true); w.Code != http.StatusOK {
+		t.Fatalf("profile without theme: %d", w.Code)
+	}
+	for _, bad := range []string{"", "neon"} {
+		w := e.request("POST", "/cloud/account/profile", form("display_name", "Changed", "theme", bad), true)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("accepted invalid theme %q: %d", bad, w.Code)
+		}
+	}
+	user, err := e.web.Auth.Users.ByID(t.Context(), e.user.ID)
+	if err != nil || user.Theme != "auto" || user.DisplayName != "Legacy" {
+		t.Fatalf("unexpected profile after legacy or invalid submission: %v", err)
 	}
 }
 

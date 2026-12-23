@@ -188,7 +188,7 @@ func (w Worker) runNext(ctx context.Context, owner string, batch *copyBatch) (bo
 	retryAt := func() time.Time { return time.Now().Add(time.Minute << min(job.Attempts-1, 6)) }
 	if job.Action == "delete" || job.Action == "break" {
 		if err := w.delete(ctx, job); err != nil {
-			if failErr := w.Queue.Fail(ctx, job, retryAt(), err.Error()); failErr != nil {
+			if failErr := w.failJob(ctx, job, retryAt(), err); failErr != nil {
 				return true, errors.Join(err, failErr)
 			}
 			return true, err
@@ -204,7 +204,7 @@ func (w Worker) runNext(ctx context.Context, owner string, batch *copyBatch) (bo
 	if job.Action != "copy" && job.Action != "tier" {
 		err := fmt.Errorf("unsupported SLM action %q", job.Action)
 		slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
-		return true, w.Queue.Fail(ctx, job, retryAt(), err.Error())
+		return true, w.failJob(ctx, job, retryAt(), err)
 	}
 	err = w.stage(ctx, job, batch)
 	if err != nil {
@@ -302,10 +302,17 @@ func (w Worker) failCopy(ctx context.Context, job *Job, err error) error {
 		return w.Queue.updateClaim(ctx, job, StateFailed, err.Error())
 	}
 	slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
-	if failErr := w.Queue.Fail(ctx, job, time.Now().Add(time.Minute<<min(job.Attempts-1, 6)), err.Error()); failErr != nil {
+	if failErr := w.failJob(ctx, job, time.Now().Add(time.Minute<<min(job.Attempts-1, 6)), err); failErr != nil {
 		return errors.Join(err, failErr)
 	}
 	return err
+}
+
+func (w Worker) failJob(ctx context.Context, job *Job, retry time.Time, err error) error {
+	if errors.Is(err, files.ErrEmptyStorage) {
+		return w.Queue.updateClaim(ctx, job, StateFailed, err.Error())
+	}
+	return w.Queue.Fail(ctx, job, retry, err.Error())
 }
 
 // copyStage writes the job's object and reads it back to verify it. It does not fsync or record the copy.

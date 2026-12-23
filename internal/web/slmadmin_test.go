@@ -173,6 +173,7 @@ func TestSLMAdminMirrorDestinations(t *testing.T) {
 
 func TestSLMAdminTierDestinations(t *testing.T) {
 	e := browserServer(t, "")
+	e.web.Version, e.web.Commit, e.web.BuildDate = "v1.2.3", "abcde42", "2026-12-23T12:34:56Z"
 	if err := e.users.Update(t.Context(), e.user.ID, "Alice", "", true, false, -1); err != nil {
 		t.Fatal(err)
 	}
@@ -197,8 +198,14 @@ func TestSLMAdminTierDestinations(t *testing.T) {
 		t.Fatalf("tier destinations: %+v %v", p, err)
 	}
 	page := e.request("GET", "/admin?tab=slm", nil, true).Body.String()
-	if !strings.Contains(page, `id="slmsid" name="storage_id"`) || !strings.Contains(page, `<option value="1">`) || !strings.Contains(page, `Version `) || !strings.Contains(page, `Commit `) || !strings.Contains(page, `Built `) {
-		t.Fatal("source storage selector or build footer missing")
+	if !strings.Contains(page, `id="slmsid" name="storage_id"`) || !strings.Contains(page, `<option value="1">`) {
+		t.Fatal("source storage selector missing")
+	}
+	if !strings.Contains(page, `<option value="1" selected>`) || !strings.Contains(page, "Wait 30 idle days") {
+		t.Fatal("tier editor lost the source selection or tier wait time")
+	}
+	if !strings.Contains(page, "Version v1.2.3 · Commit abcde42 · Built 2026-12-23T12:34:56Z") {
+		t.Fatal("admin build footer missing or incomplete")
 	}
 }
 

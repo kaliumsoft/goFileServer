@@ -55,6 +55,8 @@ A mount's local path or S3 prefix may contain `{username}`, for example `homes/{
 
 A local storage is refused when its folder is empty or has no `.ncc` folder while the database lists files or mirror copies on it, because that is what an unmounted disk looks like. The log names the folder. Mount the disk and the next request works, without a restart.
 
+Each user home counts as a storage of its own. When an account is deleted, its home folder stays and **Admin → Pending tasks** lists it. There an administrator can permanently delete the folder with its trash and older versions. To look at the files or keep them, add the folder on the Mounts tab first: a folder that is in use elsewhere is never deleted, only the old records are. Mirror copies stay on their storage.
+
 If you emptied or replaced the disk on purpose, or restored it without `.ncc`, create the file `.ncc/accept-empty` in that folder. The server must be able to write to `.ncc`. It deletes the file when it opens the storage. Files missing from the disk then leave the index, with their shares and versions, when their folder is listed. Open the folder or run `mount rescan` right away: if the server restarts first, a storage that is still empty is refused again.
 
 ## Storage Lifecycle Management

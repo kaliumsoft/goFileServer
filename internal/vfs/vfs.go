@@ -141,6 +141,21 @@ type root struct {
 	key             string
 }
 
+type mountWarningKey struct{}
+
+// MountWarning identifies an unavailable folder in a partial browser listing.
+type MountWarning struct {
+	Point     string
+	StorageID int64
+	Err       error
+}
+
+// WithMountWarnings lets the browser show healthy roots when a disk is missing.
+// Other operations still fail on an incomplete view.
+func WithMountWarnings(ctx context.Context, add func(MountWarning)) context.Context {
+	return context.WithValue(ctx, mountWarningKey{}, add)
+}
+
 // roots lists the mounts and incoming user/group shares grafted into u's tree, deepest first
 // so the most specific root wins in statWithRoots. Duplicate mount points keep the first row.
 func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
@@ -196,6 +211,9 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 			r.physical = strings.ReplaceAll(r.physical, userVar, u.Username)
 			if err := s.makeUserFolder(ctx, r.sid, r.physical); err != nil {
 				slog.Warn("per-user mount skipped", "mount", r.point, "user", u.Username, "err", err)
+				if add, ok := ctx.Value(mountWarningKey{}).(func(MountWarning)); ok {
+					add(MountWarning{Point: r.point, StorageID: r.sid, Err: err})
+				}
 				continue
 			}
 		}
@@ -204,6 +222,10 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 			continue // shared file vanished from disk; the share stays until its owner removes it
 		}
 		if err != nil {
+			if add, ok := ctx.Value(mountWarningKey{}).(func(MountWarning)); ok && strings.HasPrefix(r.key, "m") {
+				add(MountWarning{Point: r.point, StorageID: r.sid, Err: err})
+				continue
+			}
 			return nil, err
 		}
 		r.entry = e
@@ -304,7 +326,15 @@ func (s *Service) children(ctx context.Context, u *users.User, p string, cached 
 	}
 	entries, err := list(ctx, n.Entry)
 	if err != nil {
-		return nil, nil, err
+		if p != "" {
+			return nil, nil, err
+		}
+		add, ok := ctx.Value(mountWarningKey{}).(func(MountWarning))
+		if !ok {
+			return nil, nil, err
+		}
+		add(MountWarning{Point: "Home", StorageID: n.Entry.StorageID, Err: err})
+		entries = nil
 	}
 	out := make([]*Node, 0, len(entries))
 	seen := map[string]bool{}
@@ -334,6 +364,13 @@ func (s *Service) children(ctx context.Context, u *users.User, p string, cached 
 	addedRoot := false
 	for _, r := range roots {
 		if parent(r.point) == p && !seen[r.point] {
+			// Get can return a cached root even when the disk check would refuse it.
+			if add, ok := ctx.Value(mountWarningKey{}).(func(MountWarning)); ok && strings.HasPrefix(r.key, "m") {
+				if _, err := s.Files.Backend(ctx, r.sid); err != nil {
+					add(MountWarning{Point: r.point, StorageID: r.sid, Err: err})
+					continue
+				}
+			}
 			child, err := s.statWithRoots(ctx, u, r.point, roots)
 			if err != nil {
 				return nil, nil, err
@@ -928,7 +965,7 @@ func (s *Service) Copy(ctx context.Context, u *users.User, src, dst string, over
 }
 
 func (s *Service) Scan(ctx context.Context) error {
-	rows, err := s.Files.DB.Query(ctx, `SELECT id FROM storages ORDER BY id`)
+	rows, err := s.Files.DB.Query(ctx, `SELECT id FROM storages WHERE kind <> 'removed' ORDER BY id`)
 	if err != nil {
 		return err
 	}
