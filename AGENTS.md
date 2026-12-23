@@ -8,6 +8,7 @@
 - If `rtk go test` reports no tests despite a matching test file, use `rtk bypass go test` and record the direct Go output.
 - Write files with LF line endings. Python on Windows: `open(p, 'w', newline='\n')`.
 - VM test copies must exclude `.codex` and other agent state; copy only required source, test, and configuration files.
+- Build the standalone VM binary locally from `./cmd/ncclone` and copy it with `scp` to `~/ncclone-vm/`.
 - Quote zsh globs: `rtk grep -rln --include='*_test.go' internal/`. Unquoted, zsh fails before the command runs.
 - Do not pipe into `head` when you need the exit code (SIGPIPE, exit 141). Redirect to a scratchpad file and read that.
 - Git: no `add`, `rm`, `reset`, `commit` or `push` unless asked. After any git command, check `rtk git status`.

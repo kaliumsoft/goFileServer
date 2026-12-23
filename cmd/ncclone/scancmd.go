@@ -8,12 +8,15 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 
+	"ncclone/internal/files"
 	"ncclone/internal/users"
 	"ncclone/internal/vfs"
 )
 
-const scanUsage = `usage: ncclone [-config file] scan [-user NAME | -mount NAME|ID | -storage ID] [-path PATH]
+const scanUsage = `usage: ncclone [-config file] scan [-user NAME | -mount NAME|ID | -storage ID] [-path PATH] [--verbose] [--progress]
+--verbose prints each file path. --progress prints the current file number at most once per second per storage.
 Reads every file of one user's home, one mount (name or id from mount list), one storage, or all of them
 (mirror destinations excluded). -path limits it to one file or folder inside the chosen one. It picks up files
 added, changed or removed directly on disk or in the bucket, and records each file's SHA-256.
@@ -27,6 +30,8 @@ func scanCmd(cfgPath string, args []string, out io.Writer) error {
 	storageID := f.Int64("storage", 0, "")
 	mount := f.String("mount", "", "")
 	sub := f.String("path", "", "")
+	verbose := f.Bool("verbose", false, "")
+	progress := f.Bool("progress", false, "")
 	err := f.Parse(args)
 	chosen := 0
 	for _, set := range []bool{*user != "", *mount != "", *storageID != 0} {
@@ -45,7 +50,7 @@ func scanCmd(cfgPath string, args []string, out io.Writer) error {
 				return err
 			}
 		}
-		return scanRun(ctx, us, vs, *user, id, *sub, out)
+		return scanRun(ctx, us, vs, *user, id, *sub, *verbose, *progress, out)
 	})
 }
 
@@ -77,7 +82,7 @@ func mountStorage(ctx context.Context, vs *vfs.Service, ref string) (int64, erro
 	return 0, fmt.Errorf("%d mounts are named %q; give the id from mount list", len(found), ref)
 }
 
-func scanRun(ctx context.Context, us *users.Service, vs *vfs.Service, user string, storageID int64, sub string, out io.Writer) error {
+func scanRun(ctx context.Context, us *users.Service, vs *vfs.Service, user string, storageID int64, sub string, verbose, progress bool, out io.Writer) error {
 	var ids []int64
 	switch {
 	case user != "":
@@ -108,7 +113,23 @@ func scanRun(ctx context.Context, us *users.Service, vs *vfs.Service, user strin
 	}
 	problems := 0
 	for _, id := range ids {
-		st, err := vs.Files.Scan(ctx, id, sub, func(p, problem string) {
+		scanCtx := ctx
+		if progress {
+			fmt.Fprintf(out, "storage %d: starting scan\n", id)
+		}
+		if verbose || progress {
+			var last time.Time
+			scanCtx = files.WithScanProgress(ctx, func(p string, n int) {
+				if progress && time.Since(last) >= time.Second {
+					fmt.Fprintf(out, "storage %d: scanning file %d\n", id, n)
+					last = time.Now()
+				}
+				if verbose {
+					fmt.Fprintf(out, "storage %d: reading %q\n", id, "/"+p)
+				}
+			})
+		}
+		st, err := vs.Files.Scan(scanCtx, id, sub, func(p, problem string) {
 			fmt.Fprintf(out, "storage %d: /%s: %s\n", id, p, problem)
 		})
 		if err != nil {

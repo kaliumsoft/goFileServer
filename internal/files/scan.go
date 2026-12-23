@@ -17,6 +17,13 @@ type ScanStats struct {
 	Files, Recorded, Mismatched, Failed int
 }
 
+type scanProgressKey struct{}
+
+// WithScanProgress calls fn before each file read with its path and one-based index.
+func WithScanProgress(ctx context.Context, fn func(string, int)) context.Context {
+	return context.WithValue(ctx, scanProgressKey{}, fn)
+}
+
 // Scan picks up outside changes at p on one storage ("" = all of it), reads every file there and records its SHA-256.
 // A file that no longer matches its recorded hash is reported and keeps that hash. A failing file or folder is reported and skipped.
 func (s *Service) Scan(ctx context.Context, sid int64, p string, report func(p, problem string)) (ScanStats, error) {
@@ -80,12 +87,16 @@ const scanBatch = 500
 // scanFiles returns only database errors: a file that cannot be read is counted and reported.
 func (s *Service) scanFiles(ctx context.Context, batch []*Entry, st *ScanStats, report func(p, problem string)) error {
 	sums := map[int64]string{}
+	progress, _ := ctx.Value(scanProgressKey{}).(func(string, int))
 	var args []any
 	for _, e := range batch {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		st.Files++
+		if progress != nil {
+			progress(e.Path, st.Files)
+		}
 		sum, err := s.readHash(ctx, e)
 		if err != nil {
 			st.Failed++
