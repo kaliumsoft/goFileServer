@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -13,6 +14,33 @@ import (
 	"ncclone/internal/kv"
 	"ncclone/internal/users"
 )
+
+func TestForwardedRequestsRequireTrustedProxy(t *testing.T) {
+	a := &Auth{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}}
+	gate := a.SessionGate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, tc := range []struct {
+		peer, forwarded string
+		want            int
+	}{
+		{"192.0.2.2:80", "", 204},
+		{"192.0.2.2:80", "192.0.2.3", 400},
+		{"192.0.2.1:80", "invalid", 400},
+		{"192.0.2.1:80", "192.0.2.3", 204},
+	} {
+		r := httptest.NewRequest("GET", "http://example.test/", nil)
+		r.RemoteAddr = tc.peer
+		if tc.forwarded != "" {
+			r.Header.Set("X-Forwarded-For", tc.forwarded)
+		}
+		w := httptest.NewRecorder()
+		gate.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Errorf("%+v: got %d", tc, w.Code)
+		}
+	}
+}
 
 // A browser session lives in the sessions table alone: it works until it is ended, deleted, or older than sessionTTL.
 func TestBrowserSessionEndsWhenRowGoesOrAges(t *testing.T) {

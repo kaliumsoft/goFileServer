@@ -14,6 +14,14 @@ type gateKey struct{}
 // The identity it finds is reused by later Authenticate calls on the same request.
 func (a *Auth) SessionGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Reject misconfigured proxies before their shared address reaches any throttle.
+		if len(r.Header.Values("X-Forwarded-For")) > 0 || r.Header.Get("Forwarded") != "" ||
+			r.Header.Get("X-Real-IP") != "" || r.Header.Get("X-Forwarded-Proto") != "" {
+			if _, ok := a.clientIP(r); !ok {
+				http.Error(w, "forwarded requests require a trusted proxy and X-Forwarded-For", http.StatusBadRequest)
+				return
+			}
+		}
 		if _, err := r.Cookie(cookieName); err != nil || r.Header.Get("Authorization") != "" {
 			next.ServeHTTP(w, r)
 			return

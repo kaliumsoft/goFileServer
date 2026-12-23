@@ -22,7 +22,7 @@ logging:
     format: json
     level: info
 
-# Reverse proxies allowed to set X-Forwarded-For (used for login throttling).
+# List each trusted HTTP or HTTPS proxy. Proxies must append the client IP to X-Forwarded-For.
 trusted_proxies: []   # e.g. ["127.0.0.1", "10.0.0.0/8"]
 
 database:

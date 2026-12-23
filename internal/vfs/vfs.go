@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	"path"
 	"sort"
@@ -156,7 +157,7 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 		  FROM shares sh JOIN filecache f ON f.id = sh.file_id
 		 WHERE sh.owner_id <> ? AND (sh.expires_at = 0 OR sh.expires_at > ?)
 		   AND EXISTS (SELECT 1 FROM users o WHERE o.id = sh.owner_id AND NOT o.disabled)
-		   AND (sh.parent_share_id IS NULL OR sh.id IN (SELECT id FROM valid))
+		   AND sh.id IN (SELECT id FROM valid)
 		   AND (sh.recipient_user_id = ?
 		    OR sh.recipient_group_id IN (SELECT group_id FROM group_members WHERE user_id = ?))
 		 ORDER BY 1`, time.Now().Unix(), u.ID, u.ID, u.ID, u.ID, time.Now().Unix(), u.ID, u.ID)
@@ -616,8 +617,12 @@ func (s *Service) Put(ctx context.Context, u *users.User, p string, r io.Reader,
 	}
 	defer func() { tmp.Close(); os.Remove(tmp.Name()) }()
 	src := r
-	if limit >= 0 {
-		src = io.LimitReader(r, limit+1) // one byte over the limit proves the client exceeds it
+	readLimit := limit
+	if size >= 0 {
+		readLimit = size // spoolLimit already checked that the declared size fits the quota.
+	}
+	if readLimit >= 0 && readLimit < math.MaxInt64 {
+		src = io.LimitReader(r, readLimit+1) // one byte over the limit proves the client exceeds it
 	}
 	var dst io.Writer = tmp
 	sum, want := newChecksum(checksum)
@@ -728,7 +733,7 @@ func (s *Service) Delete(ctx context.Context, u *users.User, p string, cond Cond
 		return err
 	}
 	if key != "" {
-		s.DAVLocks.Drop(key)
+		return s.DAVLocks.Drop(key)
 	}
 	return nil
 }
@@ -806,6 +811,9 @@ func (s *Service) transfer(ctx context.Context, u *users.User, src, dst string, 
 		if old.Permissions&Delete == 0 {
 			return nil, false, forbid("an item with this name already exists at the destination and you cannot replace it")
 		}
+		if old.ShareID != 0 && (old.Entry.IsDir || n.Entry.IsDir) {
+			return nil, false, forbid("replacing a folder, or a file with a folder, would erase the owner's item for good; delete it first, then its owner can still restore it")
+		}
 		previous = old.Entry.Size
 	}
 	if !(move && n.Entry.StorageID == par.Entry.StorageID) {
@@ -817,11 +825,16 @@ func (s *Service) transfer(ctx context.Context, u *users.User, src, dst string, 
 			return nil, false, ErrQuota
 		}
 	}
+	// What a recipient takes out of a share stays in the owner's trash, with its older versions, as when they delete it.
+	takeOut := move && n.ShareID != 0 && n.Entry.StorageID != par.Entry.StorageID
 	var created bool
-	if move {
+	if move && !takeOut {
 		_, created, err = s.Files.MoveTo(ctx, n.Entry, par.Entry.StorageID, physicalChild(par, dst), overwrite)
 	} else {
 		_, created, err = s.Files.CopyTo(ctx, n.Entry, par.Entry.StorageID, physicalChild(par, dst), overwrite)
+	}
+	if err == nil && takeOut {
+		_, err = s.Files.Trash(ctx, n.Entry, u.ID, src)
 	}
 	if err != nil {
 		return nil, false, err
@@ -875,8 +888,7 @@ func (s *Service) Move(ctx context.Context, u *users.User, src, dst string, over
 	}
 	n, created, err := s.move(ctx, u, src, dst, overwrite, cond)
 	if err == nil && srcKey != "" && dstKey != "" && srcKey != dstKey {
-		s.DAVLocks.Drop(dstKey)
-		s.DAVLocks.Move(srcKey, dstKey)
+		err = s.DAVLocks.Move(srcKey, dstKey)
 	}
 	return n, created, err
 }

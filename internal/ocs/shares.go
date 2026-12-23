@@ -178,17 +178,13 @@ func (h *Handler) sharees(w http.ResponseWriter, r *http.Request) {
 	ctx, me := r.Context(), auth.From(r.Context()).User
 	q := strings.ToLower(strings.TrimSpace(r.FormValue("search")))
 	usersOut, groupsOut := []any{}, []any{}
-	if len(q) >= 3 { // no browsing/enumerating the directory with 1-2 letter searches
-		if us, err := h.Auth.Users.List(ctx); err == nil {
-			for _, u := range us {
-				if len(usersOut) < 25 && u.ID != me.ID && !u.Disabled && (strings.Contains(strings.ToLower(u.Username), q) || strings.Contains(strings.ToLower(u.DisplayName), q)) {
-					usersOut = append(usersOut, map[string]any{"label": u.DisplayName, "value": map[string]any{"shareType": shareUser, "shareWith": u.Username}})
-				}
-			}
+	if len(q) >= 3 && h.Auth.AllowRecipientSearch(r, me.ID) {
+		if u, err := h.Auth.Users.ByName(ctx, q); err == nil && u.ID != me.ID && !u.Disabled {
+			usersOut = append(usersOut, map[string]any{"label": u.DisplayName, "value": map[string]any{"shareType": shareUser, "shareWith": u.Username}})
 		}
 		if gs, err := h.Auth.Users.Groups(ctx); err == nil {
 			for _, g := range gs {
-				if strings.Contains(strings.ToLower(g.Name), q) {
+				if len(groupsOut) < 25 && strings.Contains(strings.ToLower(g.Name), q) {
 					groupsOut = append(groupsOut, map[string]any{"label": g.Name, "value": map[string]any{"shareType": shareGroup, "shareWith": g.Name}})
 				}
 			}

@@ -116,19 +116,18 @@ func (h *Handler) sharePermissions(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// recipients is the share form's search-as-you-type: usernames and group names containing q (3+ letters, signed-in users only).
+// recipients matches exact usernames and partial group names for signed-in users.
 func (h *Handler) recipients(w http.ResponseWriter, r *http.Request) {
 	id := h.session(r)
 	q := strings.ToLower(strings.TrimSpace(r.FormValue("q")))
 	out := []string{}
 	// Usernames are found only by exact name, and each user may search 30 times a minute: a search must not list accounts.
-	if id != nil && len(q) >= 3 && h.allowRecipientSearch(r, id.User.ID) {
+	if id != nil && len(q) >= 3 && h.Auth.AllowRecipientSearch(r, id.User.ID) {
 		if r.FormValue("type") != "group" {
 			if u, err := h.Auth.Users.ByName(r.Context(), q); err == nil && u.ID != id.User.ID && !u.Disabled {
 				out = append(out, u.Username)
 			}
-		}
-		if gs, err := h.Auth.Users.Groups(r.Context()); err == nil && r.FormValue("type") == "group" {
+		} else if gs, err := h.Auth.Users.Groups(r.Context()); err == nil {
 			for _, g := range gs {
 				if len(out) < 25 && strings.Contains(strings.ToLower(g.Name), q) {
 					out = append(out, g.Name)
@@ -144,12 +143,6 @@ func (h *Handler) linkPasswordBlocked(r *http.Request, id int64) bool {
 	v, err := h.KV.Get(r.Context(), "lpw:"+strconv.FormatInt(id, 10))
 	n, _ := strconv.Atoi(v)
 	return err == nil && n >= 30
-}
-
-// allowRecipientSearch counts a recipient search for user uid: at most 30 a minute.
-func (h *Handler) allowRecipientSearch(r *http.Request, uid int64) bool {
-	n, err := h.KV.Incr(r.Context(), "rcpt:"+strconv.FormatInt(uid, 10), time.Minute)
-	return err != nil || n <= 30
 }
 
 func permText(p int) string {
@@ -196,7 +189,11 @@ func (h *Handler) shareCreate(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, files.ErrNotExist):
 		h.renderShares(w, r, id, "That path does not exist.", http.StatusNotFound)
 	case errors.Is(err, vfs.ErrForbidden):
-		h.renderShares(w, r, id, "You are not allowed to share that.", http.StatusForbidden)
+		msg := "You are not allowed to share that."
+		if m := files.UserMessage(err); m != "" {
+			msg = m
+		}
+		h.renderShares(w, r, id, msg, http.StatusForbidden)
 	case errors.Is(err, vfs.ErrInvalidShare):
 		h.renderShares(w, r, id, "Check the path, recipient, permissions and expiry.", http.StatusBadRequest)
 	default:

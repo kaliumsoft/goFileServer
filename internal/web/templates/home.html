@@ -55,7 +55,8 @@
       <td class="file-meta size">{{.SizeText}}</td>
       <td class="file-meta modified"><time datetime="{{.Timestamp}}">{{.Modified}}</time></td>
       <td><div class="row-actions">
-        {{if not .IsDir}}<a class="button quiet" href="{{$.BasePath}}/versions?path={{.ViewPath}}" data-versions aria-label="Versions of {{.Name}}">Versions</a>{{end}}
+        {{if .IsDir}}{{else if .CanEdit}}<a class="button quiet" href="{{$.BasePath}}/versions?path={{.ViewPath}}" data-versions aria-label="Versions of {{.Name}}">Versions</a>
+        {{else}}<a class="button quiet" role="link" aria-disabled="true" title="Older versions need edit rights on this file." aria-label="Versions of {{.Name}}">Versions</a>{{end}}
         <button class="quiet" type="button" data-action="favorite" aria-pressed="{{.Favorite}}" aria-label="{{if .Favorite}}Remove {{.Name}} from favorites{{else}}Add {{.Name}} to favorites{{end}}">{{if .Favorite}}★{{else}}☆{{end}}</button>
         {{if not .IsDir}}<button class="quiet" type="button" data-action="preview" aria-label="Preview {{.Name}}" hidden>Preview</button>{{end}}
         <button class="quiet" type="button" data-action="info" aria-label="Information about {{.Name}}">Info</button>

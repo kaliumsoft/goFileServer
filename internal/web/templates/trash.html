@@ -14,7 +14,7 @@
     <tr><td>{{.Name}}{{if .IsDir}}/{{end}}</td><td class="file-meta">{{.Where}}</td><td class="file-meta size">{{.Size}}</td><td class="file-meta modified">{{.Deleted}}</td>
       <td><div class="row-actions">
         <form method="post" action="{{$.BasePath}}/trash/{{.ID}}/restore"><button class="quiet" type="submit" aria-label="Restore {{.Name}}">Restore</button></form>
-        <form method="post" action="{{$.BasePath}}/trash/{{.ID}}/purge" data-confirm="Permanently delete this item?"><button class="quiet" type="submit" aria-label="Delete {{.Name}} permanently">Delete permanently</button></form>
+        <form method="post" action="{{$.BasePath}}/trash/{{.ID}}/purge" data-confirm="Permanently delete this item?"><button class="quiet" type="submit" aria-label="Delete {{.Name}} permanently"{{if .NoPurge}} disabled title="It came from someone else's folder: only its owner can delete it permanently."{{end}}>Delete permanently</button></form>
       </div></td></tr>{{end}}
   </tbody>
 </table>

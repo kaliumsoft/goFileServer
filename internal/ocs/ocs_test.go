@@ -7,7 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"ncclone/internal/auth"
+	"ncclone/internal/dbtest"
 	"ncclone/internal/files"
+	"ncclone/internal/kv"
+	"ncclone/internal/users"
 	"ncclone/internal/vfs"
 )
 
@@ -68,6 +72,48 @@ func TestStatusAndCapabilitiesNeedNoLogin(t *testing.T) {
 	if code, meta := envelope(t, w); code != 200 || meta["statuscode"] != float64(200) {
 		t.Fatalf("capabilities: %d %v", code, meta)
 	}
+}
+
+func TestShareesRequiresExactUsernameAndSharesSearchLimit(t *testing.T) {
+	ctx := t.Context()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := files.New(ctx, d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(fs.Close)
+	us := &users.Service{DB: d, Files: fs}
+	if _, err := us.Create(ctx, "bobby", "Robert", "", "test-password-123", false); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{Auth: &auth.Auth{Users: us, KV: kv.New(d)}}
+	me := &users.User{ID: 42, Username: "alice"}
+	ctx = auth.With(ctx, &auth.Identity{User: me})
+	check := func(query string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequestWithContext(ctx, "GET", "/ocs/v2.php/apps/files_sharing/api/v1/sharees?search="+query, nil)
+		h.sharees(w, r)
+		var reply struct {
+			OCS struct{ Data struct{ Users []any } }
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || len(reply.OCS.Data.Users) != want {
+			t.Fatalf("search %q: %s, %v", query, w.Body, err)
+		}
+	}
+	check("bob", 0)
+	check("Robert", 0)
+	r := httptest.NewRequestWithContext(ctx, "GET", "/shares/recipients", nil)
+	for range 27 {
+		if !h.Auth.AllowRecipientSearch(r, me.ID) {
+			t.Fatal("search refused before 30 attempts")
+		}
+	}
+	check("BOBBY", 1)
+	check("bobby", 0)
 }
 
 func TestExpireDate(t *testing.T) {

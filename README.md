@@ -30,7 +30,7 @@ Run admin commands with `docker exec ncclone /usr/local/bin/ncclone user list`. 
 
 CI tests Go on Linux (with PostgreSQL and the race detector). It does not build or test the Docker image; run `scripts/test-docker.sh` locally before a release. CI never publishes images, on pull requests or on pushes to `master`.
 
-To release, run the **Release** workflow from the default branch in GitHub Actions, or use `gh workflow run release.yml --ref master`. Like KyroTerm, it starts at `0.0.0` and then increments the patch of the highest stable tag (existing `v` prefixes are accepted). Concurrent release runs are serialized. It runs the same CI checks. The server binary is provided only inside the Docker image (Linux amd64); the GitHub release has notes and no binary files. The workflow publishes the image with version, major/minor, SHA and `latest` tags, then creates the GitHub release with commit notes and the pull command. Tag creation alone does not publish an image. Published images can replace `ncclone:local` in the command above. GHCR package visibility is managed in GitHub; private images require `docker login ghcr.io`.
+To release, run the **Release** workflow from the default branch in GitHub Actions, or use `gh workflow run release.yml --ref master`. Like KyroTerm, it starts at `0.0.0` and then increments the patch of the highest stable tag (existing `v` prefixes are accepted). Concurrent release runs are serialized. It runs the same CI checks. To choose the version, fill in the `version` field or add `-f version=1.0.0`; it must be higher than the latest release. The GitHub release has static Linux binaries for amd64 and arm64 with a `SHA256SUMS` file. The Docker image is Linux amd64 only. The workflow publishes the image with version, major/minor, SHA and `latest` tags, then creates the GitHub release with commit notes and the pull command. Tag creation alone does not publish an image. Published images can replace `ncclone:local` in the command above. GHCR package visibility is managed in GitHub; private images require `docker login ghcr.io`.
 
 Set `activity: false` to stop recording the Activity page. Existing events stay.
 
@@ -72,6 +72,18 @@ SLM implementation status, phase checklists, operational limits and verification
 `rtk go test -count=1 ./...` uses temporary SQLite databases and file roots. Set `NCCLONE_TEST_PG` to a disposable PostgreSQL DSN to run the shared database fixtures on PostgreSQL instead. Each fixture creates and removes its own schema; the database role needs permission to create schemas. Existing schemas and the checkout's `data/` are not used. CI runs the suite on Linux with PostgreSQL.
 
 For live test traces, copy the `OTEL_*` settings from `start.ps1` into the test process without running that script (it starts the server). Use `OTEL_TRACES_SAMPLER=always_on` and `OTEL_SERVICE_NAME=ncclone-pg-tests`. Database test packages initialize and flush OTLP automatically, and exporter errors fail the run.
+
+## Server access and sync
+
+Forwarded requests over HTTP or HTTPS require a peer listed in `trusted_proxies` and a valid `X-Forwarded-For` chain. The server returns HTTP 400 for untrusted or malformed forwarding information. Configure the proxy to append the connecting address. A proxy that sends no forwarding headers appears as a single direct client.
+
+The server processes up to two Depth 1 file listings at once. Further requests wait. A listing includes the entire folder, even above 100,000 children.
+
+WebDAV locks persist in `data_dir/dav-locks.json` until expiry or release. Keep this file private and writable by the single server instance. An invalid snapshot stops startup.
+
+A share works only while its item is in the sharer's own home. What a recipient deletes, moves out or overwrites stays in the owner's trash or older versions, and only the owner can delete it permanently. Older versions need edit rights on the file. One user can have 500 shares with users and groups; public links do not count.
+
+Web and OCS recipient searches require the exact username. They share a limit of 30 searches per minute per signed-in user. Group names still support partial matches.
 
 ## Server logging
 

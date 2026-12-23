@@ -226,7 +226,8 @@ func (h *Handler) home(w http.ResponseWriter, r *http.Request) {
 		item := fileItem{Entry: e, ViewPath: k.ViewPath, DAVURL: davRoot + escapePath(k.ViewPath), SizeText: sizeText(e.Size),
 			Modified:  time.Unix(e.MTime, 0).UTC().Format("02 Jan 2006, 15:04"),
 			Timestamp: time.Unix(e.MTime, 0).UTC().Format(time.RFC3339), Favorite: favs[e.ID],
-			NoMove: k.MountRoot || k.Permissions&vfs.Delete == 0} // mount, group folder and share roots, and read-only items
+			CanEdit: k.Permissions&vfs.Update != 0,
+			NoMove:  k.MountRoot || k.Permissions&vfs.Delete == 0} // mount, group folder and share roots, and read-only items
 		item.URL = item.DAVURL
 		if e.IsDir {
 			item.URL = h.folderURL(k.ViewPath)
@@ -280,7 +281,7 @@ type fileItem struct {
 	*files.Entry
 	ViewPath                                   string // path in the user's tree (Entry.Path is the physical one)
 	URL, DAVURL, SizeText, Modified, Timestamp string
-	Favorite, NoMove                           bool
+	Favorite, NoMove, CanEdit                  bool
 }
 
 func (h *Handler) folderURL(p string) string {

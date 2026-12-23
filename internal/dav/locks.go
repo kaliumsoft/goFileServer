@@ -75,6 +75,11 @@ func (h *Handler) lock(w http.ResponseWriter, r *http.Request, u *users.User, t 
 		http.Error(w, "cannot lock the root", http.StatusForbidden)
 		return
 	}
+	// A lock stops everyone else's writes, so only a user who may write here can take or refresh one.
+	if n, err := h.FS.Stat(r.Context(), u, t.path); err == nil && n.Permissions&(vfs.Update|vfs.Create|vfs.Delete) == 0 {
+		http.Error(w, "read-only", http.StatusForbidden)
+		return
+	}
 	timeout := lockTimeout(r)
 	// A request without a body that presents one of our tokens refreshes that lock.
 	if r.ContentLength == 0 {
@@ -83,7 +88,12 @@ func (h *Handler) lock(w http.ResponseWriter, r *http.Request, u *users.User, t 
 			fail(w, r, err)
 			return
 		}
-		if l := h.FS.DAVLocks.Refresh(key, heldTokens(r), time.Now().Add(timeout)); key != "" && l != nil {
+		l, err := h.FS.DAVLocks.Refresh(key, heldTokens(r), time.Now().Add(timeout))
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		if key != "" && l != nil {
 			h.lockReply(w, r, t, l, http.StatusOK)
 			return
 		}
@@ -136,6 +146,9 @@ func (h *Handler) lock(w http.ResponseWriter, r *http.Request, u *users.User, t 
 	case errors.Is(err, vfs.ErrTooManyLocks):
 		http.Error(w, "too many locks", http.StatusForbidden)
 		return
+	case err != nil:
+		fail(w, r, err)
+		return
 	}
 	h.lockReply(w, r, t, l, status)
 }
@@ -158,9 +171,16 @@ func (h *Handler) lockReply(w http.ResponseWriter, r *http.Request, t target, l 
 func (h *Handler) unlock(w http.ResponseWriter, r *http.Request, u *users.User, t target) {
 	tok := strings.Trim(strings.TrimSpace(r.Header.Get("Lock-Token")), "<>")
 	key, err := h.FS.LockKey(r.Context(), u, t.path)
-	if err == nil && key != "" && h.FS.DAVLocks.Remove(key, tok) {
-		w.WriteHeader(http.StatusNoContent)
-		return
+	if err == nil && key != "" {
+		removed, err := h.FS.DAVLocks.Remove(key, tok)
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		if removed {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 	}
 	http.Error(w, "no such lock", http.StatusConflict)
 }

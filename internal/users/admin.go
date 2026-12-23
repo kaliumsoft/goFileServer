@@ -203,6 +203,11 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 				return ErrLastAdmin
 			}
 		}
+		// What they deleted from another user's home (a shared folder) stays in that user's trash.
+		if _, err := tx.Exec(ctx, `UPDATE trash SET owner_id = (SELECT MAX(u.id) FROM users u WHERE u.home_storage_id = trash.storage_id AND u.id <> ?)
+			WHERE owner_id = ? AND storage_id IN (SELECT home_storage_id FROM users WHERE id <> ? AND home_storage_id IS NOT NULL)`, id, id, id); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM trash WHERE owner_id = ?`, id); err != nil {
 			return err
 		}

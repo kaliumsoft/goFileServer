@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -53,5 +54,38 @@ func TestOIDCCallbackRequiresBrowserBoundState(t *testing.T) {
 		if c := rec.Result().Cookies(); tc.name != "unknown provider" && (len(c) == 0 || c[0].MaxAge >= 0) {
 			t.Fatalf("%s: state cookie not cleared", tc.name)
 		}
+	}
+}
+
+// A sign-on start stores a row before anyone has signed in, so one address must not make unlimited starts.
+func TestOIDCStartIsLimitedPerAddress(t *testing.T) {
+	var idp *httptest.Server
+	idp = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"issuer": idp.URL, "authorization_endpoint": idp.URL + "/auth", "token_endpoint": idp.URL + "/token",
+			"jwks_uri": idp.URL + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}})
+	}))
+	defer idp.Close()
+	env := browserServer(t, "")
+	env.web.OIDC = []config.OIDCProvider{{ID: "idp", IssuerURL: idp.URL, ClientID: "c"}}
+	mux := http.NewServeMux()
+	env.web.initOIDC(mux)
+	start := func(addr string) int {
+		req := httptest.NewRequest("GET", "/login/oidc/idp?next=/", nil)
+		req.RemoteAddr = addr
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for i := 1; i <= 200; i++ {
+		if code := start("203.0.113.9:1000"); code != http.StatusFound {
+			t.Fatalf("start %d: %d", i, code)
+		}
+	}
+	if code := start("203.0.113.9:2000"); code != http.StatusTooManyRequests {
+		t.Fatalf("start 201: %d", code)
+	}
+	if code := start("203.0.113.10:1000"); code != http.StatusFound {
+		t.Fatalf("another address: %d", code)
 	}
 }

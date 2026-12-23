@@ -1,6 +1,6 @@
 module ncclone
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/XSAM/otelsql v0.44.0

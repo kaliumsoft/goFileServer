@@ -250,6 +250,10 @@ func permissions(n *vfs.Node, u *users.User) string {
 	return b.String()
 }
 
+// Each listing retains its children until the XML stream finishes. Queue excess requests
+// instead of truncating a sync client's view of a large folder.
+var listingSlots = make(chan struct{}, 2)
+
 func (h *Handler) propfind(w http.ResponseWriter, r *http.Request, u *users.User, t target) {
 	d, ok := depth(w, r)
 	if !ok {
@@ -263,6 +267,12 @@ func (h *Handler) propfind(w http.ResponseWriter, r *http.Request, u *users.User
 	var n *vfs.Node
 	var kids []*vfs.Node
 	if d == 1 {
+		select {
+		case listingSlots <- struct{}{}:
+			defer func() { <-listingSlots }()
+		case <-r.Context().Done():
+			return
+		}
 		n, kids, err = h.FS.Children(r.Context(), u, t.path)
 		if errors.Is(err, files.ErrNotDir) {
 			n, err = h.FS.Stat(r.Context(), u, t.path)
