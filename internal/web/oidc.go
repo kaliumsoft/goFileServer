@@ -124,6 +124,10 @@ func (h *Handler) oidcStart(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if !h.Auth.OIDCStartAllowed(r) {
+		h.oidcFail(w, "Too many sign-in attempts from this address. Try again later.", http.StatusTooManyRequests)
+		return
+	}
 	prov, err := p.provider(r.Context())
 	if err != nil {
 		slog.Error("oidc discovery", "provider", p.cfg.ID, "err", err)

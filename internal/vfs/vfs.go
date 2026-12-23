@@ -157,7 +157,7 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 		  FROM shares sh JOIN filecache f ON f.id = sh.file_id
 		 WHERE sh.owner_id <> ? AND (sh.expires_at = 0 OR sh.expires_at > ?)
 		   AND EXISTS (SELECT 1 FROM users o WHERE o.id = sh.owner_id AND NOT o.disabled)
-		   AND (sh.parent_share_id IS NULL OR sh.id IN (SELECT id FROM valid))
+		   AND sh.id IN (SELECT id FROM valid)
 		   AND (sh.recipient_user_id = ?
 		    OR sh.recipient_group_id IN (SELECT group_id FROM group_members WHERE user_id = ?))
 		 ORDER BY 1`, time.Now().Unix(), u.ID, u.ID, u.ID, u.ID, time.Now().Unix(), u.ID, u.ID)
@@ -811,6 +811,9 @@ func (s *Service) transfer(ctx context.Context, u *users.User, src, dst string, 
 		if old.Permissions&Delete == 0 {
 			return nil, false, forbid("an item with this name already exists at the destination and you cannot replace it")
 		}
+		if old.ShareID != 0 && (old.Entry.IsDir || n.Entry.IsDir) {
+			return nil, false, forbid("replacing a folder, or a file with a folder, would erase the owner's item for good; delete it first, then its owner can still restore it")
+		}
 		previous = old.Entry.Size
 	}
 	if !(move && n.Entry.StorageID == par.Entry.StorageID) {
@@ -822,11 +825,16 @@ func (s *Service) transfer(ctx context.Context, u *users.User, src, dst string, 
 			return nil, false, ErrQuota
 		}
 	}
+	// What a recipient takes out of a share stays in the owner's trash, with its older versions, as when they delete it.
+	takeOut := move && n.ShareID != 0 && n.Entry.StorageID != par.Entry.StorageID
 	var created bool
-	if move {
+	if move && !takeOut {
 		_, created, err = s.Files.MoveTo(ctx, n.Entry, par.Entry.StorageID, physicalChild(par, dst), overwrite)
 	} else {
 		_, created, err = s.Files.CopyTo(ctx, n.Entry, par.Entry.StorageID, physicalChild(par, dst), overwrite)
+	}
+	if err == nil && takeOut {
+		_, err = s.Files.Trash(ctx, n.Entry, u.ID, src)
 	}
 	if err != nil {
 		return nil, false, err

@@ -284,6 +284,15 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	if basePath != "" {
 		a2.handler = http.StripPrefix(basePath, a2.handler)
 	}
+	if cfg.Secure() {
+		// Browsers that saw this once use only https for this host name, so a hostile network cannot answer a later
+		// http:// visit with a fake sign-in page.
+		next := a2.handler
+		a2.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+			next.ServeHTTP(w, r)
+		})
+	}
 	return a2, nil
 }
 

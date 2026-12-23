@@ -75,6 +75,11 @@ func (h *Handler) lock(w http.ResponseWriter, r *http.Request, u *users.User, t 
 		http.Error(w, "cannot lock the root", http.StatusForbidden)
 		return
 	}
+	// A lock stops everyone else's writes, so only a user who may write here can take or refresh one.
+	if n, err := h.FS.Stat(r.Context(), u, t.path); err == nil && n.Permissions&(vfs.Update|vfs.Create|vfs.Delete) == 0 {
+		http.Error(w, "read-only", http.StatusForbidden)
+		return
+	}
 	timeout := lockTimeout(r)
 	// A request without a body that presents one of our tokens refreshes that lock.
 	if r.ContentLength == 0 {

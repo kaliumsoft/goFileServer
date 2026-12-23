@@ -10,6 +10,7 @@ import (
 
 	"ncclone/internal/auth"
 	"ncclone/internal/users"
+	"ncclone/internal/vfs"
 )
 
 func lockTarget(t *testing.T, h *Handler, u *users.User, path string) string {
@@ -95,4 +96,34 @@ func TestVersionRestoreHonorsFileLock(t *testing.T) {
 	if got := uploadRequest(t, h, u, "GET", dst, "", http.StatusOK); got != "old" {
 		t.Fatalf("authorized version restore produced %q", got)
 	}
+}
+
+// A lock stops everyone else's writes, so a user who may only read must not get one, nor keep one after a cut.
+func TestLockNeedsWriteAccess(t *testing.T) {
+	h, alice := uploadHandler(t)
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	bob, err := h.FS.Users.Create(ctx, "bob", "", "", "", false)
+	must(err)
+	const hers, his = "/remote.php/dav/files/alice/Photos", "/remote.php/dav/files/bob/Photos"
+	uploadRequest(t, h, alice, "MKCOL", hers, "", http.StatusCreated)
+	uploadRequest(t, h, alice, "PUT", hers+"/a.txt", "one", http.StatusCreated)
+	sh, err := h.FS.CreateShare(ctx, alice, "Photos", "user", "bob", vfs.Read, 0, "")
+	must(err)
+	for _, p := range []string{his, his + "/a.txt"} {
+		uploadRequest(t, h, bob, "LOCK", p, `<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>`, http.StatusForbidden)
+	}
+	uploadRequest(t, h, alice, "PUT", hers+"/a.txt", "two", http.StatusNoContent)
+
+	must(h.FS.UpdateSharePermissions(ctx, alice, sh.ID, vfs.Read|vfs.Update))
+	token := lockTarget(t, h, bob, his+"/a.txt")
+	uploadRequest(t, h, alice, "PUT", hers+"/a.txt", "three", http.StatusLocked)
+	uploadRequest(t, h, bob, "LOCK", his+"/a.txt", "", http.StatusOK, "If", token)
+	must(h.FS.UpdateSharePermissions(ctx, alice, sh.ID, vfs.Read))
+	uploadRequest(t, h, bob, "LOCK", his+"/a.txt", "", http.StatusForbidden, "If", token)
 }

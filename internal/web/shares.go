@@ -189,7 +189,11 @@ func (h *Handler) shareCreate(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, files.ErrNotExist):
 		h.renderShares(w, r, id, "That path does not exist.", http.StatusNotFound)
 	case errors.Is(err, vfs.ErrForbidden):
-		h.renderShares(w, r, id, "You are not allowed to share that.", http.StatusForbidden)
+		msg := "You are not allowed to share that."
+		if m := files.UserMessage(err); m != "" {
+			msg = m
+		}
+		h.renderShares(w, r, id, msg, http.StatusForbidden)
 	case errors.Is(err, vfs.ErrInvalidShare):
 		h.renderShares(w, r, id, "Check the path, recipient, permissions and expiry.", http.StatusBadRequest)
 	default:

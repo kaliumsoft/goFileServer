@@ -45,13 +45,19 @@ func (h *Handler) trashPage(w http.ResponseWriter, r *http.Request) {
 	type row struct {
 		ID                         int64
 		Name, Where, Size, Deleted string
-		IsDir                      bool
+		IsDir, NoPurge             bool
 	}
 	rows := make([]row, 0, len(items))
 	for _, t := range items {
-		rows = append(rows, row{ID: t.ID, Name: path.Base(t.ViewPath), Where: t.ViewPath, Size: sizeText(t.Size), Deleted: when(t.DeletedAt), IsDir: t.IsDir})
+		rows = append(rows, row{ID: t.ID, Name: path.Base(t.ViewPath), Where: t.ViewPath, Size: sizeText(t.Size), Deleted: when(t.DeletedAt), IsDir: t.IsDir, NoPurge: t.NoPurge})
 	}
 	h.render(w, http.StatusOK, "trash.html", map[string]any{"Active": "trash", "User": id.User, "Items": rows, "Message": r.URL.Query().Get("m")})
+}
+
+// failed logs err and returns what the user may read about it (see reason).
+func failed(what string, err error) string {
+	slog.Warn("trash or version request failed", "what", what, "err", err)
+	return what + ": " + reason(err)
 }
 
 func (h *Handler) trashRestore(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +72,7 @@ func (h *Handler) trashRestore(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := "Restored."
 	if err != nil {
-		msg = "Could not restore: " + err.Error()
+		msg = failed("Could not restore", err)
 	}
 	http.Redirect(w, r, h.basePath()+"/trash?"+url.Values{"m": {msg}}.Encode(), http.StatusSeeOther)
 }
@@ -83,7 +89,7 @@ func (h *Handler) trashPurge(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := "Deleted permanently."
 	if err != nil {
-		msg = "Could not delete: " + err.Error()
+		msg = failed("Could not delete", err)
 	}
 	http.Redirect(w, r, h.basePath()+"/trash?"+url.Values{"m": {msg}}.Encode(), http.StatusSeeOther)
 }
@@ -96,7 +102,9 @@ func (h *Handler) trashEmpty(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := "Trash emptied."
 	if err := h.FS.EmptyTrash(r.Context(), id.User); err != nil {
-		msg = "Could not empty the trash: " + err.Error()
+		msg = failed("Could not empty the trash", err)
+	} else if left, err := h.FS.TrashItems(r.Context(), id.User); err == nil && len(left) > 0 {
+		msg = "Trash emptied, except for items from someone else's folder: only its owner can delete those permanently."
 	}
 	http.Redirect(w, r, h.basePath()+"/trash?"+url.Values{"m": {msg}}.Encode(), http.StatusSeeOther)
 }
@@ -110,7 +118,7 @@ func (h *Handler) versionsPage(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Query().Get("path")
 	n, vs, err := h.FS.Versions(r.Context(), id.User, p)
 	if errors.Is(err, files.ErrNotExist) || errors.Is(err, files.ErrIsDir) || errors.Is(err, vfs.ErrForbidden) {
-		h.render(w, http.StatusNotFound, "message.html", map[string]any{"Title": "No versions", "Text": "That file does not exist or has no version history."})
+		h.render(w, http.StatusNotFound, "message.html", map[string]any{"Title": "No versions", "Text": "That file does not exist, has no version history, or you cannot edit it."})
 		return
 	}
 	if err != nil {
@@ -145,7 +153,7 @@ func (h *Handler) versionRestore(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := "Version restored."
 	if err != nil {
-		msg = "Could not restore: " + err.Error()
+		msg = failed("Could not restore", err)
 	}
 	http.Redirect(w, r, h.basePath()+"/versions?"+url.Values{"path": {p}, "m": {msg}}.Encode(), http.StatusSeeOther)
 }
@@ -170,7 +178,7 @@ func (h *Handler) versionList(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	_, vs, err := h.FS.Versions(r.Context(), id.User, r.URL.Query().Get("path"))
+	n, vs, err := h.FS.Versions(r.Context(), id.User, r.URL.Query().Get("path"))
 	if err != nil {
 		versionReply(w, err)
 		return
@@ -179,10 +187,17 @@ func (h *Handler) versionList(w http.ResponseWriter, r *http.Request) {
 		ID    int64  `json:"id"`
 		Saved string `json:"saved"`
 		Size  string `json:"size"`
+		Keep  string `json:"keep,omitempty"` // why the user cannot delete it; empty when they can
+	}
+	keep := ""
+	if n.ShareID != 0 {
+		keep = "Only the owner of this shared file can delete its older versions."
+	} else if n.Permissions&vfs.Delete == 0 {
+		keep = "You do not have delete rights on this file."
 	}
 	rows := make([]row, 0, len(vs))
 	for _, v := range vs {
-		rows = append(rows, row{ID: v.ID, Saved: when(v.CreatedAt), Size: sizeText(v.Size)})
+		rows = append(rows, row{ID: v.ID, Saved: when(v.CreatedAt), Size: sizeText(v.Size), Keep: keep})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")

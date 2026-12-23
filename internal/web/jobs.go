@@ -274,16 +274,19 @@ func resolveName(ctx context.Context, fs *vfs.Service, u *users.User, dir, name,
 	return dst, false, true, nil
 }
 
-// reason is the user-facing text of a transfer error; only our own wrapped reasons carry detail.
+// reason is the user-facing text of a failed file operation; only our own wrapped reasons carry detail. Anything else can
+// name servers, buckets and paths, so the caller logs it and the user reads the text of the known error it wraps, if any.
 func reason(err error) string {
 	if m := files.UserMessage(err); m != "" {
 		return m
 	}
-	switch {
-	case errors.Is(err, vfs.ErrQuota):
-		return vfs.ErrQuota.Error()
-	case errors.Is(err, vfs.ErrPrecondition):
+	if errors.Is(err, vfs.ErrPrecondition) {
 		return "an item with this name already exists at the destination"
+	}
+	for _, known := range []error{vfs.ErrQuota, vfs.ErrForbidden, vfs.ErrLocked, files.ErrNotExist, files.ErrExist} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
 	}
 	return "failed (see the server log)"
 }
