@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Builds the static Linux release archives and their checksums: build-release.sh VERSION COMMIT OUTPUT_DIR
+version=$1 commit=$2 out=$3
+mkdir -p "$out"
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+for arch in amd64 arm64; do
+    name="ncclone_${version}_linux_$arch"
+    mkdir "$stage/$name"
+    CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
+        -ldflags="-s -w -X main.version=$version -X main.commit=$commit" -o "$stage/$name/ncclone" ./cmd/ncclone
+    cp LICENSE README.md config.example.yaml "$stage/$name/"
+    tar -C "$stage" --owner=0 --group=0 -czf "$out/$name.tar.gz" "$name"
+done
+cd "$out"
+sha256sum ncclone_"$version"_linux_*.tar.gz > SHA256SUMS

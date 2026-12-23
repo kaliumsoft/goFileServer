@@ -9,6 +9,8 @@ Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git
 
 ## Current state
 
+- 2026-12-23: Release 1.0.0 is prepared on `release/v1.0.0`. It has the access fixes from `devel/v1.1.0` without tier storage, and Go 1.27.5. The Release workflow takes an optional `version` and attaches static Linux binaries for amd64 and arm64 (`scripts/build-release.sh`). The arm64 binary is only cross-compiled, never run.
+
 - 2026-12-21: Updated the GitHub About description and verified 13 repository topics for `mbartsch/goFileServer`.
 
 - 2026-12-21: Verification passed gofmt, vet, SQLite (393 passed) and PostgreSQL 17 (400 passed, 11 skipped). The initial disposable PostgreSQL instance hit its connection ceiling. The full rerun used 300 connections. Both containers were stopped.
