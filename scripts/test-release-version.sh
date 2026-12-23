@@ -8,24 +8,43 @@ repo=$(mktemp -d "$temp_root/ncclone-release.XXXXXXXX")
 trap 'rm -rf -- "$repo"' EXIT
 cd "$repo"
 git init --quiet
-git -c user.name=CI -c user.email=ci@example.invalid commit --quiet --allow-empty -m fixture
+commit() { git -c user.name=CI -c user.email=ci@example.invalid commit --quiet --allow-empty -m fixture; }
+check() { # expected tag, version, commit, previous tag, latest; then the arguments
+    local want
+    want=$(printf 'tag=%s\nversion=%s\nsha=%s\nprevious_tag=%s\nlatest=%s' "$1" "$2" "$(git rev-parse "$3^{commit}")" "$4" "$5")
+    test "$(bash "$script" "${@:6}")" = "$want"
+}
+refuse() {
+    if bash "$script" "$@" 2>/dev/null; then
+        echo "accepted: $*" >&2
+        exit 1
+    fi
+}
 
-test "$(bash "$script")" = $'tag=0.0.0\nprevious_tag='
+commit
+refuse # no tag yet
+check 0.0.1 0.0.1 HEAD "" true 0.0.1 # first release, new tag
 git tag 0.0.0
-test "$(bash "$script")" = $'tag=0.0.1\nprevious_tag=0.0.0'
-git tag v0.2.9
+commit
+check 0.0.0 0.0.0 0.0.0 "" true # the tagged commit, not the newer one
+git -c user.name=CI -c user.email=ci@example.invalid tag -a -m fixture v0.2.9
 git tag 1.0.0-rc.1
 git tag 01.0.0
 git tag unrelated
-test "$(bash "$script")" = $'tag=0.2.10\nprevious_tag=v0.2.9'
-git tag 1.2.3
-test "$(bash "$script")" = $'tag=1.2.4\nprevious_tag=1.2.3'
-
-test "$(bash "$script" 2.0.0)" = $'tag=2.0.0\nprevious_tag=1.2.3'
-test "$(bash "$script" 1.10.0)" = $'tag=1.10.0\nprevious_tag=1.2.3'
-for bad in 1.2.3 1.2.2 0.9.0 v2.0.0 2.0 '2.0.0;id'; do
-    if bash "$script" "$bad" 2>/dev/null; then
-        echo "accepted $bad" >&2
-        exit 1
-    fi
+commit
+check v0.2.9 0.2.9 v0.2.9 0.0.0 true
+git tag 0.2.10
+check 0.2.10 0.2.10 0.2.10 v0.2.9 true
+check v0.2.9 0.2.9 v0.2.9 0.0.0 false v0.2.9 # an older tag is not the latest
+commit
+check 1.0.0 1.0.0 HEAD 0.2.10 true 1.0.0
+check v1.0.0 1.0.0 HEAD 0.2.10 true v1.0.0
+for bad in 0.2.8 0.2.9 v0.2.10 1.0 1.0.0-rc.1 '1.0.0;id' unrelated; do
+    refuse "$bad"
 done
+git checkout --quiet -b other
+commit
+git tag 3.0.0
+git checkout --quiet -
+refuse       # the highest tag is not on this branch
+refuse 3.0.0

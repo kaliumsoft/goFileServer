@@ -6,6 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      ref:
+        description: Commit to test. Empty tests the commit of the run.
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -30,6 +35,8 @@ jobs:
       NCCLONE_TEST_PG: postgres://postgres:test@localhost:5432/ncc?sslmode=disable
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
