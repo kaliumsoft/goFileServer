@@ -2,6 +2,62 @@ package slm
 
 import "testing"
 
+func TestTierDestinationRoundTripAndValidation(t *testing.T) {
+	f := newMirrorFixture(t)
+	ids := []int64{f.destA, f.destB}
+	for i := 0; i < 8; i++ {
+		var id int64
+		if err := f.d.QueryRow(f.ctx, `INSERT INTO storages (kind,config,slm_only) VALUES ('local','{}',TRUE) RETURNING id`).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	for _, count := range []int{1, 2, 3, 10} {
+		p := Policy{Action: "tier", GraceDays: 7, Glob: "*.tier" + string(rune('0'+count))}
+		for i, id := range ids[:count] {
+			p.Destinations = append(p.Destinations, Destination{StorageID: id, Prefix: "tier", Priority: i + 1, IdleDays: i + 2})
+		}
+		got, err := SavePolicy(f.ctx, f.d, p)
+		if err != nil {
+			t.Fatalf("count %d: %v", count, err)
+		}
+		loaded, err := LoadPolicy(f.ctx, f.d, got.ID)
+		if err != nil || len(loaded.Destinations) != count {
+			t.Fatalf("count %d round trip: %+v %v", count, loaded, err)
+		}
+		for i, dst := range loaded.Destinations {
+			if dst.Priority != i+1 || dst.IdleDays != i+2 || dst.Prefix != "tier" {
+				t.Fatalf("count %d destination %d: %+v", count, i, dst)
+			}
+		}
+	}
+	base := Policy{Action: "tier", Destinations: []Destination{{StorageID: f.destA, Priority: 1, IdleDays: 1}}}
+	for name, edit := range map[string]func(*Policy){
+		"eleven": func(p *Policy) {
+			for i := 1; i < 11; i++ {
+				p.Destinations = append(p.Destinations, Destination{StorageID: ids[i%len(ids)], Priority: i + 1, IdleDays: 1})
+			}
+		},
+		"duplicate storage": func(p *Policy) {
+			p.Destinations = append(p.Destinations, Destination{StorageID: f.destA, Priority: 2, IdleDays: 1})
+		},
+		"duplicate priority": func(p *Policy) {
+			p.Destinations = append(p.Destinations, Destination{StorageID: f.destB, Priority: 1, IdleDays: 1})
+		},
+		"zero idle":          func(p *Policy) { p.Destinations[0].IdleDays = 0 },
+		"ineligible storage": func(p *Policy) { p.Destinations[0].StorageID = f.source },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := base
+			p.Destinations = append([]Destination(nil), base.Destinations...)
+			edit(&p)
+			if _, err := SavePolicy(f.ctx, f.d, p); err == nil {
+				t.Fatal("invalid tier policy accepted")
+			}
+		})
+	}
+}
+
 func TestMirrorDestinationMigration(t *testing.T) {
 	f := newMirrorFixture(t)
 	f.put(t, "sample", "data", 10)
@@ -17,7 +73,7 @@ func TestMirrorDestinationMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, q := range []string{"DROP TABLE slm_policy_destinations", "ALTER TABLE mounts DROP COLUMN subpath", "ALTER TABLE slm_plans DROP COLUMN obsolete_at", "ALTER TABLE slm_plans DROP COLUMN policy_json", "ALTER TABLE filecache DROP COLUMN sha256", "DROP INDEX filecache_etag", "DROP INDEX slm_generations_etag", "DROP INDEX slm_generations_file", "ALTER TABLE slm_generations DROP COLUMN source_file_id", "ALTER TABLE slm_policies DROP COLUMN trash_days", "ALTER TABLE slm_plans DROP COLUMN decision_count", "ALTER TABLE slm_copies DROP COLUMN deleted_at", "ALTER TABLE slm_copies DROP COLUMN checked_at", "ALTER TABLE slm_copies DROP COLUMN quarantine_reason", "UPDATE slm_policies SET minimum_copies=3", "UPDATE meta SET v='27' WHERE k='schema_version'"} {
+	for _, q := range []string{"DROP TABLE slm_source_migrations", "DROP TABLE slm_tier_drains", "DROP INDEX slm_jobs_generation_action_state", "DROP TABLE slm_policy_destinations", "DROP TABLE slm_tiered", "ALTER TABLE slm_access_buckets DROP COLUMN last_at", "ALTER TABLE slm_policies DROP COLUMN tier_since", "ALTER TABLE mounts DROP COLUMN subpath", "ALTER TABLE slm_plans DROP COLUMN obsolete_at", "ALTER TABLE slm_plans DROP COLUMN policy_json", "ALTER TABLE filecache DROP COLUMN sha256", "DROP INDEX filecache_etag", "DROP INDEX slm_generations_etag", "DROP INDEX slm_generations_file", "ALTER TABLE slm_generations DROP COLUMN source_file_id", "ALTER TABLE slm_policies DROP COLUMN trash_days", "ALTER TABLE slm_plans DROP COLUMN decision_count", "ALTER TABLE slm_copies DROP COLUMN deleted_at", "ALTER TABLE slm_copies DROP COLUMN checked_at", "ALTER TABLE slm_copies DROP COLUMN quarantine_reason", "UPDATE slm_policies SET minimum_copies=3", "UPDATE meta SET v='27' WHERE k='schema_version'"} {
 		if _, err = f.d.Exec(f.ctx, q); err != nil {
 			t.Fatal(err)
 		}

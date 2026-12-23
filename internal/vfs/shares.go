@@ -51,6 +51,10 @@ func scanShare(r interface{ Scan(...any) error }) (*Share, error) {
 	return sh, err
 }
 
+// maxShares caps how many shares to users and groups one user can have: every request of a recipient resolves all shares
+// they received, and they cannot refuse one. Links cost nobody anything and do not count.
+const maxShares = 500
+
 // CreateShare shares the item at view path p. The actor must hold SharePermission on it and can never grant more than they have.
 // recipient is a username (type user), a group name (group), or ignored (link). Links are read-only.
 func (s *Service) CreateShare(ctx context.Context, actor *users.User, p, kind, recipient string, perms int, expires int64, password string) (*Share, error) {
@@ -79,6 +83,14 @@ func (s *Service) CreateShare(ctx context.Context, actor *users.User, p, kind, r
 	}
 	if kind == "link" {
 		perms = Read
+	} else {
+		var count int
+		if err := s.Files.DB.QueryRow(ctx, `SELECT COUNT(*) FROM shares WHERE owner_id = ? AND type <> 'link'`, actor.ID).Scan(&count); err != nil {
+			return nil, err
+		}
+		if count >= maxShares {
+			return nil, forbid("you already have 500 shares with users and groups; stop sharing something first")
+		}
 	}
 	perms &= All
 	if perms&Read == 0 || perms&^n.Permissions != 0 || expires < 0 || (expires != 0 && expires <= time.Now().Unix()) {
@@ -168,6 +180,10 @@ func (s *Service) UpdateSharePermissions(ctx context.Context, actor *users.User,
 		return lerr
 	}
 	defer unlock()
+	// Read again under the lock, as in CreateShare: an owner's cut that ran after the first read must apply.
+	if n, err = s.statByID(ctx, actor, sh.FileID); err != nil {
+		return err
+	}
 	perms &= All
 	if sh.Type == "link" || perms&Read == 0 || perms&^n.Permissions != 0 {
 		return ErrInvalidShare
@@ -184,12 +200,14 @@ func (s *Service) UpdateSharePermissions(ctx context.Context, actor *users.User,
 }
 
 // validSharesCTE (one ? = now) lists the ids of shares that still stand on the access they were made from: a share
-// with no parent always does; a re-share does while its parent share is itself valid, not expired, its owner is
+// with no parent does while the item is in the sharer's own home (moved into a group folder or another user's home, it
+// is not theirs to share any more); a re-share does while its parent share is itself valid, not expired, its owner is
 // not disabled, it still reaches the re-sharer (they may have left the group), and the re-shared file is still
 // inside the parent's file (it may have been moved out). Without this, a re-share keeps working after the access
 // it came from is gone.
 const validSharesCTE = `WITH RECURSIVE valid(id) AS (
-	SELECT sh.id FROM shares sh WHERE sh.parent_share_id IS NULL
+	SELECT sh.id FROM shares sh JOIN filecache f ON f.id = sh.file_id JOIN users o ON o.id = sh.owner_id
+	 WHERE sh.parent_share_id IS NULL AND f.storage_id = o.home_storage_id
 	UNION ALL
 	SELECT c.id FROM shares c
 	  JOIN valid v ON c.parent_share_id = v.id
@@ -319,7 +337,7 @@ func (s *Service) IncomingShares(ctx context.Context, u *users.User) ([]Incoming
 		  FROM shares sh JOIN users o ON o.id = sh.owner_id
 		 WHERE sh.owner_id <> ? AND NOT o.disabled AND (sh.expires_at = 0 OR sh.expires_at > ?)
 		   AND (sh.recipient_user_id = ? OR sh.recipient_group_id IN (SELECT group_id FROM group_members WHERE user_id = ?))
-		   AND (sh.parent_share_id IS NULL OR sh.id IN (SELECT id FROM valid))
+		   AND sh.id IN (SELECT id FROM valid)
 		 ORDER BY sh.id`, time.Now().Unix(), u.ID, time.Now().Unix(), u.ID, u.ID)
 	if err != nil {
 		return nil, err

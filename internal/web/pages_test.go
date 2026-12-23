@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"ncclone/internal/db"
 	"ncclone/internal/vfs"
 )
 
@@ -383,6 +384,23 @@ func TestSharesAndTrashAreOwnerScoped(t *testing.T) {
 		t.Fatal("bob restored alice's trash entry")
 	}
 
+	// With delete rights bob deletes in alice's folder, but only she can delete it for good, and the page says so.
+	_, _, err = e.web.FS.Put(ctx, e.user, "pub/b.txt", strings.NewReader("x"), 1, 0, "", vfsNoCond)
+	must(err)
+	sid, _ := strconv.ParseInt(id, 10, 64)
+	must(e.web.FS.UpdateSharePermissions(ctx, e.user, sid, vfs.Read|vfs.Delete))
+	must(e.web.FS.Delete(ctx, bob, "pub/b.txt", vfsNoCond))
+	const why = `disabled title="It came from someone else's folder: only its owner can delete it permanently."`
+	if p := asBob("GET", "/trash", form()).Body.String(); !strings.Contains(p, why) {
+		t.Fatalf("bob's trash page does not explain the refusal: %s", p)
+	}
+	if w := asBob("POST", "/trash/empty", form()); !strings.Contains(w.Header().Get("Location"), "except+for+items") {
+		t.Fatalf("empty trash: %s", w.Header().Get("Location"))
+	}
+	if p := e.request("GET", "/trash", nil, true).Body.String(); !strings.Contains(p, "pub/b.txt") || strings.Contains(p, why) {
+		t.Fatalf("alice's trash page: %s", p)
+	}
+
 	// Public link: subfolder files download, traversal and unknown tokens do not.
 	tok := regexp.MustCompile(`/s/[0-9a-f]+`).FindString(e.request("POST", "/shares", form("path", "pub", "type", "link"), true).Body.String())
 	if w := e.request("GET", tok+"/a.txt", nil, false); w.Code != http.StatusOK || w.Body.String() != "hi" {
@@ -540,6 +558,43 @@ func TestSharePermissionsEditAndRecipients(t *testing.T) {
 	}
 	if w := e.request("POST", "/shares/999999/permissions", form("edit", "on"), true); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown share: %d", w.Code)
+	}
+}
+
+// Every request of a recipient resolves all shares they got, so one user cannot send thousands. Links do not count.
+func TestShareLimitIsExplained(t *testing.T) {
+	e := browserServer(t, "")
+	ctx := context.Background()
+	bob, err := e.users.Create(ctx, "bob", "", "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := e.web.FS.Mkdir(ctx, e.user, "pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.files.DB.InTx(ctx, func(tx *db.Tx) error {
+		for i := 0; i < 499; i++ {
+			if _, err := tx.Exec(ctx, `INSERT INTO shares (owner_id, file_id, type, recipient_user_id, permissions, password_hash, expires_at, target_name)
+				VALUES (?, ?, 'user', ?, 1, '', 0, 'pub')`, e.user.ID, dir.Entry.ID, bob.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	toBob := func() *httptest.ResponseRecorder {
+		return e.request("POST", "/shares", form("path", "pub", "type", "user", "recipient", "bob"), true)
+	}
+	if w := toBob(); w.Code != http.StatusSeeOther {
+		t.Fatalf("share 500: %d", w.Code)
+	}
+	if w := toBob(); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "you already have 500 shares with users and groups") {
+		t.Fatalf("share 501: %d %s", w.Code, w.Body)
+	}
+	if w := e.request("POST", "/shares", form("path", "pub", "type", "link"), true); w.Code != http.StatusOK {
+		t.Fatalf("link: %d", w.Code)
 	}
 }
 

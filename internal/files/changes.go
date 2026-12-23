@@ -44,7 +44,17 @@ func (s *Service) RefreshLocal(ctx context.Context, c Change, written bool) erro
 	if err != nil {
 		return err
 	}
-	i, err := b.Stat(ctx, c.Path)
+	// Watch events describe disk changes. A tier row is a file in the user-facing view,
+	// but it is not evidence that bytes exist on disk.
+	i, err := Raw(b).Stat(ctx, c.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		var tiered bool
+		if qerr := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM slm_tiered WHERE storage_id = ? AND path = ?)`, c.StorageID, c.Path).Scan(&tiered); qerr != nil {
+			return qerr
+		} else if tiered {
+			return nil
+		}
+	}
 	if errors.Is(err, fs.ErrNotExist) || err == nil && i.IsDir != e.IsDir {
 		parent, err := s.Get(ctx, c.StorageID, parentOf(c.Path))
 		if err != nil {
@@ -71,6 +81,9 @@ func (s *Service) RefreshLocal(ctx context.Context, c Change, written bool) erro
 			return err
 		}
 		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		if err := forgetTiered(ctx, tx, c.StorageID, c.Path); err != nil {
 			return err
 		}
 		return bump(ctx, tx, c.StorageID, parentOf(c.Path), i.Size-e.Size)

@@ -158,6 +158,18 @@ func (s *Service) UpdateMount(ctx context.Context, id int64, point, path, scopeK
 		if !validSubpath(subpath, slmOnly) {
 			return ErrInvalidMount
 		}
+		var marked, moved, mirrored bool
+		if err := tx.QueryRow(ctx, `SELECT slm_only, EXISTS(SELECT 1 FROM slm_tiered WHERE storage_id = ?)
+			OR EXISTS(SELECT 1 FROM slm_copies WHERE storage_id = ? AND role = 'tier'),
+			EXISTS(SELECT 1 FROM slm_copies WHERE storage_id = ? AND role = 'replica') FROM storages WHERE id = ?`, sid, sid, sid, sid).Scan(&marked, &moved, &mirrored); err != nil {
+			return err
+		}
+		if moved && marked != slmOnly {
+			return &files.Reason{Err: ErrInvalidMount, Text: "tiered files depend on this storage, so its use for mirror and tier jobs cannot change"}
+		}
+		if mirrored && marked && !slmOnly { // the copies are laid out as folders, so everyone in the mount's scope could read them
+			return &files.Reason{Err: ErrInvalidMount, Text: "this storage holds mirror copies of users' files, so it must stay hidden from users. Use \"Break and keep mirrored files\" on the mirror policy first"}
+		}
 		if old, _ := cfg[key].(string); old != path {
 			// A new path is a new storage: the old one's cached file rows would otherwise keep showing files that are no longer there.
 			// The old storage row stays, like after DeleteMount.

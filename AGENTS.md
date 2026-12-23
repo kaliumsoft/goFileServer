@@ -11,19 +11,21 @@
 - Quote zsh globs: `rtk grep -rln --include='*_test.go' internal/`. Unquoted, zsh fails before the command runs.
 - Do not pipe into `head` when you need the exit code (SIGPIPE, exit 141). Redirect to a scratchpad file and read that.
 - Git: no `add`, `rm`, `reset`, `commit` or `push` unless asked. After any git command, check `rtk git status`.
-- Never chain `sleep` into a foreground command (the harness blocks it). Wait with `run_in_background` or an `until` loop.
+- Never chain `sleep` into a foreground command (the harness blocks it). Wait with `run_in_background` or an `until` loop; `read -t` on `/dev/zero` never ends in zsh.
 
 ## Project
 - Container images are published only by the Release workflow, never by CI on a master push.
 - Session start: read `docs/HANDOVER.md`, then `docs/DESIGN.md`; read other docs only when relevant to the task.
 - Codebase questions: if `graphify-out/` exists, `/graphify query ...` first; `/graphify . --update` after large changes.
-- Tests: `go test ./...`; Postgres needs `NCCLONE_TEST_PG`.
+- Tests: `go test ./...`; Postgres needs `NCCLONE_TEST_PG`. Long opt-in stress tests need an explicit `-timeout` above their expected runtime.
 - `dbtest.Open` does not migrate: Postgres tests call `Migrate(ctx)` before writing rows.
 - Data copies (migrations between databases): dry run and per-table verification before commit; rename or delete the source only after commit.
 - Traces: Tempo at `tempo.srv.bartsch.red:3200` (no auth; check `/ready` first). Metrics arrive by OTLP push to Prometheus, so there is no `up{job="ncclone"}` series.
 - `start.ps1` runs on the Windows host. The assistant cannot restart the server.
 - CI runs no Docker test: run `scripts/test-docker.sh` before tagging a release.
 - One shared `vfs.Service` (path locks in `vfs/locks.go` only work as a singleton). User-facing file operations go through `vfs`, never `files`.
+- Admin tier policy source storage uses a populated selector, never a manually typed storage ID.
+- Tier and mirror copies preserve source-relative paths under source-label folders; legacy flat tier keys use `slm migrate-tier-layout`.
 - Update `docs/HANDOVER.md` after every finished item, decision and gap, before moving on. When a count or status changes, update every place that repeats it.
 
 ## Agents and tokens
@@ -34,6 +36,7 @@
 ## Verification
 - After Go edits: `rtk gofmt -l internal cmd` and `rtk go vet ./...`.
 - After scripted multi-part edits: grep each new string. A typo once skipped a replacement silently.
+- Use `apply_patch` for template replacements containing `$`; Perl expands `$` in replacement text.
 - Renamed or removed helper: grep every caller, including `_test.go` files.
 - Before claiming done: `go test -count=1 ./...` on SQLite and with `NCCLONE_TEST_PG`. Stop any disposable Postgres container you started. Report both counts.
 - A test that asserts old behavior: if the change was intended, update the test and say so. Never weaken a test silently.

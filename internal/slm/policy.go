@@ -24,6 +24,7 @@ type Policy struct {
 	DestinationID                      int64
 	DestinationPrefix                  string
 	ApprovedRevision, Cursor, LastScan int64
+	tierSince                          int64
 	ScanError                          string
 	Health                             string
 	Retained                           []Retained // copies left on removed destinations
@@ -40,6 +41,7 @@ type Policy struct {
 	GraceDays                          int
 	TrashDays                          int // mirror: days to keep copies of deleted files; -1 none, 0 for good
 	AutoRecover                        bool
+	Moved, MovedBytes                  int64 // tier: files now read from the destination
 }
 
 type Selector struct {
@@ -121,8 +123,9 @@ func BuildPlan(policy Policy, entries []files.Entry) (Plan, error) {
 
 // settings is the policy as configured, without state that changes while it runs, for the plan digest.
 func (p Policy) settings() Policy {
-	p.Revision, p.ApprovedRevision, p.Cursor, p.LastScan = 0, 0, 0, 0
+	p.Revision, p.ApprovedRevision, p.Cursor, p.LastScan, p.tierSince = 0, 0, 0, 0, 0
 	p.Enabled, p.Deleting, p.Deleted = false, false, false
+	p.Moved, p.MovedBytes = 0, 0
 	p.ScanError, p.Health, p.Breaking, p.Retained = "", "", "", nil
 	p.Destinations = append([]Destination(nil), p.Destinations...)
 	for i := range p.Destinations {

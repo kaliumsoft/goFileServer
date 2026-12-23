@@ -45,6 +45,13 @@ func (h *Handler) registerSLMAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/admin/slm/policies", h.slmPolicySaveAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}", h.slmPolicySaveAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/cleanup", h.slmDestinationCleanup)
+	mux.HandleFunc("GET /api/admin/slm/policies/{id}/drains/preview", h.slmTierDrainPreviewAPI)
+	mux.HandleFunc("GET /api/admin/slm/drains", h.slmTierDrainsAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}/drains", h.slmTierDrainStartAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}/drains/{drainID}/retry", h.slmTierDrainRetryAPI)
+	mux.HandleFunc("GET /api/admin/slm/source-migrations", h.slmTierSourceMigrationsAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}/source-migrations", h.slmTierSourceMigrationStartAPI)
+	mux.HandleFunc("POST /api/admin/slm/policies/{id}/source-migrations/{migrationID}/retry", h.slmTierSourceMigrationRetryAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/toggle", h.slmPolicyToggleAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/delete", h.slmPolicyDeleteAPI)
 	mux.HandleFunc("POST /api/admin/slm/policies/{id}/break", h.slmPolicyBreakAPI)
@@ -57,6 +64,137 @@ func (h *Handler) registerSLMAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/admin/slm/plans/{id}/delete", h.slmPlanDeleteAPI)
 	mux.HandleFunc("POST /api/admin/slm/quarantine/repair", h.slmQuarantineRepairAPI)
 	mux.HandleFunc("POST /api/admin/slm/quarantine/{id}/discard", h.slmQuarantineDiscardAPI)
+}
+
+func (h *Handler) slmTierSourceMigrationsAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, false); !ok {
+		return
+	}
+	migrations, err := slm.ListTierSourceMigrations(r.Context(), h.Files.DB)
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, migrations)
+}
+
+func (h *Handler) slmTierSourceMigrationStartAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	policyID, err := pathID(r)
+	if err != nil || r.ParseForm() != nil || r.FormValue("confirm") != "migrate" {
+		http.Error(w, "source migration confirmation required", http.StatusBadRequest)
+		return
+	}
+	revision, err := strconv.ParseInt(r.FormValue("policy_revision"), 10, 64)
+	if err != nil || revision <= 0 {
+		http.Error(w, "bad policy revision", http.StatusBadRequest)
+		return
+	}
+	if _, err := slm.StartTierSourceMigration(r.Context(), h.Files.DB, policyID, revision); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+}
+
+func (h *Handler) slmTierSourceMigrationRetryAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	if _, err := pathID(r); err != nil {
+		http.Error(w, "bad policy", http.StatusBadRequest)
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("migrationID"), 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "bad source migration", http.StatusBadRequest)
+		return
+	}
+	if err := slm.RetryTierSourceMigration(r.Context(), h.Files.DB, id); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+}
+
+func (h *Handler) slmTierDrainsAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, false); !ok {
+		return
+	}
+	drains, err := slm.ListTierDrains(r.Context(), h.Files.DB)
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, drains)
+}
+
+func (h *Handler) slmTierDrainPreviewAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, false); !ok {
+		return
+	}
+	policyID, err := pathID(r)
+	if err != nil {
+		http.Error(w, "bad policy", http.StatusBadRequest)
+		return
+	}
+	sourceID, e1 := strconv.ParseInt(r.URL.Query().Get("source_storage_id"), 10, 64)
+	targetID, e2 := strconv.ParseInt(r.URL.Query().Get("target_storage_id"), 10, 64)
+	if e1 != nil || e2 != nil || sourceID <= 0 || targetID < 0 {
+		http.Error(w, "choose a source and adjacent destination", http.StatusBadRequest)
+		return
+	}
+	preview, err := slm.PreviewTierDrain(r.Context(), h.Files.DB, policyID, sourceID, targetID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	writeJSON(w, preview)
+}
+
+func (h *Handler) slmTierDrainStartAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	policyID, err := pathID(r)
+	if err != nil || r.ParseForm() != nil || r.FormValue("confirm") != "drain" {
+		http.Error(w, "drain confirmation required", http.StatusBadRequest)
+		return
+	}
+	sourceID, e1 := strconv.ParseInt(r.FormValue("source_storage_id"), 10, 64)
+	targetID, e2 := strconv.ParseInt(r.FormValue("target_storage_id"), 10, 64)
+	revision, e3 := strconv.ParseInt(r.FormValue("policy_revision"), 10, 64)
+	if e1 != nil || e2 != nil || e3 != nil || sourceID <= 0 || targetID < 0 || revision <= 0 {
+		http.Error(w, "bad drain route", http.StatusBadRequest)
+		return
+	}
+	if _, err := slm.StartTierDrainAtRevision(r.Context(), h.Files.DB, policyID, sourceID, targetID, revision); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
+}
+
+func (h *Handler) slmTierDrainRetryAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.slmAdmin(w, r, true); !ok {
+		return
+	}
+	if _, err := pathID(r); err != nil {
+		http.Error(w, "bad policy", http.StatusBadRequest)
+		return
+	}
+	drainID, err := strconv.ParseInt(r.PathValue("drainID"), 10, 64)
+	if err != nil || drainID <= 0 {
+		http.Error(w, "bad drain", http.StatusBadRequest)
+		return
+	}
+	if err := slm.RetryTierDrain(r.Context(), h.Files.DB, drainID); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, h.basePath()+"/admin?tab=slm", http.StatusSeeOther)
 }
 
 func (h *Handler) slmDestinationCleanup(w http.ResponseWriter, r *http.Request) {
@@ -333,9 +471,9 @@ func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
 		if v, err := strconv.Atoi(r.FormValue("trash_days")); err == nil {
 			in.TrashDays = &v
 		}
-		if in.Action == "mirror" && (r.PostForm.Has("destination_role") || len(r.PostForm["destination_storage_id"]) > 1) {
-			ids, prefixes, roles := r.PostForm["destination_storage_id"], r.PostForm["destination_prefix"], r.PostForm["destination_role"]
-			if len(ids) != len(prefixes) || len(ids) != len(roles) {
+		if (in.Action == "mirror" || in.Action == "tier") && (r.PostForm.Has("destination_role") || len(r.PostForm["destination_storage_id"]) > 1) {
+			ids, prefixes, roles, idle := r.PostForm["destination_storage_id"], r.PostForm["destination_prefix"], r.PostForm["destination_role"], r.PostForm["destination_idle_days"]
+			if len(ids) != len(prefixes) || in.Action == "mirror" && len(ids) != len(roles) || in.Action == "tier" && len(ids) != len(idle) {
 				http.Error(w, "incomplete destinations", http.StatusBadRequest)
 				return
 			}
@@ -345,7 +483,14 @@ func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
 					http.Error(w, "invalid destination storage", http.StatusBadRequest)
 					return
 				}
-				in.Destinations = append(in.Destinations, slm.Destination{StorageID: id, Prefix: prefixes[i], Priority: i + 1, Role: roles[i]})
+				dst := slm.Destination{StorageID: id, Prefix: prefixes[i], Priority: i + 1}
+				if in.Action == "mirror" {
+					dst.Role = roles[i]
+				} else if dst.IdleDays, err = strconv.Atoi(idle[i]); err != nil {
+					http.Error(w, "invalid destination idle days", http.StatusBadRequest)
+					return
+				}
+				in.Destinations = append(in.Destinations, dst)
 			}
 		}
 		in.AutoRecover = r.FormValue("auto_recover") != ""
@@ -373,8 +518,8 @@ func (h *Handler) slmPolicySaveAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if in.Destinations != nil && (in.Action != "mirror" || len(in.Destinations) == 0) {
-		http.Error(w, "expected mirror destinations", http.StatusBadRequest)
+	if in.Destinations != nil && (in.Action != "mirror" && in.Action != "tier" || len(in.Destinations) == 0) {
+		http.Error(w, "expected mirror or tier destinations", http.StatusBadRequest)
 		return
 	}
 	if (in.Action == "mirror" || in.Action == "tier") && in.DestinationID == 0 && len(in.Destinations) == 0 {

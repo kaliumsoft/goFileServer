@@ -30,9 +30,10 @@ func (s *Service) checkDisk(ctx context.Context, sid int64, config string) (mark
 	if err != nil || !noInternal && !empty {
 		return "", err
 	}
-	// Trashed files are indexed under .ncc: they explain an empty root, but not a missing .ncc.
+	// Files under .ncc (trash) and files moved to a tier storage explain an empty root, but not a missing .ncc.
 	var known bool
-	if err := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM filecache WHERE storage_id = ? AND path <> '' AND (? OR path NOT LIKE '`+storage.Internal+`/%'))
+	if err := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM filecache WHERE storage_id = ? AND path <> '' AND (? OR path NOT LIKE '`+storage.Internal+`/%'
+			AND NOT EXISTS(SELECT 1 FROM slm_tiered t WHERE t.storage_id = filecache.storage_id AND t.path = filecache.path)))
 		OR EXISTS(SELECT 1 FROM slm_copies WHERE storage_id = ? AND state = 'verified')`, sid, noInternal, sid).Scan(&known); err != nil {
 		return "", err
 	}

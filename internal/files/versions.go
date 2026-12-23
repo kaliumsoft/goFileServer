@@ -24,6 +24,7 @@ type TrashEntry struct {
 	BlobPath, OriginalPath, ViewPath   string
 	IsDir                              bool
 	Size, DeletedAt                    int64
+	NoPurge                            bool // set by vfs: it came from someone else's folder, only they may purge it
 }
 
 func ensureDir(ctx context.Context, be storage.Backend, p string) error {

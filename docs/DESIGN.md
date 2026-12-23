@@ -26,7 +26,8 @@ No calendar, contacts, talk, office, apps, notifications, activity.
 ## Data model
 
 The DB is the source of truth for file identity (file ID, ETag). Storages hold the bytes, at their real paths,
-so an S3 bucket or local folder stays readable outside the app.
+so an S3 bucket or local folder stays readable outside the app. The exception is a file moved by a tier policy:
+its bytes are only on the tier storage (table `slm_tiered`), and its real path is empty.
 
 ```
 users(id, username, display_name, email, password_hash?, is_admin, quota, disabled)
@@ -49,6 +50,7 @@ Versions and trash copies stay on the same backend as the file. On S3 that is a 
 
 A request resolves a user path → (storage, path in storage, permission mask) through the user's mount table:
 the home storage at `/`, external mounts at their configured paths, and received shares at `/<target_name>`.
+A share counts only while its item is in the sharer's own home.
 The ETag of a folder that contains mount points is a hash of its own ETag and those mount roots' ETags.
 That way a change inside a share or mount changes the receiver's root ETag, which is what the client polls,
 without writing to other users' rows.

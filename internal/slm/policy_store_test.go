@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"ncclone/internal/db"
 	"ncclone/internal/dbtest"
 	"ncclone/internal/files"
 )
@@ -15,7 +16,8 @@ func TestStoredPlanRejectsChangedPolicy(t *testing.T) {
 	if err := d.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	p, err := SavePolicy(ctx, d, Policy{Action: "tier", Glob: "*.jpg"})
+	target := tierPolicyTarget(t, ctx, d)
+	p, err := SavePolicy(ctx, d, Policy{Action: "tier", Glob: "*.jpg", DestinationID: target})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,14 +41,24 @@ func TestSavePolicyRejectsMultiplePathSelectors(t *testing.T) {
 	if err := d.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SavePolicy(ctx, d, Policy{Action: "tier"}); err != nil {
+	target := tierPolicyTarget(t, ctx, d)
+	if _, err := SavePolicy(ctx, d, Policy{Action: "tier", DestinationID: target}); err != nil {
 		t.Fatalf("rejected empty selector: %v", err)
 	}
-	for _, policy := range []Policy{{Action: "tier", Glob: "*.jpg", PathPrefix: "photos"}} {
+	for _, policy := range []Policy{{Action: "tier", DestinationID: target, Glob: "*.jpg", PathPrefix: "photos"}} {
 		if _, err := SavePolicy(ctx, d, policy); err == nil {
 			t.Fatalf("accepted invalid selectors: %+v", policy)
 		}
 	}
+}
+
+func tierPolicyTarget(t *testing.T, ctx context.Context, d *db.DB) int64 {
+	t.Helper()
+	var id int64
+	if err := d.QueryRow(ctx, `INSERT INTO storages (kind, config, slm_only) VALUES ('local', '{}', TRUE) RETURNING id`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 func TestSavePolicyRejectsExactDuplicate(t *testing.T) {
@@ -80,7 +92,8 @@ func TestNewerPlanMarksOlderPlanObsolete(t *testing.T) {
 	if err := d.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	p, err := SavePolicy(ctx, d, Policy{Action: "tier", Glob: "*.jpg"})
+	target := tierPolicyTarget(t, ctx, d)
+	p, err := SavePolicy(ctx, d, Policy{Action: "tier", Glob: "*.jpg", DestinationID: target})
 	if err != nil {
 		t.Fatal(err)
 	}

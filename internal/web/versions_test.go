@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"ncclone/internal/vfs"
 )
 
 func TestVersionListDownloadDelete(t *testing.T) {
@@ -66,5 +68,38 @@ func TestVersionListDownloadDelete(t *testing.T) {
 	}
 	if c := remove("http://example.test"); c != http.StatusNoContent || len(list()) != 0 {
 		t.Fatalf("delete: %d", c)
+	}
+}
+
+// A read-only file shows why its older versions are closed, instead of a link that fails.
+func TestReadOnlyFileExplainsClosedVersions(t *testing.T) {
+	e := browserServer(t, "")
+	bob, err := e.users.Create(t.Context(), "bob", "", "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{"one", "two!"} {
+		if _, _, err := e.web.FS.Put(t.Context(), bob, "his.txt", strings.NewReader(body), int64(len(body)), 0, "", vfsNoCond); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sh, err := e.web.FS.CreateShare(t.Context(), bob, "his.txt", "user", "alice", vfs.Read, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const closed, link = `aria-disabled="true" title="Older versions need edit rights on this file."`, `href="/versions?path=his.txt"`
+	if p := e.request("GET", "/", nil, true).Body.String(); !strings.Contains(p, closed) || strings.Contains(p, link) {
+		t.Fatalf("read-only file list: %s", p)
+	}
+	for _, p := range []string{"/versions/list?path=his.txt", "/versions/download?path=his.txt&version=1"} {
+		if w := e.request("GET", p, nil, true); w.Code != http.StatusForbidden {
+			t.Errorf("%s: %d", p, w.Code)
+		}
+	}
+	if err := e.web.FS.UpdateSharePermissions(t.Context(), bob, sh.ID, vfs.Read|vfs.Update); err != nil {
+		t.Fatal(err)
+	}
+	if p := e.request("GET", "/", nil, true).Body.String(); strings.Contains(p, closed) || !strings.Contains(p, link) {
+		t.Fatalf("editable file list: %s", p)
 	}
 }

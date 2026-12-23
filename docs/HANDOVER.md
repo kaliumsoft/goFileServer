@@ -1,9 +1,17 @@
 # Handover — ncclone
 
 Read this first. Then read `docs/DESIGN.md` (architecture) and `README.md` (how to run).
-Last updated: 2026-12-20. The long change log through 2026-12-19 is in git: `git show 136e455:docs/HANDOVER.md`.
+Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git show 136e455:docs/HANDOVER.md`.
 
 ## Current state
+
+- 2026-12-21, branch `devel/v1.1.0` (worktree `goFileServer-v1.1.0`, not deployed): experimental tier storage. Spec and plan are in `spec/tier-storage/`, behaviour in [STORAGE-LIFECYCLE.md](STORAGE-LIFECYCLE.md#tiering-experimental). Schema 040 adds `slm_tiered`. **An older binary on a database with moved files drops their rows, so back up the database before the first start and do not roll back after files have moved.**
+- Tier layout and browser update, 2026-12-22: new tier copies now use the same source-label-relative tree as mirror copies; existing flat `slm-tier-<generation>-<filename>` objects have a dry-run-first `slm migrate-tier-layout` command. Run `-apply` with the server stopped; it refuses a marked-running tier job, verifies destination hashes, moves older generations under `.versions`, and resumes after interruption. The uncached SQLite suite then passed 476 tests across 15 packages; the PostgreSQL suite passed all 15 packages with `-p 1`; vet and gofmt passed. The 100,000-file PostgreSQL tier stress test passed in 7,027.66 seconds; it verified 100,000 released copies on each ordered tier (200,000 total). The clean 30,000-file VM mirror stress test passed with move, trash and create during sync; final resync verified live copies. Cubbit forward movement, both reverse drains, and source migration passed live tests. Browser checks passed on an isolated temporary VM server; blocked progress/retry used seeded state, and the normal VM server was not restarted. WebDAV shared-user checks and drain retry after target outage/restart passed. PostgreSQL 17 synthetic `EXPLAIN (ANALYZE, BUFFERS)` measured 35.3 ms ordered candidate page, 109.1 ms single-destination candidate page including JIT, and 22.2 ms drain row. Fast-disk read-through caching and bring-back-on-read remain pending by user request.
+- [Phase 5 execution and tests](../spec/tier-storage/plan.md#phase-5-ordered-storage-tiers): T15–T19 complete. T20 Cubbit movement, source migration, browser drain controls, WebDAV shared reads, targeted drain retry after outage/restart, synthetic PostgreSQL candidate/drain plans, and the 100,000-file PostgreSQL tier run passed. The [tier bugs](#tier-bugs-found-on-2026-12-22-fixed) are fixed. T20 stays open until the S3 tests, with the reverse drain and the S3 source, ran on Cubbit with these fixes.
+- Tier failure tests and fixes, 2026-12-23: `internal/slm/tier_faults_test.go` covers the failure list of the plan and `internal/slm/tier_s3_source_test.go` covers an S3 source. The seven bugs they found are [fixed](#tier-bugs-found-on-2026-12-22-fixed). SQLite then: 751 passed, 31 skipped. PostgreSQL 17 then: 598 passed, 25 skipped (fewer stops per move there); the next entry has the latest counts. The S3 tests of `internal/slm`, `internal/files` and `internal/storage` passed on a local MinIO, and the full-disk tests in a container with a 4 MB disk. One SQLite run stopped the worker at each of 3,905 steps of the five kinds of move (by cancelling its context, as a shutdown does; not by killing the process), and every move recovered. The runs also showed that `TestTierSchedulerLiveS3` looked for the wrong copy role; that test is corrected.
+- Access rules and limits, 2026-12-23 (not deployed): a security review of this branch led to changes in shares, trash, older versions, WebDAV locks, sign-on limits, error texts, mirror storages and HSTS. The rules are in [Decisions](#decisions), marked 2026-12-23. The schema did not change. Go is now 1.27.5 (`go.mod`, `Dockerfile`); a server gets it only with a new build. `start.ps1` no longer sets an admin name and password. Latest full run: SQLite 762 passed, 31 skipped; PostgreSQL 17 609 passed, 25 skipped; race detector clean on `vfs`, `dav`, `web`, `auth`, `users`, `ocs` and `cmd/ncclone`. Not checked: the trash page and the file list in a browser, the desktop client, a deployed server.
+- The branch starts at `e4fab0a`. It also contains the rename recovery fix (`rollbackTransfer`, `verifyRenameHashes` and its tests), copied from the uncommitted work on `devel/v1.0.0` because tiering needs it. Merge `devel/v1.0.0` after that work is committed.
+- Tiering from an S3 source is checked on MinIO only, not on Cubbit or another provider, and not during an outage of that source. PostgreSQL candidate/drain plans have synthetic 100,000-row measurements, not real-disk timing. After an interrupted folder rename, recovery hashes every file in the folder, so it downloads the moved ones. Editing the path of a mount creates a new storage, so its moved files no longer show there.
 
 - `feature/server-logging` branches from `devel/v1.0.0`. Server logs default to INFO text on stderr. Configure format and level independently under `logging.console` and `logging.file`. A file path enables append mode. See [Server logging](../README.md#server-logging). Rotation is external. Merged as PR #116 (`f5ce444`) and deployed to the VM: PID 617526, `listening` line shows `f5ce444`, `/status.php` returns 200. Rollback binary: `ncclone-vm.prev-222034`.
 - Logging verification on 2026-12-20 passed gofmt, vet, SQLite (386 passed, 17 skipped) and PostgreSQL 17 (393 passed, 11 skipped). Local HTTP checks covered mixed and single outputs, append, permissions, token privacy and startup errors. Production rotation and load remain unchecked.
@@ -13,9 +21,30 @@ Last updated: 2026-12-20. The long change log through 2026-12-19 is in git: `git
 
 - Branch `devel/v1.0.0`, last merge #86. Latest release: 0.0.12 from `master`; Ansible pins that image. Releases are published only by the Release workflow.
 - All work up to #86 is committed, including mirrors, per-user mounts, the versions and info dialogs and the Performance tab. The schema is at migration 037.
-- SLM capabilities and Project 10 release gates are documented in [STORAGE-LIFECYCLE.md](STORAGE-LIFECYCLE.md). Power-loss injection and broader provider evidence remain open. Source retirement and reverse cutover have no production caller, only tests, so "Retirement grace days" has no effect today.
+- SLM capabilities and Project 10 release gates are documented in [STORAGE-LIFECYCLE.md](STORAGE-LIFECYCLE.md). Power-loss injection and broader provider evidence remain open. Source retirement and reverse cutover have no production caller, only tests.
 
 ## Open work
+
+### Tier bugs found on 2026-12-22 (fixed)
+All seven are fixed and have tests. The schema did not change. Not checked: Cubbit, an outage of an S3 source during a move, a killed process, and the admin page in a browser.
+
+1. A drain to the source ignored users. It now copies to a staging folder and then puts each file in place under the storage lock (`files.RestoreTiered`). A file that a user changed, renamed, copied or deleted during the copy keeps that change. Trade-off: writes to that storage wait while one file is put in place, which on S3 is a copy inside the bucket.
+2. A failed copy left damaged bytes that no retry replaced. `copyVerified` now removes them, and nothing unverified reaches the path of a file.
+3. A drain that stopped while it deleted the old object never finished, and stopped every tier policy. It now deletes that object on the next pass, or becomes "blocked" with the reason. A quarantined object blocks the drain at its end. A blocked drain or migration no longer stops the other policies.
+4. A source migration brought back files that were deleted or renamed between its two copies. Each pass now also removes from its private copy what is gone from the source.
+5. An edit of the policy stopped a drain or migration for good. Retry now accepts every edit that keeps the route. After an edit of the route, a new start takes the place of the blocked one, and the admin page shows the button for it. Limit: what a replaced migration had copied stays on its old target, under `.ncc/source-migrations/`.
+6. Files got a new date and ETag after a drain or migration to S3. The index now records the new storage time and keeps the date and ETag. Limit: a server stop between the S3 rename and its record gives that one file a new date and ETag.
+7. A policy that had a drain or migration can be purged again, except while one is running.
+
+Found in the same review, still open and without a test in the repository:
+- Saving an unchanged tier policy in the admin form stores source storage 0 (`admin.html:76`).
+- Purging a policy turns "keep for good" into 30 days for its unused tier objects (`tier.go:339`).
+- Tier data of one policy blocks edits of another policy with the same destination (`destinations.go:217`).
+- A drain moves one object per one-minute pass. A blocked drain still accepts new files (`isDraining`).
+- The last copy of a source migration reads the whole source again while it holds the storage lock.
+- With two whole-storage tier policies, the progress poll of a source migration updates the error and buttons of the first policy only (`admin.js:133`).
+- `storage.Local` flushes a file but not its folder after the rename (`local.go:130`), and SQLite runs with `synchronous(NORMAL)`. After a power failure within seconds of a move, the new name or its record can be missing while the other copy is already deleted. Uploads have the same gap. Found by reading, not tested.
+- `tier_layout.go:59` and `:86` do not check `rows.Err()`. The build footer shows the commit on pages that need no sign-in (`layout.html:10`).
 
 ### Audit of 2026-12-18 (A1 to A6 and A8 to A12 fixed; A7 open)
 Details, fixes and consequences are in `docs/audit.md`, which stays uncommitted until the security findings are fixed (the repository is public). `docs/audit.md` now lists only the open item 14 (folder listing queries). Completed items were removed from it. A8 was checked in code this round: the rescan re-stats each missing row under the lock (`files.go` ~line 780).
@@ -58,7 +87,7 @@ From reading the code:
 - Log a warning before the zip abort. Large mirror replicas are read in full on every request.
 
 ### Decide or verify before internet exposure
-- Re-run a security review, `govulncheck` and a secrets scan.
+- Security review, `govulncheck` (Go 1.27.5: no known vulnerability) and a secrets scan ran on the uncommitted tree on 2026-12-23. Repeat them before a release.
 - S3 keys (`storages.config`) and OIDC client secrets (`oidc_providers`) are stored unencrypted.
 - When the counter store is down, account-password login returns 503, but current-password checks, public-link throttling and login-flow starts run without limits. Decide whether to block those too.
 - Behind a proxy with a plain `http://` base URL, `trusted_proxies` is not enforced and all clients share one throttle address.
@@ -66,7 +95,7 @@ From reading the code:
 
 ### Not verified
 - Browser: most UI added since 2026-12-17 (versions and info dialogs, pager, mount forms, mirror trash settings, Performance tab, policy JSON popup, rescan status), the admin SSO tab in the light theme, keyboard use of admin, narrow screens.
-- S3: per-user prefixes and mirror trash on a real bucket. `TestS3Live` ran against iDrive e2 only.
+- S3: per-user prefixes and mirror trash on a real bucket. `TestS3Live` passed against iDrive e2 and Cubbit; mirror trash live coverage passed against Cubbit.
 - OIDC against a real provider; no provider-initiated logout. Redis with TLS or a cluster.
 - Desktop client with large chunked uploads, versions and trash restore, shares, S3 and mount folders, and many renames. `TestDesktopSync` passed with client 4.0.6.
 - Power-loss fault injection. The cause of cancelled sign-ins on the VM on 2026-12-18 (failed checks now log cause and time).
@@ -77,7 +106,16 @@ From reading the code:
 - Mirror check (2026-12-19): one hourly pass reads back each verified replica at most once per `slm.recheck_after` (default 24h), up to 2000 per pass (`slm.check_interval`, default 1h). A replica written by a job counts as checked at its write. Files opened through vfs are checked on open (`openVerifiedReplica`); source files are not re-hashed on open.
 - Repairs of quarantined copies run once per check pass, not in the worker loop. Admin tab "Quarantine" lists bad copies with reason and good copies left; actions: requeue repairs, discard copy (state `discarded`, bytes kept). Restoring a source from a mirror is not built: it overwrites the main disk and needs a separate yes.
 - Browser sessions are checked in the `sessions` table only (14-day age check); the `kv` session entry is gone.
-- Still open, needs owner yes: a mirror failure after a saved upload returns an error and makes the client retry (creates a duplicate version). Config `slm.grace_days` and the "Retirement grace days" field do nothing today (source retirement deleted).
+- Still open, needs owner yes: a mirror failure after a saved upload returns an error and makes the client retry (creates a duplicate version). Config `slm.grace_days` does nothing; the policy field "Idle days before tiering" is used by tier policies only.
+
+- Shares (2026-12-23): a share stands only while its item is in the sharer's own home. When the item moves into a group folder, a mount or another user's home, the share and its links stop, and they work again when the item is back. One user can have 500 shares with users and groups (`maxShares`), because every request of a recipient resolves all shares they received; links do not count.
+- Trash (2026-12-23): what a share recipient deletes is also in the trash of the folder's owner. The recipient can restore their own deletions while they may still delete there, but only the owner can delete them for good; "Empty trash" of the recipient leaves them. They stay with the owner when the recipient's account is deleted. This covers the trash only: a recipient with delete rights can still move an item into their own home, or delete older versions of a file.
+- Older versions (2026-12-23) need edit rights to list or open, because they can hold what the owner removed before sharing the file. Read-only members of mounts and group folders therefore have no version history. The file list shows "Versions" greyed out with the reason.
+- HSTS (2026-12-23): with an https `base_url` every response carries `Strict-Transport-Security: max-age=31536000`, without subdomains. Browsers that saw it refuse plain http for that host name, on every port, for a year.
+- WebDAV `LOCK` (2026-12-23) needs update, create or delete rights on the item, also to refresh a lock.
+- One address can start 200 single sign-ons in 15 minutes (`maxOIDCStarts`, 2026-12-23). Like the other limits, it refuses when its counter cannot be read.
+- Trash and version pages (2026-12-23) show users only known reasons. Storage errors go to the log.
+- A storage with mirror copies stays hidden from users (2026-12-23). "Break and keep mirrored files" on the mirror policy releases it. If quarantined or discarded copies remain after another kind of break, delete the mount and add the folder again.
 
 - No lock in `files.Put`: `vfs` serializes writes to one path, and a transaction held during an upload exhausted the PostgreSQL connections.
 - ETags stay random.
@@ -111,7 +149,7 @@ From reading the code:
 - **Group folders and mounts:** deleting one keeps its files on disk. A mount path edit creates a new storage, so shares and trash of the old path stop working. A single-mount rescan runs inside the request; use the CLI for big buckets. No CLI `mount add`. Mount secrets cannot be edited in place.
 - **Mirrors:** two names swapped at one path fail the job; `.staging` keeps leftovers of failed jobs; emptied folders stay; on S3 a rename is a copy plus a delete. Mirror health on the admin page can be one reload old.
 - **Hashes:** files added outside ncclone, copied on the server or stored before migration 033 have no SHA-256 until rewritten or scanned with `ncclone scan`.
-- **Shares** created before migration 005 are not capped to their parent's expiry.
+- **Shares** created before migration 005 are not capped to their parent's expiry. "Your shares" lists a share that stopped because its item left the sharer's home, without a mark.
 - **Activity and notifications:** no events for expiry edits, rescans or outside changes; notifications cover shares only, no email or push.
 - **Jobs:** forgotten at restart. **Zip:** 10000 entries and 8 GiB per request. **Thumbnails:** no cache size cap; no WebP, HEIC or SVG. **Favorites:** not exposed over DAV.
 - **Telemetry:** no Prometheus pull endpoint, log export or gRPC. CPU and memory are not exported.
@@ -126,8 +164,10 @@ docker run -d --rm --name ncc-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=ncc -p
 NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" go test -count=1 ./...
 ```
 - `-race` needs gcc, which the dev box lacks; CI runs it on Linux. `-short` skips the mirror stress tests.
+- On a busy machine, `TestPathLocksOnlyBlockRelatedFiles` (200 ms limit) and `TestServerCommands` (20 s limit) can fail under `-race`. Repeat them alone before looking for a bug.
 - `cmd/ncclone/e2e_test.go` drives the HTTP stack like the desktop client. Set `NCCLONE_NEXTCLOUDCMD=nextcloudcmd` for `TestDesktopSync`.
-- Live S3 tests need `NCCLONE_TEST_S3`. `TestWorkerDiskExhaustionLeavesJobRetryable` needs `NCCLONE_TEST_DISK_DIR` on a small disposable filesystem, never the host.
+- Live S3 tests need `NCCLONE_TEST_S3`. `TestWorkerDiskExhaustionLeavesJobRetryable` and the "target full" cases of `TestTierMovesSurviveFaults` need `NCCLONE_TEST_DISK_DIR` on a small disposable filesystem, never the host.
+- `tierStops` in `tier_faults_test.go` sets how many steps of a tier move get a server stop; a run of every step takes about five minutes.
 
 ## Environments
 

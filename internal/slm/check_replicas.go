@@ -69,6 +69,7 @@ func (w Worker) warnNoGoodCopy(ctx context.Context) error {
 }
 
 // sampleReplica reads one due replica in full and quarantines it when its size or sha256 differ from the generation.
+// A quarantined tier copy has no repair, so it is read again and serves files once it is good.
 // A checked replica is marked with the time, so it is not due again until RecheckAfter has passed.
 func (w Worker) sampleReplica(ctx context.Context, after int64) (int64, error) {
 	now := time.Now()
@@ -77,10 +78,10 @@ func (w Worker) sampleReplica(ctx context.Context, after int64) (int64, error) {
 	var key, want string
 	err := w.Queue.DB.QueryRow(ctx, `SELECT b.id,b.storage_id,b.object_key,g.size,g.sha256
  FROM slm_copies b JOIN slm_generations g ON g.id=b.generation_id
- WHERE b.id>? AND b.checked_at<? AND b.state='verified' AND b.deleted_at=0 AND g.sha256<>''
- AND EXISTS(SELECT 1 FROM slm_jobs j JOIN slm_policies p ON p.id=j.policy_id JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=b.storage_id AND d.prefix=j.destination_prefix
+ WHERE b.id>? AND b.checked_at<? AND b.deleted_at=0 AND g.sha256<>''
+ AND (b.role='tier' AND b.state IN ('verified','quarantined') OR b.state='verified' AND EXISTS(SELECT 1 FROM slm_jobs j JOIN slm_policies p ON p.id=j.policy_id JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=b.storage_id AND d.prefix=j.destination_prefix
   WHERE j.generation_id=b.generation_id AND j.destination_id=b.storage_id AND j.object_key=b.object_key AND j.action='copy'
-  AND p.enabled AND p.action='mirror' AND p.approved_revision IS NOT NULL)
+  AND p.enabled AND p.action='mirror' AND p.approved_revision IS NOT NULL))
  ORDER BY b.id LIMIT 1`, after, due).Scan(&id, &sid, &key, &size, &want)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
@@ -110,12 +111,13 @@ func (w Worker) sampleReplica(ctx context.Context, after int64) (int64, error) {
 	if n != size || hex.EncodeToString(h.Sum(nil)) != want {
 		return id, w.quarantine(ctx, id, sid, key, "checksum mismatch")
 	}
-	_, err = w.Queue.DB.Exec(ctx, "UPDATE slm_copies SET checked_at=? WHERE id=?", now.Unix(), id)
+	_, err = w.Queue.DB.Exec(ctx, "UPDATE slm_copies SET checked_at=?, state='verified', quarantine_reason='' WHERE id=?", now.Unix(), id)
 	return id, err
 }
 
+// quarantine takes a bad copy out of use. A tier copy that is still bad only gets its check time.
 func (w Worker) quarantine(ctx context.Context, id, sid int64, key, reason string) error {
-	res, err := w.Queue.DB.Exec(ctx, "UPDATE slm_copies SET state='quarantined', quarantine_reason=?, checked_at=? WHERE id=? AND object_key=? AND state='verified'", reason, time.Now().Unix(), id, key)
+	res, err := w.Queue.DB.Exec(ctx, "UPDATE slm_copies SET state='quarantined', quarantine_reason=?, checked_at=? WHERE id=? AND object_key=? AND state IN ('verified','quarantined')", reason, time.Now().Unix(), id, key)
 	if err != nil {
 		return err
 	}

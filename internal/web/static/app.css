@@ -99,6 +99,7 @@ input[type=checkbox], input[type=radio] { width: auto; accent-color: var(--color
 button, .button { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; padding: .65rem 1rem; font: inherit; font-weight: 600; color: var(--button-fg); background: var(--button-bg); border: 1px solid var(--button-bg); border-radius: var(--button-radius); cursor: pointer; text-decoration: none; line-height: 1.4; }
 button:hover, .button:hover { filter: brightness(.93); }
 button:disabled { cursor: wait; opacity: .55; }
+button:disabled[title], .button[aria-disabled] { cursor: not-allowed; opacity: .55; }
 :focus-visible { outline: 3px solid var(--color-focus); outline-offset: 3px; }
 .secondary { --button-fg: var(--color-text); --button-bg: var(--color-surface); border-color: var(--color-border-strong); }
 .quiet { --button-fg: var(--color-text-muted); background: transparent; border-color: transparent; }
@@ -174,6 +175,7 @@ button:disabled { cursor: wait; opacity: .55; }
 #status:empty { display: none; }
 progress { display: block; width: 100%; height: .55rem; margin: -.55rem 0 1.25rem; accent-color: var(--color-primary); }
 .page-footer { margin-top: 1.25rem; display: flex; justify-content: space-between; gap: 1rem; font-size: .78rem; color: var(--color-text-muted); }
+.build-meta { position: fixed; left: .75rem; bottom: .4rem; z-index: 20; color: var(--color-text-muted); font-size: .68rem; background: var(--color-bg); }
 dialog { width: min(28rem, calc(100% - 2rem)); color: var(--color-text); border: 1px solid var(--panel-border); border-radius: var(--panel-radius); padding: var(--space-6); box-shadow: var(--shadow-overlay); }
 dialog::backdrop { background: var(--color-backdrop); }
 dialog p { overflow-wrap: anywhere; }

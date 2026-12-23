@@ -217,7 +217,10 @@ func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
 	}
 	targets := p.targets()
 	err = d.InTx(ctx, func(tx *db.Tx) error {
-		if p.Action == "mirror" {
+		if err := checkTierDestinationRemoval(ctx, tx, p); err != nil {
+			return err
+		}
+		if p.Action == "mirror" || p.Action == "tier" {
 			if err := lockDestinations(ctx, tx, p); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					return fmt.Errorf("destination storage is not marked for SLM use")
@@ -264,7 +267,7 @@ func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
 			if err := checkDestinationCleanup(ctx, tx, p.ID, t); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, "INSERT INTO slm_policy_destinations(policy_id,storage_id,prefix,priority,role) VALUES(?,?,?,?,?)", p.ID, t.StorageID, t.Prefix, t.Priority, t.Role); err != nil {
+			if _, err := tx.Exec(ctx, "INSERT INTO slm_policy_destinations(policy_id,storage_id,prefix,priority,role,idle_days) VALUES(?,?,?,?,?,?)", p.ID, t.StorageID, t.Prefix, t.Priority, t.Role, t.IdleDays); err != nil {
 				return err
 			}
 		}
@@ -282,7 +285,7 @@ func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
 	var excludes string
 	var selector string
 	err := d.QueryRow(ctx, `SELECT id, revision, enabled, source_scope, priority, COALESCE(storage_id, 0), COALESCE(destination_storage_id, 0), destination_prefix, COALESCE(approved_revision,0), scan_cursor,last_scan,scan_error,path_prefix, glob, exclude_json, size_gte, action,
-		selector_json, minimum_copies, grace_days, auto_recover, trash_days FROM slm_policies WHERE id = ?`, id).Scan(&p.ID, &p.Revision, &p.Enabled, &p.SourceScope, &p.Priority, &storage, &p.DestinationID, &p.DestinationPrefix, &p.ApprovedRevision, &p.Cursor, &p.LastScan, &p.ScanError, &p.PathPrefix, &p.Glob, &excludes, &p.SizeGTE, &p.Action, &selector, &p.MinimumCopies, &p.GraceDays, &p.AutoRecover, &p.TrashDays)
+		selector_json, minimum_copies, grace_days, auto_recover, trash_days, tier_since FROM slm_policies WHERE id = ?`, id).Scan(&p.ID, &p.Revision, &p.Enabled, &p.SourceScope, &p.Priority, &storage, &p.DestinationID, &p.DestinationPrefix, &p.ApprovedRevision, &p.Cursor, &p.LastScan, &p.ScanError, &p.PathPrefix, &p.Glob, &excludes, &p.SizeGTE, &p.Action, &selector, &p.MinimumCopies, &p.GraceDays, &p.AutoRecover, &p.TrashDays, &p.tierSince)
 	if err != nil {
 		return Policy{}, err
 	}
@@ -296,8 +299,13 @@ func LoadPolicy(ctx context.Context, d *db.DB, id int64) (Policy, error) {
 	if err := json.Unmarshal([]byte(selector), &p.Selector); err != nil {
 		return Policy{}, err
 	}
-	if p.Action == "mirror" {
+	if p.Action == "mirror" || p.Action == "tier" {
 		if err := p.loadTargets(ctx, d); err != nil {
+			return Policy{}, err
+		}
+	}
+	if p.Action == "tier" {
+		if err := p.loadMoved(ctx, d); err != nil {
 			return Policy{}, err
 		}
 	}
@@ -397,7 +405,7 @@ func deletePolicyTx(ctx context.Context, tx *db.Tx, id int64, keepFiles bool) er
 }
 
 // openJob matches jobs a deleted policy still waits for. A copy cancelled by the deletion stays failed for good.
-const openJob = `state<>'done' AND NOT (action='copy' AND state='failed')`
+const openJob = `state<>'done' AND NOT (action IN ('copy','tier') AND state='failed')`
 
 // PurgePolicy removes a deleted policy's record and its job history. Refused until it is deleted and every delete job
 // is done, so no replica is left without its record.
@@ -429,8 +437,18 @@ func PurgePolicy(ctx context.Context, d *db.DB, id int64) error {
 		if replicas > 0 {
 			return fmt.Errorf("policy still has %d replicas to delete", replicas)
 		}
-		if _, err := tx.Exec(ctx, "DELETE FROM slm_plans WHERE policy_id=?", id); err != nil {
+		var moving bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM slm_tier_drains WHERE policy_id=? AND state='running')
+			OR EXISTS(SELECT 1 FROM slm_source_migrations WHERE policy_id=? AND state IN ('running','ready'))`, id, id).Scan(&moving); err != nil {
 			return err
+		}
+		if moving {
+			return fmt.Errorf("policy still has a running drain or source migration")
+		}
+		for _, history := range []string{"slm_plans", "slm_tier_drains", "slm_source_migrations"} {
+			if _, err := tx.Exec(ctx, "DELETE FROM "+history+" WHERE policy_id=?", id); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(ctx, "UPDATE slm_jobs SET policy_id=NULL WHERE policy_id=?", id); err != nil {
 			return err
@@ -475,6 +493,7 @@ func CreatePlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) 
 	// The policy as it was for this run, without runtime state, so two runs can be compared.
 	snapshot := p
 	snapshot.Retained = nil
+	snapshot.Moved, snapshot.MovedBytes, snapshot.tierSince = 0, 0, 0
 	snapshot.Health, snapshot.ScanError, snapshot.Breaking, snapshot.Cursor, snapshot.LastScan = "", "", "", 0, 0
 	snapshot.Destinations = append([]Destination(nil), p.Destinations...)
 	for i := range snapshot.Destinations {
@@ -526,8 +545,15 @@ func ApprovePlan(ctx context.Context, d *db.DB, planID int64, p Policy, entries 
 			if _, err := tx.Exec(ctx, "UPDATE slm_policies SET approved_revision=revision WHERE id=?", p.ID); err != nil {
 				return err
 			}
+		} else if p.Action == "tier" {
+			if err := lockDestinations(ctx, tx, p); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "UPDATE slm_policies SET approved_revision=revision, tier_since=0 WHERE id=?", p.ID); err != nil {
+				return err
+			}
 		} else if _, err := tx.Exec(ctx, "UPDATE slm_policies SET approved_revision=NULL WHERE id=?", p.ID); err != nil {
-			return err // a job of another action ends the mirror
+			return err // a job of another action ends the mirror; a tier policy runs from now on
 		}
 		var id int64
 		now := time.Now().Unix()

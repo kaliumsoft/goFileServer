@@ -1,11 +1,16 @@
 package slm
 
 import (
+	"bytes"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"ncclone/internal/storage"
 )
 
 // Stress tests: many files, concurrent edits during mirror runs, and deletes.
@@ -15,6 +20,187 @@ func stressSkip(t *testing.T) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("stress test")
+	}
+}
+
+func TestStressMirror30000ConcurrentMutations(t *testing.T) {
+	if testing.Short() || os.Getenv("NCCLONE_MIRROR_STRESS_30K") != "1" {
+		t.Skip("set NCCLONE_MIRROR_STRESS_30K=1 for the 30,000-file VM mirror run")
+	}
+	storage.SetFsync(false)
+	defer storage.SetFsync(true)
+	f := newMirrorFixture(t)
+	var ownerID int64
+	if err := f.d.QueryRow(f.ctx, `INSERT INTO users(username,display_name,home_storage_id,created_at) VALUES('stress-30k','stress-30k',?,0) RETURNING id`, f.source).Scan(&ownerID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.fs.Mkdir(f.ctx, f.source, "bulk"); err != nil {
+		t.Fatal(err)
+	}
+	var parent int64
+	if err := f.d.QueryRow(f.ctx, `SELECT id FROM filecache WHERE storage_id=? AND path='bulk'`, f.source).Scan(&parent); err != nil {
+		t.Fatal(err)
+	}
+	be, err := f.fs.Backend(f.ctx, f.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const total = 30000
+	paths := make([]string, total)
+	const writers = 8
+	var writeWG sync.WaitGroup
+	writeErrs := make(chan error, writers)
+	for worker := 0; worker < writers; worker++ {
+		writeWG.Add(1)
+		go func(worker int) {
+			defer writeWG.Done()
+			for i := worker; i < total; i += writers {
+				name := fmt.Sprintf("bulk/f%06d.bin", i)
+				body := stressBody(i, 0)
+				paths[i] = name
+				if _, err := be.Write(f.ctx, name, bytes.NewReader([]byte(body)), int64(len(body)), time.Unix(1000+int64(i), 0)); err != nil {
+					writeErrs <- err
+					return
+				}
+			}
+		}(worker)
+	}
+	writeWG.Wait()
+	close(writeErrs)
+	for err := range writeErrs {
+		t.Fatal(err)
+	}
+	for start := 0; start < total; start += 500 {
+		end := min(start+500, total)
+		values := make([]string, end-start)
+		args := make([]any, 0, (end-start)*10)
+		for i := start; i < end; i++ {
+			name := fmt.Sprintf("f%06d.bin", i)
+			body := stressBody(i, 0)
+			values[i-start] = "(?,?,?,?,?,?,?,?,?,?)"
+			args = append(args, f.source, paths[i], parent, name, false, len(body), 1000+i, 1000+i, fmt.Sprintf("stress-%d", i), "")
+		}
+		q := `INSERT INTO filecache(storage_id,path,parent_id,name,is_dir,size,mtime,storage_mtime,etag,checksum) VALUES ` + strings.Join(values, ",")
+		if _, err := f.d.Exec(f.ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("seeded %d source files", total)
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", DestinationID: f.destA, TrashDays: 30, AutoRecover: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := mirrorTestEntries(f.ctx, f.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := CreatePlan(f.ctx, f.d, p, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ApprovePlan(f.ctx, f.d, plan.ID, p, entries, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnqueueApprovedPlan(f.ctx, f.d, plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
+	var workerWG sync.WaitGroup
+	workerErrs := make(chan error, writers)
+	for worker := 0; worker < writers; worker++ {
+		workerWG.Add(1)
+		go func(worker int) {
+			defer workerWG.Done()
+			for {
+				ok, err := w.RunOnce(f.ctx, fmt.Sprintf("mirror-30k-%d", worker))
+				if err != nil {
+					workerErrs <- err
+					return
+				}
+				if !ok {
+					return
+				}
+			}
+		}(worker)
+	}
+	deadline := time.Now().Add(5 * time.Minute)
+	for {
+		var done int
+		if err := f.d.QueryRow(f.ctx, `SELECT COUNT(*) FROM slm_jobs WHERE action='copy' AND destination_id=? AND state='done'`, f.destA).Scan(&done); err != nil {
+			t.Fatal(err)
+		}
+		if done >= 1000 {
+			t.Logf("mutating source after %d mirror copies", done)
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("mirror copied only %d files before mutations", done)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	for _, operation := range []struct{ from, to string }{{paths[0], "bulk/moved.bin"}, {paths[1], "bulk/deleted.bin"}} {
+		entry, err := f.fs.Get(f.ctx, f.source, operation.from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if operation.to == "bulk/moved.bin" {
+			if _, _, err := f.fs.MoveTo(f.ctx, entry, f.source, operation.to, false); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if _, err := f.fs.Trash(f.ctx, entry, ownerID, operation.to); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, _, err := f.fs.Put(f.ctx, f.source, "bulk/created.bin", strings.NewReader("created while syncing"), 21, 40000, ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("moved one file, trashed one file and created one file during mirror copy")
+	workerWG.Wait()
+	close(workerErrs)
+	for err := range workerErrs {
+		t.Errorf("mirror worker: %v", err)
+	}
+	if err := w.followSources(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runMirror(t, p); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("resync after source mutations finished")
+	var missing int
+	if err := f.d.QueryRow(f.ctx, `SELECT COUNT(*) FROM filecache f WHERE f.storage_id=? AND NOT f.is_dir AND f.path NOT LIKE '.ncc/%'
+		AND NOT EXISTS(SELECT 1 FROM slm_generations g JOIN slm_copies c ON c.generation_id=g.id
+		WHERE c.storage_id=? AND c.role='replica' AND c.state='verified' AND c.deleted_at=0
+		AND g.source_storage_id=f.storage_id AND g.source_path=f.path AND g.source_etag=f.etag)`, f.source, f.destA).Scan(&missing); err != nil {
+		t.Fatal(err)
+	}
+	if missing != 0 {
+		t.Fatalf("%d live files have no verified mirror", missing)
+	}
+	if _, err := f.fs.Get(f.ctx, f.source, "bulk/deleted.bin"); err == nil {
+		t.Fatal("trashed file returned to source")
+	}
+	for path, want := range map[string]string{"bulk/moved.bin": stressBody(0, 0), "bulk/created.bin": "created while syncing"} {
+		var key string
+		if err := f.d.QueryRow(f.ctx, `SELECT c.object_key FROM slm_generations g JOIN slm_copies c ON c.generation_id=g.id
+			WHERE c.storage_id=? AND c.state='verified' AND g.source_storage_id=? AND g.source_path=? ORDER BY g.id DESC LIMIT 1`, f.destA, f.source, path).Scan(&key); err != nil {
+			t.Fatalf("%s mirror key: %v", path, err)
+		}
+		r, err := f.fs.Backend(f.ctx, f.destA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, err := r.Open(f.ctx, key)
+		if err != nil {
+			t.Fatalf("%s mirror open: %v", path, err)
+		}
+		got, err := io.ReadAll(file)
+		file.Close()
+		if err != nil || string(got) != want {
+			t.Fatalf("%s mirror = %q, want %q (%v)", path, got, want, err)
+		}
 	}
 }
 

@@ -331,6 +331,29 @@ func (s *Service) commitTransfer(ctx context.Context, o *operation, staged tree)
 // have saved to DstPath since: then that entry is kept, and the item the transfer had set aside returns under a new name.
 func (s *Service) rollbackTransfer(ctx context.Context, o operation) error {
 	old := o.Details.Old
+	if o.Kind == "move" && o.SrcSID == o.DstSID && old == nil {
+		be, err := s.Backend(ctx, o.SrcSID)
+		if err != nil {
+			return err
+		}
+		if _, err := be.Stat(ctx, o.SrcPath); errors.Is(err, fs.ErrNotExist) {
+			staged, err := verifyTree(ctx, be, o.DstPath, o.Details.Fingerprint)
+			if err != nil {
+				return err
+			}
+			if err := s.verifyRenameHashes(ctx, be, o); err != nil {
+				return err
+			}
+			if err := s.commitTransfer(ctx, &o, staged); err != nil {
+				return err
+			}
+			s.changed(o.DstSID, o.DstPath, staged.info.IsDir)
+			// The rename already removed the source. Never delete a replacement during cleanup.
+			return s.cleanupTransfer(ctx, o, true)
+		} else if err != nil {
+			return err
+		}
+	}
 	cur, err := row(ctx, s.DB, o.DstSID, o.DstPath)
 	if err != nil && !errors.Is(err, ErrNotExist) {
 		return err
@@ -355,6 +378,38 @@ func (s *Service) rollbackTransfer(ctx context.Context, o operation) error {
 		}
 	}
 	return s.rollbackOp(ctx, o, false)
+}
+
+// Only recovery reads file contents. Older rows without a digest still use the tree check.
+func (s *Service) verifyRenameHashes(ctx context.Context, be storage.Backend, o operation) error {
+	src, err := row(ctx, s.DB, o.SrcSID, o.SrcPath)
+	if err != nil {
+		return err
+	}
+	if src.ID != o.FileID {
+		return fmt.Errorf("rename source identity changed: %w", ErrInvalid)
+	}
+	lo, hi := subtree(o.SrcPath)
+	rows, err := s.DB.Query(ctx, `SELECT path, sha256 FROM filecache WHERE storage_id = ? AND sha256 <> ''
+		AND (path = ? OR (path >= ? AND path < ?))`, o.SrcSID, o.SrcPath, lo, hi)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p, want string
+		if err := rows.Scan(&p, &want); err != nil {
+			return err
+		}
+		got, err := sha256File(ctx, be, o.DstPath+strings.TrimPrefix(p, o.SrcPath))
+		if err != nil {
+			return err
+		}
+		if got != want {
+			return fmt.Errorf("renamed file differs from recorded SHA-256: %w", ErrInvalid)
+		}
+	}
+	return rows.Err()
 }
 
 // rollbackOp undoes a transfer. ownDst says the transfer may have written DstPath (it renamed the stage there). A
@@ -407,7 +462,7 @@ func (s *Service) sourceReused(ctx context.Context, o operation) (bool, error) {
 // removeSource deletes the source of a committed move. A local source first leaves its path in one step, so a crash
 // cannot leave half a folder there.
 func removeSource(ctx context.Context, be storage.Backend, o operation) error {
-	if _, local := be.(*storage.Local); local {
+	if isLocal(be) {
 		if err := ensureDir(ctx, be, parentOf(o.stage())); err != nil {
 			return err
 		}

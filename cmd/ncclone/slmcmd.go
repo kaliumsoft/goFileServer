@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"ncclone/internal/config"
 	"ncclone/internal/db"
@@ -15,7 +17,7 @@ import (
 	"ncclone/internal/slm"
 )
 
-const slmUsage = "usage: ncclone -config FILE slm manifest export -to PATH | slm policy {save|plan|approve}"
+const slmUsage = "usage: ncclone -config FILE slm manifest export -to PATH | slm policy {save|plan|approve} | slm migrate-tier-layout [-apply]"
 
 func slmCmd(cfgPath string, args []string, out io.Writer) error {
 	if len(args) == 1 && args[0] == "cleanup-orphans" {
@@ -40,6 +42,9 @@ func slmCmd(cfgPath string, args []string, out io.Writer) error {
 	}
 	if len(args) >= 1 && args[0] == "recover" {
 		return slmRecover(args[1:], out)
+	}
+	if len(args) >= 1 && args[0] == "migrate-tier-layout" {
+		return slmMigrateTierLayout(cfgPath, args[1:], out)
 	}
 	if len(args) >= 1 && args[0] == "policy" {
 		return slmPolicy(cfgPath, args[1:], out)
@@ -82,6 +87,58 @@ func slmCmd(cfgPath string, args []string, out io.Writer) error {
 	return nil
 }
 
+func slmMigrateTierLayout(cfgPath string, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("slm migrate-tier-layout", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apply := fs.Bool("apply", false, "move legacy tier objects and update their database keys")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New(slmUsage)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	d, err := db.Open(cfg.Database.Driver, cfg.Database.DSN)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	ctx := context.Background()
+	if err := d.Migrate(ctx); err != nil {
+		return err
+	}
+	if !*apply {
+		items, err := slm.PlanTierLayout(ctx, d)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "dry run: %d tier layout entries\n", len(items))
+		for i, item := range items {
+			if i == 10 {
+				fmt.Fprintf(out, "... %d more entries\n", len(items)-i)
+				break
+			}
+			fmt.Fprintf(out, "%s -> %s\n", item.OldKey, item.NewKey)
+		}
+		fmt.Fprintln(out, "stop the server and rerun with -apply to migrate")
+		return nil
+	}
+	svc, err := files.New(ctx, d, cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	defer svc.Close()
+	n, err := slm.MigrateTierLayout(ctx, d, svc, *apply)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "migrated %d tier layout entries\n", n)
+	return nil
+}
+
 func slmPolicy(cfgPath string, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: ncclone -config FILE slm policy {save|plan|approve}")
@@ -108,18 +165,43 @@ func slmPolicy(cfgPath string, args []string, out io.Writer) error {
 		prefix := fs.String("prefix", "", "path prefix")
 		destination := fs.Int64("destination-storage-id", 0, "SLM-only destination storage ID")
 		destinationPrefix := fs.String("destination-prefix", "", "subdirectory inside destination storage")
+		destinationIDs := fs.String("destinations", "", "comma-separated ordered destination storage IDs for tier policies")
+		idleDays := fs.String("idle-days", "", "comma-separated tier idle days for each destination")
 		size := fs.Int64("size-gte", 0, "minimum size")
 		priority := fs.Int("priority", 0, "policy priority")
-		grace := fs.Int("grace-days", 14, "retirement grace after last access")
+		grace := fs.Int("grace-days", 14, "tier: days without a read or change before a file moves")
 		autoRecover := fs.Bool("auto-recover", false, "restore a mirrored file to its source path when it is missing and its replica verifies")
-		trashDays := fs.Int("trash-days", 30, "mirror: days to keep copies of deleted files; -1 none, 0 for good")
+		trashDays := fs.Int("trash-days", 30, "days to keep copies nothing uses any more; -1 none, 0 for good")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		if *action == "" {
 			return errors.New("-action is required")
 		}
-		p, err := slm.SavePolicy(ctx, d, slm.Policy{Action: *action, Glob: *glob, PathPrefix: *prefix, DestinationID: *destination, DestinationPrefix: *destinationPrefix, SizeGTE: *size, Priority: *priority, GraceDays: *grace, AutoRecover: *autoRecover, TrashDays: *trashDays})
+		policy := slm.Policy{Action: *action, Glob: *glob, PathPrefix: *prefix, DestinationID: *destination, DestinationPrefix: *destinationPrefix, SizeGTE: *size, Priority: *priority, GraceDays: *grace, AutoRecover: *autoRecover, TrashDays: *trashDays}
+		if *destinationIDs != "" {
+			ids, waits := strings.Split(*destinationIDs, ","), []string(nil)
+			if *idleDays != "" {
+				waits = strings.Split(*idleDays, ",")
+				if len(waits) != len(ids) {
+					return errors.New("-idle-days must have one value per -destinations entry")
+				}
+			}
+			for i, raw := range ids {
+				id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+				if err != nil || id <= 0 {
+					return errors.New("-destinations must contain positive storage IDs")
+				}
+				dst := slm.Destination{StorageID: id, Priority: i + 1}
+				if len(waits) > 0 {
+					if dst.IdleDays, err = strconv.Atoi(strings.TrimSpace(waits[i])); err != nil || dst.IdleDays <= 0 {
+						return errors.New("-idle-days must contain positive integers")
+					}
+				}
+				policy.Destinations = append(policy.Destinations, dst)
+			}
+		}
+		p, err := slm.SavePolicy(ctx, d, policy)
 		if err != nil {
 			return err
 		}

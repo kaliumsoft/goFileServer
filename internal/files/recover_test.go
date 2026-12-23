@@ -93,6 +93,75 @@ func TestRecoverKeepsNewFileAtMovedSource(t *testing.T) {
 	}
 }
 
+func TestRecoverFinishesInterruptedInStorageRename(t *testing.T) {
+	ctx := context.Background()
+	s, sid, _ := lifecycleService(t)
+	src := putText(t, s, sid, "a.txt", "old")
+	be, err := s.Backend(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := backendTree(ctx, be, src.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := operation{ID: randHex(16), Kind: "move", FileID: src.ID, SrcSID: sid, SrcPath: src.Path, DstSID: sid,
+		DstPath: "b.txt", Details: operationDetails{Fingerprint: fingerprint(tree)}}
+	if err := s.beginOperation(ctx, &o); err != nil {
+		t.Fatal(err)
+	}
+	if err := be.Rename(ctx, src.Path, o.DstPath); err != nil {
+		t.Fatal(err)
+	}
+
+	recovered(t, s, o)
+	if got := readText(t, s, sid, "b.txt"); got != "old" {
+		t.Fatalf("b.txt %q", got)
+	}
+	if _, err := s.Get(ctx, sid, "a.txt"); !errors.Is(err, ErrNotExist) {
+		t.Fatalf("source index row remains: %v", err)
+	}
+	moved, err := s.Get(ctx, sid, "b.txt")
+	if err != nil || moved.ID != src.ID {
+		t.Fatalf("moved row %#v, %v", moved, err)
+	}
+}
+
+func TestRecoverRenameChecksRecordedHashes(t *testing.T) {
+	ctx := t.Context()
+	s, sid, _ := lifecycleService(t)
+	dir, err := s.Mkdir(ctx, sid, "docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := putText(t, s, sid, "docs/note", "old")
+	o := interrupted(t, s, dir, "moved", nil, false)
+	be, err := s.Backend(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := be.Remove(ctx, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := be.Write(ctx, "moved/note", strings.NewReader("new"), 3, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Recover(ctx); !errors.Is(err, ErrInvalid) || pendingOperations(t, s) != 1 {
+		t.Fatalf("changed file should keep its journal: %v", err)
+	}
+	if got := readText(t, s, sid, "moved/note"); got != "new" {
+		t.Fatalf("changed bytes lost: %q", got)
+	}
+	// Older rows without a digest still recover by tree shape.
+	if _, err := s.DB.Exec(ctx, `UPDATE filecache SET sha256 = '' WHERE id = ?`, child.ID); err != nil {
+		t.Fatal(err)
+	}
+	recovered(t, s, o)
+	if got, err := row(ctx, s.DB, sid, "moved/note"); err != nil || got.ID != child.ID {
+		t.Fatalf("missing digest: %+v, %v", got, err)
+	}
+}
+
 func TestRecoverFinishesSourceDelete(t *testing.T) {
 	ctx := context.Background()
 	for name, halfway := range map[string]bool{"not started": false, "folder half deleted": true} {

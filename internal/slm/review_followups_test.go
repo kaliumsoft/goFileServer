@@ -73,6 +73,9 @@ func TestLiveJobCannotBeRemoved(t *testing.T) {
 	}
 	// An edit that is not run yet, even to another action, leaves the mirror running on that job.
 	p.Action = "tier"
+	for i := range p.Destinations {
+		p.Destinations[i].IdleDays = 14
+	}
 	if _, err := SavePolicy(f.ctx, f.d, p); err != nil {
 		t.Fatal(err)
 	}

@@ -51,6 +51,9 @@ func (w Worker) reconcile(ctx context.Context) {
 				}
 			}
 		}
+		if err := w.tier(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("tier pass", "err", err)
+		}
 		select {
 		case <-ctx.Done():
 			return

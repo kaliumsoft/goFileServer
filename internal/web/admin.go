@@ -137,16 +137,22 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 	var slmPolicies []slm.Policy
 	var slmPlans []slm.StoredPlan
 	var slmStorages []slmStorageRow
+	var slmSourceStorages []slmStorageRow
+	slmDrains := map[int64]slm.TierDrain{}
+	slmSourceMigrations := map[int64]slm.SourceMigration{}
 	slmNames := make(map[int64]string)
 	if adminTab(r) == "slm" {
 		slmPolicies, _ = slm.ListAllPolicies(ctx, h.Files.DB)
 		slmPlans, _ = slm.ListPlans(ctx, h.Files.DB)
-		if rows, err := h.Files.DB.Query(ctx, `SELECT s.id, s.kind, s.config, COALESCE((SELECT MIN(m.mount_point) FROM mounts m WHERE m.storage_id=s.id), '') FROM storages s WHERE s.slm_only ORDER BY s.id`); err == nil {
+		slmDrains, _ = slm.ListTierDrains(ctx, h.Files.DB)
+		slmSourceMigrations, _ = slm.ListTierSourceMigrations(ctx, h.Files.DB)
+		if rows, err := h.Files.DB.Query(ctx, `SELECT s.id, s.kind, s.config, COALESCE((SELECT MIN(m.mount_point) FROM mounts m WHERE m.storage_id=s.id), ''), s.slm_only FROM storages s ORDER BY s.id`); err == nil {
 			defer rows.Close()
 			for rows.Next() {
 				var id int64
 				var kind, raw, mount string
-				if rows.Scan(&id, &kind, &raw, &mount) != nil {
+				var slmOnly bool
+				if rows.Scan(&id, &kind, &raw, &mount, &slmOnly) != nil {
 					continue
 				}
 				var c struct{ Root, Bucket, Endpoint string }
@@ -164,8 +170,14 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 				if name == "" {
 					name = "Storage #" + strconv.FormatInt(id, 10)
 				}
+				label := name + " · " + kind + " · storage #" + strconv.FormatInt(id, 10)
 				slmNames[id] = name
-				slmStorages = append(slmStorages, slmStorageRow{ID: id, Label: name + " · " + kind + " · storage #" + strconv.FormatInt(id, 10)})
+				if !slmOnly {
+					slmSourceStorages = append(slmSourceStorages, slmStorageRow{ID: id, Label: label})
+				}
+				if slmOnly {
+					slmStorages = append(slmStorages, slmStorageRow{ID: id, Label: label})
+				}
 			}
 		}
 	}
@@ -206,7 +218,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		}
 		rows = append(rows, row)
 	}
-	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "SLMNames": slmNames, "Quarantined": quarantined, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
+	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "SLMSourceStorages": slmSourceStorages, "SLMNames": slmNames, "SLMDrains": slmDrains, "SLMSourceMigrations": slmSourceMigrations, "Quarantined": quarantined, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
 }
 
 func pathID(r *http.Request) (int64, error) {

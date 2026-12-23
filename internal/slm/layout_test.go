@@ -6,6 +6,17 @@ import (
 	"testing"
 )
 
+func TestFlatKeyOnlyMatchesLegacyLayout(t *testing.T) {
+	if !flatKey("bk/slm-tier-42-a.txt", "bk", 42) {
+		t.Fatal("legacy prefixed tier key not recognized")
+	}
+	for _, key := range []string{"storage-1/slm-tier-42-a.txt", "bk/storage-1/slm-tier-42-a.txt"} {
+		if flatKey(key, "", 42) || flatKey(key, "bk", 42) {
+			t.Fatalf("tree key %q classified as legacy flat key", key)
+		}
+	}
+}
+
 func TestMirrorKeepsSourceTreeAndOldVersions(t *testing.T) {
 	f := newMirrorFixture(t)
 	if _, err := f.fs.Mkdir(f.ctx, f.source, "docs"); err != nil {

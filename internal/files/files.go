@@ -18,6 +18,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"ncclone/internal/db"
@@ -70,6 +71,7 @@ type Service struct {
 	Mirror     func(context.Context, *Entry) error
 	Changes    chan Change
 	readCache  *readCache
+	tiering    atomic.Bool // see SetTiering
 
 	// Lock, when set, holds one storage's lock; Prune calls it around each removal. Set by vfs.New.
 	Lock func(ctx context.Context, sid int64) (unlock func(), err error)
@@ -153,6 +155,7 @@ func (s *Service) Backend(ctx context.Context, sid int64) (storage.Backend, erro
 			return nil, fmt.Errorf("storage %d: %w", sid, err)
 		}
 	}
+	b = &tiered{Backend: b, s: s, sid: sid}
 	s.backends[sid] = b
 	return b, nil
 }
@@ -173,8 +176,8 @@ func (s *Service) Open(ctx context.Context, sid int64, p string) (io.ReadSeekClo
 			return nil, err
 		}
 	}
-	if err == nil && s.Observe && !internal(p) {
-		if err := s.recordAccess(ctx, sid, p); err != nil {
+	if err == nil && !internal(p) {
+		if err := s.recordAccess(ctx, sid, p, 1); err != nil {
 			slog.Warn("record SLM access", "storage", sid, "path", p, "err", err)
 		}
 	}
@@ -290,13 +293,21 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 	return nil, fs.ErrNotExist
 }
 
-func (s *Service) recordAccess(ctx context.Context, sid int64, p string) error {
+// SetTiering turns access recording on for tier policies, whatever Observe says.
+func (s *Service) SetTiering(on bool) { s.tiering.Store(on) }
+
+// recordAccess notes a read (reads 1) or a write (reads 0) of a file, when access is recorded at all.
+func (s *Service) recordAccess(ctx context.Context, sid int64, p string, reads int) error {
+	if !s.Observe && !s.tiering.Load() {
+		return nil
+	}
 	var id int64
 	if err := s.DB.QueryRow(ctx, `SELECT id FROM filecache WHERE storage_id = ? AND path = ? AND is_dir = FALSE`, sid, p).Scan(&id); err != nil {
 		return err
 	}
-	_, err := s.DB.Exec(ctx, `INSERT INTO slm_access_buckets (file_id, day, reads) VALUES (?, ?, 1)
-		ON CONFLICT (file_id, day) DO UPDATE SET reads = slm_access_buckets.reads + 1`, id, time.Now().UTC().Format("2006-01-02"))
+	_, err := s.DB.Exec(ctx, `INSERT INTO slm_access_buckets (file_id, day, reads, last_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT (file_id, day) DO UPDATE SET reads = slm_access_buckets.reads + excluded.reads, last_at = excluded.last_at`,
+		id, time.Now().UTC().Format("2006-01-02"), reads, time.Now().Unix())
 	return err
 }
 
@@ -796,12 +807,18 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 				continue
 			}
 			mt := i.MTime.Unix()
+			if c.Size == i.Size && c.StorageMTime == mt { // recorded since the listing
+				continue
+			}
 			var prev string
 			if err := tx.QueryRow(ctx, `SELECT sha256 FROM filecache WHERE id = ?`, c.ID).Scan(&prev); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `UPDATE filecache SET size = ?, mtime = ?, storage_mtime = ?, etag = ?, checksum = '', sha256 = '' WHERE id = ?`,
 				i.Size, mt, mt, newETag(), c.ID); err != nil {
+				return err
+			}
+			if err := forgetTiered(ctx, tx, dir.StorageID, p); err != nil {
 				return err
 			}
 			changedFiles = append(changedFiles, changedFile{path: p, id: c.ID, oldSize: c.Size, oldMTime: c.StorageMTime, size: i.Size, mtime: mt, prev: prev})
@@ -966,6 +983,9 @@ func (s *Service) Put(ctx context.Context, sid int64, p string, r io.Reader, siz
 	e, err := row(ctx, s.DB, sid, p)
 	if err == nil {
 		s.changed(sid, p, false)
+		if err := s.recordAccess(context.WithoutCancel(ctx), sid, p, 0); err != nil {
+			slog.Warn("record SLM access", "storage", sid, "path", p, "err", err)
+		}
 	}
 	if err == nil && s.Mirror != nil {
 		if mirrorErr := s.Mirror(context.WithoutCancel(ctx), e); mirrorErr != nil {

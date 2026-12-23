@@ -148,6 +148,17 @@ func (a *Auth) FlowStartAllowed(r *http.Request) bool {
 	return n <= maxFlowStarts
 }
 
+// maxOIDCStarts is how many single sign-on starts one address may make per failWindow. Each start stores up to about
+// 2 KB for 10 minutes and needs no login. It is higher than maxFlowStarts because an office shares one address.
+const maxOIDCStarts = 200
+
+// OIDCStartAllowed counts a single sign-on start from the client IP and reports whether it is within the limit.
+func (a *Auth) OIDCStartAllowed(r *http.Request) bool {
+	n, err := a.KV.Incr(r.Context(), "ols:"+a.ClientIP(r), failWindow)
+	kvFailed(err)
+	return err == nil && n <= maxOIDCStarts // store down: refuse, as in FlowStartAllowed
+}
+
 // Failures are counted per (IP, username) so users behind one NAT or proxy do not lock each other out,
 // plus a much higher per-IP ceiling against one address guessing many usernames.
 const maxFailuresPerIP = 10 * maxFailures

@@ -17,14 +17,15 @@ type QuarantinedCopy struct {
 	Reason     string
 	CheckedAt  time.Time
 	Good       int // verified copies the file still has
+	Tier       bool
 }
 
 // ListQuarantined returns quarantined replicas, files with no good copy first.
 func ListQuarantined(ctx context.Context, d *db.DB) ([]QuarantinedCopy, error) {
 	rows, err := d.Query(ctx, `SELECT c.id, c.storage_id, c.object_key, g.source_storage_id, g.source_path, c.quarantine_reason, c.checked_at,
-		(SELECT COUNT(*) FROM slm_copies o WHERE o.generation_id=c.generation_id AND o.state='verified' AND o.deleted_at=0)
+		(SELECT COUNT(*) FROM slm_copies o WHERE o.generation_id=c.generation_id AND o.state='verified' AND o.deleted_at=0), c.role='tier'
 		FROM slm_copies c JOIN slm_generations g ON g.id=c.generation_id
-		WHERE c.state='quarantined' AND c.deleted_at=0 AND c.role='replica'
+		WHERE c.state='quarantined' AND c.deleted_at=0 AND c.role IN ('replica','tier')
 		ORDER BY 8, c.id LIMIT 500`)
 	if err != nil {
 		return nil, err
@@ -34,7 +35,7 @@ func ListQuarantined(ctx context.Context, d *db.DB) ([]QuarantinedCopy, error) {
 	for rows.Next() {
 		var c QuarantinedCopy
 		var checked int64
-		if err := rows.Scan(&c.ID, &c.StorageID, &c.ObjectKey, &c.SourceSID, &c.SourcePath, &c.Reason, &checked, &c.Good); err != nil {
+		if err := rows.Scan(&c.ID, &c.StorageID, &c.ObjectKey, &c.SourceSID, &c.SourcePath, &c.Reason, &checked, &c.Good, &c.Tier); err != nil {
 			return nil, err
 		}
 		c.CheckedAt = time.Unix(checked, 0)
@@ -44,7 +45,8 @@ func ListQuarantined(ctx context.Context, d *db.DB) ([]QuarantinedCopy, error) {
 }
 
 // DiscardCopy takes a quarantined replica out of the mirror count. Its bytes stay on the storage; nothing is deleted.
+// A tier copy stays listed: it can be the only copy of its file.
 func DiscardCopy(ctx context.Context, d *db.DB, id int64) error {
-	_, err := d.Exec(ctx, `UPDATE slm_copies SET state='discarded' WHERE id=? AND state='quarantined'`, id)
+	_, err := d.Exec(ctx, `UPDATE slm_copies SET state='discarded' WHERE id=? AND state='quarantined' AND role='replica'`, id)
 	return err
 }

@@ -14,13 +14,16 @@ func TestPinnedPathIsExcludedFromTierPlan(t *testing.T) {
 	if err := d.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(ctx, `INSERT INTO storages (kind, config) VALUES ('local', '{}')`); err != nil {
+	if _, err := d.Exec(ctx, `INSERT INTO storages (kind, config) VALUES ('local', '{}'),('local', '{}')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, `UPDATE storages SET slm_only=TRUE WHERE id=2`); err != nil {
 		t.Fatal(err)
 	}
 	if err := Pin(ctx, d, 1, 7, "photos"); err != nil {
 		t.Fatal(err)
 	}
-	p, err := SavePolicy(ctx, d, Policy{Action: "tier", StorageID: 1, PathPrefix: "photos"})
+	p, err := SavePolicy(ctx, d, Policy{Action: "tier", StorageID: 1, DestinationID: 2, PathPrefix: "photos"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,10 +42,13 @@ func TestMinimumCopiesBlocksUncoveredTierPlan(t *testing.T) {
 	if err := d.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(ctx, `INSERT INTO storages (kind, config) VALUES ('local', '{}')`); err != nil {
+	if _, err := d.Exec(ctx, `INSERT INTO storages (kind, config) VALUES ('local', '{}'),('local', '{}')`); err != nil {
 		t.Fatal(err)
 	}
-	p, err := SavePolicy(ctx, d, Policy{Action: "tier", StorageID: 1, PathPrefix: "photos", MinimumCopies: 2})
+	if _, err := d.Exec(ctx, `UPDATE storages SET slm_only=TRUE WHERE id=2`); err != nil {
+		t.Fatal(err)
+	}
+	p, err := SavePolicy(ctx, d, Policy{Action: "tier", StorageID: 1, DestinationID: 2, PathPrefix: "photos", MinimumCopies: 2})
 	if err != nil {
 		t.Fatal(err)
 	}

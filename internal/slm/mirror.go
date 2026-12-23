@@ -48,6 +48,9 @@ func EnqueueApprovedPlan(ctx context.Context, d *db.DB, planID int64) error {
 		if err := lockTarget(ctx, tx, policy, false, false); err != nil {
 			return err
 		}
+		if policy.Action == "tier" {
+			return nil // the approval covers the scope; the worker moves each file once it is cold
+		}
 		for _, dst := range policy.targets() {
 			policy.DestinationID, policy.DestinationPrefix = dst.StorageID, dst.Prefix
 			for _, chunk := range chunks(decisions) {
@@ -217,12 +220,6 @@ func insertCopyChunk(ctx context.Context, tx *db.Tx, p Policy, items []copyItem)
 	if p.Action == "tier" {
 		action, prefix = "tier", "slm-tier"
 	}
-	tag := func(e files.Entry) string {
-		if p.Action == "tier" {
-			return ""
-		}
-		return e.ETag
-	}
 	keys := make([]string, len(items))
 	generations := map[fileKey]int64{}
 	// Backfill new targets from the same file version without creating a new generation.
@@ -292,7 +289,7 @@ func insertCopyChunk(ctx context.Context, tx *db.Tx, p Policy, items []copyItem)
 	var args []any
 	for i, it := range items {
 		if generations[fileKey{it.e.StorageID, it.e.Path}] == 0 && !queued[keys[i]] {
-			args = append(args, it.e.Size, it.e.MTime, it.e.StorageID, it.e.Path, tag(it.e), it.e.ID)
+			args = append(args, it.e.Size, it.e.MTime, it.e.StorageID, it.e.Path, it.e.ETag, it.e.ID)
 		}
 	}
 	if len(args) > 0 {
@@ -316,7 +313,7 @@ func insertCopyChunk(ctx context.Context, tx *db.Tx, p Policy, items []copyItem)
 	}
 	args = nil
 	var labels map[int64]string
-	if p.Action == "mirror" {
+	if p.Action == "mirror" || p.Action == "tier" {
 		var sources []any
 		for _, it := range items {
 			sources = append(sources, it.e.StorageID)
@@ -332,7 +329,7 @@ func insertCopyChunk(ctx context.Context, tx *db.Tx, p Policy, items []copyItem)
 			continue
 		}
 		object := path.Join(p.DestinationPrefix, fmt.Sprintf("%s-%d-%s", prefix, generation, path.Base(it.e.Path)))
-		if p.Action == "mirror" {
+		if p.Action == "mirror" || p.Action == "tier" {
 			label := cmp.Or(labels[it.e.StorageID], fmt.Sprintf("storage-%d", it.e.StorageID))
 			object = path.Join(p.DestinationPrefix, label, it.e.Path)
 		}
@@ -380,9 +377,20 @@ func scheduleCopies(ctx context.Context, d *db.DB, e *files.Entry, destinations 
 			VALUES (?, '', ?, 'ready', ?, ?, ?) RETURNING id`, e.Size, e.MTime, e.StorageID, e.Path, e.ID).Scan(&generation); err != nil {
 			return err
 		}
+		label := ""
+		if action == "tier" {
+			labels, err := sourceLabels(ctx, tx, []any{e.StorageID})
+			if err != nil {
+				return err
+			}
+			label = cmp.Or(labels[e.StorageID], fmt.Sprintf("storage-%d", e.StorageID))
+		}
 		for _, destination := range destinations {
 			key := fmt.Sprintf("%d:%d:%s", generation, destination, e.Path)
 			objectKey := fmt.Sprintf("%s-%d-%s", prefix, generation, path.Base(e.Path))
+			if action == "tier" {
+				objectKey = path.Join(label, e.Path)
+			}
 			if _, err := tx.Exec(ctx, `INSERT INTO slm_jobs
 				(dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run, object_key)
 				VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)

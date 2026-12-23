@@ -38,6 +38,109 @@
   });
 })();
 
+document.querySelectorAll(".slm-drain-form").forEach(function (form) {
+  const source = form.querySelector('[name="source_storage_id"]');
+  const target = form.querySelector('[name="target_storage_id"]');
+  const button = form.querySelector("[data-drain-preview]");
+  const status = form.querySelector("[data-drain-status]");
+  const confirm = form.querySelector("[data-drain-confirm]");
+  const summary = form.querySelector("[data-drain-summary]");
+  const revision = form.querySelector('[name="policy_revision"]');
+  function clear() {
+    confirm.hidden = true;
+    revision.value = "";
+    summary.textContent = "";
+  }
+  source.addEventListener("change", clear);
+  target.addEventListener("change", clear);
+  button.addEventListener("click", function () {
+    clear();
+    status.textContent = "Loading preview…";
+    const url = new URL(form.dataset.previewUrl, window.location.href);
+    url.searchParams.set("source_storage_id", source.value);
+    url.searchParams.set("target_storage_id", target.value);
+    fetch(url, { credentials: "same-origin" }).then(function (response) {
+      if (!response.ok) return response.text().then(function (message) { throw new Error(message); });
+      return response.json();
+    }).then(function (preview) {
+      revision.value = preview.PolicyRevision;
+      summary.textContent = "Move " + preview.Objects + " objects (" + preview.Bytes + " bytes). Confirm to start.";
+      confirm.hidden = false;
+      status.textContent = "Review the route and affected data before confirming.";
+    }).catch(function (error) {
+      status.textContent = error.message || "Could not load drain preview.";
+    });
+  });
+  form.addEventListener("submit", function (event) {
+    if (!revision.value) {
+      event.preventDefault();
+      status.textContent = "Preview and confirm the route first.";
+    }
+  });
+});
+
+document.querySelectorAll(".slm-source-migration").forEach(function (form) {
+  form.addEventListener("submit", function (event) {
+    if (!window.confirm("Copy source files, versions and trash into the next tier, verify them, then route this storage and future writes there? The original source stays authoritative until cutover.")) {
+      event.preventDefault();
+    }
+  });
+});
+
+(function () {
+  const states = document.querySelectorAll("[data-drain-info]");
+  if (!states.length) return;
+  let loading = false;
+  setInterval(function () {
+    if (document.hidden || loading || !Array.from(states).some(function (el) { return el.dataset.drainState === "running"; })) return;
+    loading = true;
+    fetch(states[0].dataset.drainsUrl, { credentials: "same-origin" }).then(function (response) {
+      if (response.status === 403) { window.location.reload(); return null; }
+      return response.ok ? response.json() : null;
+    }).then(function (drains) {
+      if (!drains) return;
+      states.forEach(function (el) {
+        const drain = drains[el.dataset.policyId];
+        if (!drain) return;
+        el.dataset.drainState = drain.State;
+        el.textContent = "Last drain: " + drain.State + " · " + drain.MovedObjects + " of " + drain.TotalObjects + " objects moved · " + drain.RemainingBytes + " bytes remaining.";
+        const error = el.parentElement.querySelector("[data-drain-error]");
+        const retry = el.parentElement.querySelector("[data-drain-retry]");
+        error.textContent = drain.LastError;
+        retry.hidden = drain.State !== "blocked";
+      });
+    }).catch(function () {}).then(function () { loading = false; });
+  }, 5000);
+})();
+
+(function () {
+  const states = document.querySelectorAll("[data-source-migration-info]");
+  if (!states.length) return;
+  let loading = false;
+  setInterval(function () {
+    if (document.hidden || loading || !Array.from(states).some(function (el) { return el.dataset.migrationState === "running" || el.dataset.migrationState === "ready"; })) return;
+    loading = true;
+    fetch(states[0].dataset.migrationsUrl, { credentials: "same-origin" }).then(function (response) {
+      if (response.status === 403) { window.location.reload(); return null; }
+      return response.ok ? response.json() : null;
+    }).then(function (migrations) {
+      if (!migrations) return;
+      states.forEach(function (el) {
+        const migration = migrations[el.dataset.policyId];
+        if (!migration) return;
+        el.dataset.migrationState = migration.State;
+        el.textContent = "Source migration: " + migration.State + " · " + migration.CopiedObjects + " objects copied · " + migration.CopiedBytes + " bytes.";
+        const error = el.parentElement.querySelector("[data-source-migration-error]");
+        const retry = el.parentElement.querySelector("[data-source-migration-retry]");
+        const start = el.parentElement.querySelector(".slm-source-migration");
+        error.textContent = migration.LastError;
+        retry.hidden = migration.State !== "blocked";
+        start.hidden = !migration.CanStart;
+      });
+    }).catch(function () {}).then(function () { loading = false; });
+  }, 5000);
+})();
+
 (function () {
   function el(tag, text, cls) {
     var e = document.createElement(tag);
@@ -137,13 +240,17 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
 
   function refresh() {
     const mirror = action.value === "mirror";
+    const tier = action.value === "tier";
+    const multiple = mirror || tier;
     const rows = list.querySelectorAll(".slm-target");
-    add.hidden = !mirror;
+    add.hidden = !multiple;
     rows.forEach(function (row, i) {
-      row.hidden = row.disabled = !mirror && i > 0;
-      row.querySelector("legend").textContent = mirror ? "Destination " + (i + 1) : "Destination (unused for retire)";
+      row.hidden = row.disabled = !multiple && i > 0;
+      row.querySelector("legend").textContent = multiple ? "Destination " + (i + 1) : "Destination (unused for retire)";
       row.querySelector("[name=destination_storage_id]").required = action.value !== "retire";
-      row.querySelector(".slm-role").hidden = row.querySelector(".slm-order").hidden = !mirror;
+      row.querySelector(".slm-role").hidden = !mirror;
+      row.querySelector(".slm-idle").hidden = !tier;
+      row.querySelector(".slm-order").hidden = !multiple;
       row.querySelector("[data-move=up]").disabled = i === 0;
       row.querySelector("[data-move=down]").disabled = i === rows.length - 1;
       row.querySelector("[data-move=remove]").disabled = rows.length === 1;
@@ -207,7 +314,8 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
     delete row.dataset.savedStorage;
     delete row.dataset.savedPrefix;
     row.querySelector("select").value = "";
-    row.querySelector("input").value = "";
+    row.querySelector("[name=destination_prefix]").value = "";
+    row.querySelector("[name=destination_idle_days]").value = "14";
     row.querySelector("[name=destination_role]").value = "secondary";
     add.before(row);
     refresh();

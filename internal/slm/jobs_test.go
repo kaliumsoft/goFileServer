@@ -661,6 +661,25 @@ func TestWorkerLiveS3OutagesRemainRetryable(t *testing.T) {
 	}
 }
 
+// fillDisk fills the disk of dir with one file. The returned function removes that file.
+func fillDisk(t *testing.T, dir string) func() {
+	t.Helper()
+	name := filepath.Join(dir, "filler")
+	filler, err := os.OpenFile(name, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer filler.Close()
+	block := make([]byte, 1<<20)
+	for {
+		if _, err := filler.Write(block); errors.Is(err, syscall.ENOSPC) {
+			return func() { os.Remove(name) }
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestWorkerDiskExhaustionLeavesJobRetryable(t *testing.T) {
 	root := os.Getenv("NCCLONE_TEST_DISK_DIR")
 	if root == "" {
@@ -709,23 +728,7 @@ func TestWorkerDiskExhaustionLeavesJobRetryable(t *testing.T) {
 	if _, err := q.Enqueue(ctx, generation, destination, 1, "copy", "disk-full", "payload-copy"); err != nil {
 		t.Fatal(err)
 	}
-	filler, err := os.OpenFile(filepath.Join(diskRoot, "filler"), os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block := make([]byte, 1<<20)
-	for {
-		if _, err := filler.Write(block); err != nil {
-			if !errors.Is(err, syscall.ENOSPC) {
-				filler.Close()
-				t.Fatal(err)
-			}
-			break
-		}
-	}
-	if err := filler.Close(); err != nil {
-		t.Fatal(err)
-	}
+	fillDisk(t, diskRoot)
 	if ok, err := (Worker{Queue: q, Files: fs}).RunOnce(ctx, "disk-full-worker"); !ok || err == nil {
 		t.Fatalf("disk exhaustion accepted: ok=%v err=%v", ok, err)
 	}

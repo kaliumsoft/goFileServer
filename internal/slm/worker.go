@@ -131,7 +131,7 @@ func (w Worker) CleanupAbandoned(ctx context.Context, older time.Duration) error
 			rows.Close()
 			return err
 		}
-		if action == "copy" && !flatKey(a.objectKey, generation) {
+		if (action == "copy" || action == "tier") && !flatKey(a.objectKey, prefix, generation) {
 			a.objectKey = stagingKey(prefix, a.jobID)
 		}
 		jobs = append(jobs, a)
@@ -144,7 +144,7 @@ func (w Worker) CleanupAbandoned(ctx context.Context, older time.Duration) error
 		if err != nil {
 			return err
 		}
-		if multipart, ok := b.(storage.Multipart); ok {
+		if multipart, ok := files.Raw(b).(storage.Multipart); ok {
 			if err := multipart.AbortMultipart(ctx, a.objectKey, a.uploadID); err != nil {
 				return err
 			}
@@ -362,16 +362,18 @@ func (w Worker) copyStage(ctx context.Context, job *Job) (copyState, error) {
 		return copyState{}, err
 	}
 	written, prefix := job.ObjectKey, ""
-	if job.Action == "copy" && !flatKey(job.ObjectKey, job.GenerationID) {
+	if job.Action == "copy" || job.Action == "tier" {
 		if err := w.Queue.DB.QueryRow(ctx, "SELECT COALESCE(destination_prefix,'') FROM slm_jobs WHERE id=?", job.ID).Scan(&prefix); err != nil {
 			return copyState{}, err
 		}
-		written = stagingKey(prefix, job.ID)
+		if !flatKey(job.ObjectKey, prefix, job.GenerationID) {
+			written = stagingKey(prefix, job.ID)
+		}
 	}
 	if err := mkdirParents(ctx, dst, written); err != nil {
 		return copyState{}, err
 	}
-	if multipart, ok := dst.(storage.Multipart); ok && expectedSize >= 16<<20 {
+	if multipart, ok := files.Raw(dst).(storage.Multipart); ok && expectedSize >= 16<<20 {
 		digest, err := w.copyMultipart(ctx, job, written, src, multipart, expectedSize)
 		if err != nil {
 			return copyState{}, err
@@ -420,6 +422,21 @@ func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 				return errSuperseded
 			}
 		}
+		if job.PolicyID != 0 && job.Action == "tier" {
+			var draining bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM slm_tier_drains WHERE policy_id=? AND source_storage_id=? AND state='running')`, job.PolicyID, job.DestinationID).Scan(&draining); err != nil {
+				return err
+			}
+			if draining {
+				return ErrStaleJob
+			}
+			if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM slm_policies p WHERE p.id=? AND p.revision=? AND "+liveTier+")", job.PolicyID, job.PolicyRevision).Scan(&valid); err != nil {
+				return err
+			}
+			if !valid {
+				return errSuperseded
+			}
+		}
 		if job.PolicyID != 0 && job.Action == "copy" {
 			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1`+mirrorTarget+`
 				WHERE j.id=? AND p.enabled AND `+currentTarget+`)`, job.ID).Scan(&valid); err != nil {
@@ -443,10 +460,15 @@ func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 		var copyID int64
 		if err := tx.QueryRow(ctx, `INSERT INTO slm_copies
 			(generation_id, storage_id, object_key, object_version, role, state, verified_at, method, checked_at)
-			VALUES (?, ?, ?, ?, 'replica', 'verified', ?, 'sha256-readback', ?)
+			VALUES (?, ?, ?, ?, ?, 'verified', ?, 'sha256-readback', ?)
 			ON CONFLICT (storage_id, object_key, object_version) DO UPDATE SET state = excluded.state, verified_at = excluded.verified_at, method = excluded.method, checked_at = excluded.checked_at
-			RETURNING id`, job.GenerationID, job.DestinationID, final, "", time.Now().Unix(), time.Now().Unix()).Scan(&copyID); err != nil {
+			RETURNING id`, job.GenerationID, job.DestinationID, final, "", copyRole(job), time.Now().Unix(), time.Now().Unix()).Scan(&copyID); err != nil {
 			return err
+		}
+		if job.PolicyID != 0 && job.Action == "tier" {
+			if err := recordTiered(ctx, tx, copyID, sourceStorage, sourcePath, tag); err != nil {
+				return err
+			}
 		}
 		payload, err := json.Marshal(map[string]any{"copy_id": copyID, "generation_id": job.GenerationID, "storage_id": job.DestinationID, "object_key": final, "state": "verified"})
 		if err != nil {

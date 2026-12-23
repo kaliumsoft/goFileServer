@@ -27,7 +27,7 @@ func (s *Service) mountTrashStorages(ctx context.Context, u *users.User) ([]int6
 	return sids, nil
 }
 
-// PurgeTrash permanently deletes one trash item the user may restore (same rule as RestoreTrash).
+// PurgeTrash permanently deletes one trash item of the user's own files or of a mount (see canPurge).
 func (s *Service) PurgeTrash(ctx context.Context, u *users.User, trashID int64) error {
 	t0, err := s.Files.TrashItem(ctx, trashID)
 	if err != nil {
@@ -53,20 +53,26 @@ func (s *Service) PurgeTrash(ctx context.Context, u *users.User, trashID int64) 
 	if !canRestore(u, t, roots) {
 		return files.ErrNotExist
 	}
+	if !canPurge(u, t, roots) {
+		return forbid("only the owner of the shared folder can delete this permanently")
+	}
 	if err := s.Files.PurgeTrash(ctx, *t); err != nil {
 		return err
 	}
-	s.note(ctx, u, "permanently deleted", t.ViewPath, &Node{Entry: &files.Entry{IsDir: t.IsDir}})
+	s.note(ctx, u, "permanently deleted", trashPath(u, t), &Node{Entry: &files.Entry{IsDir: t.IsDir}})
 	return nil
 }
 
-// EmptyTrash permanently deletes everything TrashItems lists for u.
+// EmptyTrash permanently deletes everything TrashItems lists for u, except what only another user may purge.
 func (s *Service) EmptyTrash(ctx context.Context, u *users.User) error {
 	items, err := s.TrashItems(ctx, u)
 	if err != nil {
 		return err
 	}
 	for _, t := range items {
+		if t.NoPurge {
+			continue
+		}
 		if err := s.PurgeTrash(ctx, u, t.ID); err != nil && !errors.Is(err, files.ErrNotExist) {
 			return err
 		}
@@ -74,29 +80,43 @@ func (s *Service) EmptyTrash(ctx context.Context, u *users.User) error {
 	return nil
 }
 
-// canRestore: home items are always the owner's; elsewhere the user needs delete rights on a root over that storage,
-// and for a share root (which covers only part of the sharer's storage) the item must be their own.
-func canRestore(u *users.User, t *files.TrashEntry, roots []root) bool {
+// canPurge: everything deleted from the user's own home is theirs, whoever deleted it; elsewhere the user needs delete
+// rights on a mount over that storage. A share gives no such right: its recipient must not destroy the owner's files.
+func canPurge(u *users.User, t *files.TrashEntry, roots []root) bool {
 	if t.StorageID == u.HomeStorageID {
-		return t.OwnerID == u.ID
+		return true
 	}
-	for _, r := range roots {
+	return slices.ContainsFunc(roots, func(r root) bool {
 		// A per-user mount shares one storage, so only what was deleted from the user's own folder counts.
-		if r.sid == t.StorageID && r.permissions&Delete != 0 && (strings.HasPrefix(r.key, "m") && beneath(t.OriginalPath, r.physical) || strings.HasPrefix(r.key, "s") && t.OwnerID == u.ID) {
-			return true
-		}
-	}
-	return false
+		return strings.HasPrefix(r.key, "m") && r.sid == t.StorageID && r.permissions&Delete != 0 && beneath(t.OriginalPath, r.physical)
+	})
 }
 
-// TrashItems lists the user's own deleted items plus what anyone deleted in mounts (admin mounts and group folders)
-// the user may delete in: a mount keeps one trash for all its writers, like Nextcloud's group folders.
+// canRestore: what the user may purge, and through a share root with delete rights (which covers only part of the
+// sharer's storage) what they deleted themselves.
+func canRestore(u *users.User, t *files.TrashEntry, roots []root) bool {
+	return canPurge(u, t, roots) || t.OwnerID == u.ID && slices.ContainsFunc(roots, func(r root) bool {
+		return strings.HasPrefix(r.key, "s") && r.sid == t.StorageID && r.permissions&Delete != 0
+	})
+}
+
+// trashPath is where u knows the item from: in u's own home the stored path, not the path a recipient saw.
+func trashPath(u *users.User, t *files.TrashEntry) string {
+	if t.StorageID == u.HomeStorageID {
+		return t.OriginalPath
+	}
+	return t.ViewPath
+}
+
+// TrashItems lists the user's own deleted items plus what anyone deleted in the user's home (share recipients) and in
+// mounts (admin mounts and group folders) the user may delete in: a mount keeps one trash for all its writers, like
+// Nextcloud's group folders.
 func (s *Service) TrashItems(ctx context.Context, u *users.User) ([]files.TrashEntry, error) {
 	sids, err := s.mountTrashStorages(ctx, u)
 	if err != nil {
 		return nil, err
 	}
-	items, err := s.Files.TrashItems(ctx, u.ID, sids...)
+	items, err := s.Files.TrashItems(ctx, u.ID, append(sids, u.HomeStorageID)...)
 	if err != nil {
 		return nil, err
 	}
@@ -104,10 +124,15 @@ func (s *Service) TrashItems(ctx context.Context, u *users.User) ([]files.TrashE
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(items, func(t files.TrashEntry) bool { return t.OwnerID != u.ID && !canRestore(u, &t, roots) }), nil
+	items = slices.DeleteFunc(items, func(t files.TrashEntry) bool { return t.OwnerID != u.ID && !canRestore(u, &t, roots) })
+	for i := range items {
+		items[i].ViewPath, items[i].NoPurge = trashPath(u, &items[i]), !canPurge(u, &items[i], roots)
+	}
+	return items, nil
 }
 
-// RestoreTrash puts a trash item back. Allowed for the user's own items, and for any item of a mount the user may delete in.
+// RestoreTrash puts a trash item back. Allowed for the user's own items, for any item deleted from the user's home, and
+// for any item of a mount the user may delete in.
 // Either way the user must still be allowed to delete where it goes back (not removed from the group since); otherwise it looks missing.
 func (s *Service) RestoreTrash(ctx context.Context, u *users.User, trashID int64) (*files.Entry, error) {
 	t0, err := s.Files.TrashItem(ctx, trashID)
@@ -136,21 +161,30 @@ func (s *Service) RestoreTrash(ctx context.Context, u *users.User, trashID int64
 	}
 	e, err := s.Files.RestoreItem(ctx, u.ID, t)
 	if err == nil {
-		s.note(ctx, u, "restored", t.ViewPath, &Node{Entry: e})
+		s.note(ctx, u, "restored", trashPath(u, t), &Node{Entry: e})
 	}
 	return e, err
 }
 
-// Versions lists older versions of the file at view path p (needs Read).
+// versionsOf lists the older versions of n. They can hold what its owner removed before sharing it, so they need Update,
+// not only Read; users always have it on their own files.
+func (s *Service) versionsOf(ctx context.Context, n *Node) ([]files.Version, error) {
+	if n.Entry.IsDir {
+		return nil, files.ErrIsDir
+	}
+	if n.Permissions&Update == 0 {
+		return nil, forbid("older versions need edit rights on this file")
+	}
+	return s.Files.Versions(ctx, n.Entry.ID)
+}
+
+// Versions lists older versions of the file at view path p (needs Update).
 func (s *Service) Versions(ctx context.Context, u *users.User, p string) (*Node, []files.Version, error) {
 	n, err := s.Stat(ctx, u, p)
 	if err != nil {
 		return nil, nil, err
 	}
-	if n.Entry.IsDir {
-		return nil, nil, files.ErrIsDir
-	}
-	v, err := s.Files.Versions(ctx, n.Entry.ID)
+	v, err := s.versionsOf(ctx, n)
 	return n, v, err
 }
 
@@ -235,7 +269,7 @@ func (s *Service) statByID(ctx context.Context, u *users.User, id int64) (*Node,
 	return nil, files.ErrNotExist
 }
 
-// VersionsByID lists the older versions of the file with this ID (needs Read).
+// VersionsByID lists the older versions of the file with this ID (needs Update).
 func (s *Service) VersionsByID(ctx context.Context, u *users.User, id int64) (*Node, []files.Version, error) {
 	unlock, lerr := s.lockFile(ctx, id)
 	if lerr != nil {
@@ -250,14 +284,11 @@ func (s *Service) VersionsByID(ctx context.Context, u *users.User, id int64) (*N
 	if err != nil {
 		return nil, nil, err
 	}
-	if n.Entry.IsDir {
-		return nil, nil, files.ErrIsDir
-	}
-	v, err := s.Files.Versions(ctx, id)
+	v, err := s.versionsOf(ctx, n)
 	return n, v, err
 }
 
-// OpenVersion opens one stored version of the file with this ID (needs Read).
+// OpenVersion opens one stored version of the file with this ID (needs Update).
 func (s *Service) OpenVersion(ctx context.Context, u *users.User, id, versionID int64) (io.ReadSeekCloser, *files.Version, error) {
 	_, vs, err := s.VersionsByID(ctx, u, id)
 	if err != nil {

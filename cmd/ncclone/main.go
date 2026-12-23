@@ -268,7 +268,8 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	// Clients probe these to discover the DAV root.
 	mux.Handle("/.well-known/caldav", http.RedirectHandler(cfg.BaseURL+"/remote.php/dav/", http.StatusMovedPermanently))
 	mux.Handle("/.well-known/carddav", http.RedirectHandler(cfg.BaseURL+"/remote.php/dav/", http.StatusMovedPermanently))
-	(&web.Handler{Auth: a, KV: store, Files: fs, FS: vfsvc, OIDC: cfg.OIDC, BaseURL: cfg.BaseURL,
+	v, c := buildInfo()
+	(&web.Handler{Auth: a, KV: store, Files: fs, FS: vfsvc, OIDC: cfg.OIDC, BaseURL: cfg.BaseURL, Version: v, Commit: c, BuildDate: buildDate,
 		ThumbRetryAfter: time.Duration(cfg.Thumbnails.RetryAfterHours) * time.Hour, ThumbGiveUpAfter: time.Duration(cfg.Thumbnails.GiveUpAfterHours) * time.Hour}).Register(mux)
 
 	a2 := &app{handler: limitBodies(a.SessionGate(telemetry.WithRoute(mux))), kv: store, files: fs}
@@ -280,6 +281,15 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	}
 	if basePath != "" {
 		a2.handler = http.StripPrefix(basePath, a2.handler)
+	}
+	if cfg.Secure() {
+		// Browsers that saw this once use only https for this host name, so a hostile network cannot answer a later
+		// http:// visit with a fake sign-in page.
+		next := a2.handler
+		a2.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+			next.ServeHTTP(w, r)
+		})
 	}
 	return a2, nil
 }

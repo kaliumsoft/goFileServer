@@ -59,8 +59,12 @@ func TestTierSchedulerLiveS3(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer b.Remove(ctx, "slm-tier-1-policy.txt")
-	info, err := b.Stat(ctx, "slm-tier-1-policy.txt")
+	var key string
+	if err := d.QueryRow(ctx, `SELECT object_key FROM slm_copies`).Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	defer b.Remove(ctx, key)
+	info, err := b.Stat(ctx, key)
 	if err != nil || info.Size != 6 {
 		t.Fatalf("destination: %+v, %v", info, err)
 	}

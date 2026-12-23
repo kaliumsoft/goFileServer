@@ -156,7 +156,7 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 		  FROM shares sh JOIN filecache f ON f.id = sh.file_id
 		 WHERE sh.owner_id <> ? AND (sh.expires_at = 0 OR sh.expires_at > ?)
 		   AND EXISTS (SELECT 1 FROM users o WHERE o.id = sh.owner_id AND NOT o.disabled)
-		   AND (sh.parent_share_id IS NULL OR sh.id IN (SELECT id FROM valid))
+		   AND sh.id IN (SELECT id FROM valid)
 		   AND (sh.recipient_user_id = ?
 		    OR sh.recipient_group_id IN (SELECT group_id FROM group_members WHERE user_id = ?))
 		 ORDER BY 1`, time.Now().Unix(), u.ID, u.ID, u.ID, u.ID, time.Now().Unix(), u.ID, u.ID)

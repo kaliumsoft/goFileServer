@@ -7,7 +7,7 @@
 <style>{{css}}</style>
 </head>
 <body>{{end}}
-{{define "foot"}}</main></body></html>{{end}}
+{{define "foot"}}</main><footer class="build-meta">Version {{.Version}} · Commit {{.Commit}} · Built {{.BuildDate}}</footer></body></html>{{end}}
 {{define "header"}}<header class="app-header">
   <a class="wordmark" href="{{.BasePath}}/">ncclone</a>
   <nav class="app-nav" aria-label="Main">

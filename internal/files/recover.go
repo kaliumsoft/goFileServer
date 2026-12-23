@@ -127,6 +127,9 @@ func (s *Service) Recover(ctx context.Context) error {
 }
 
 func (s *Service) recoverOperation(ctx context.Context, o operation) error {
+	if err := s.settleTiered(ctx, o); err != nil {
+		return err
+	}
 	switch o.Kind {
 	case "move", "copy":
 		if o.Details.Phase != "committed" {
@@ -174,7 +177,7 @@ func (s *Service) recoverOperation(ctx context.Context, o operation) error {
 // recoverTrash finishes a trash whose bytes, moved, are in the trash folder. A local rename is one step, so a source
 // that still exists there is a newer item. On S3 it can also be the rest of an unfinished copy and delete.
 func (s *Service) recoverTrash(ctx context.Context, be storage.Backend, o operation, moved tree, srcExists bool) error {
-	_, local := be.(*storage.Local)
+	local := isLocal(be)
 	if srcExists && !local && fingerprint(moved) != o.Details.Fingerprint { // the copy stopped halfway
 		if err := be.Remove(ctx, o.DstPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
@@ -209,7 +212,7 @@ func (s *Service) recoverRestore(ctx context.Context, be storage.Backend, o oper
 	}
 	same := fingerprint(moved) == o.Details.Fingerprint
 	if srcExists {
-		if _, local := be.(*storage.Local); local || cur != nil {
+		if isLocal(be) || cur != nil {
 			return s.forgetOperation(ctx, o) // the target is another item, or already visible; the trash is whole
 		}
 		// S3: finish or undo the copy.

@@ -1,11 +1,11 @@
 # Storage Lifecycle Management
 
-Current branch: `devel/v1.0.0`  
+Current branch: `devel/v1.1.0` (experimental tiering; mirrors are the same as on `devel/v1.0.0`)<br>
 Current status: SLM implementation and documented Project 10 release gates are complete. Crash power-loss injection and broader provider evidence remain limitations. See [HANDOVER.md](HANDOVER.md) for current repository and release status.
 
 ## Product contract
 
-SLM moves file bytes between local and S3-compatible storage without changing the user-visible namespace. File IDs, paths, metadata, versions, shares and permissions remain DB-owned. Reads use `files.Service.Open`; source retirement is never automatic.
+SLM moves file bytes between local and S3-compatible storage without changing the user-visible namespace. File IDs, paths, metadata, versions, shares and permissions remain DB-owned. Reads use `files.Service.Open`. An approved tier policy deletes source files automatically, see below. Nothing else does.
 
 ## Implemented capabilities
 
@@ -25,12 +25,36 @@ Phases 9 and 10 describe observability and deferred capability priorities below;
 ## Safety rules
 
 - Destructive actions require a persisted policy plan and explicit approval.
-- Pinned paths are excluded from tier and retirement plans.
+- Pinned paths are excluded from tier and retirement plans, and never move while pinned.
 - Minimum verified-copy constraints block unsafe tier and retirement decisions.
 - Reads fail closed when no primary or verified newest-generation replica exists.
-- Source deletion is not automatic.
-- Approved retirement waits 14 days after the last recorded access by default. Missing access history uses a conservative 31-day grace from generation observation.
+- Source files are deleted only by an approved tier policy, after the copy was read back and checked, and only if the file has not been read, changed or renamed since.
 - Cache promotion is explicit. Cache entries are keyed by generation and path.
+
+## Tiering (experimental)
+
+A tier policy has one to ten ordered destinations. Each destination sets the idle days required on the preceding level. The worker advances one level at a time, verifies size and SHA-256, then releases the prior copy. Arrival starts a fresh idle clock. A user read resets that clock and leaves the file in place. Existing single-destination policies use `grace_days` (default 14). The file keeps its path, ID, ETag, size and time in ncclone, and reads stream from its active tier. Overwriting it writes to the source again.
+
+Tier and mirror copies use the same relative tree: `<destination prefix>/<source label>/<source path>`. Older tier copies used flat `slm-tier-<generation>-<filename>` keys. Stop the server before applying this migration. The command defaults to a dry run and verifies the stored hash before changing each key:
+
+```text
+ncclone -config FILE slm migrate-tier-layout
+ncclone -config FILE slm migrate-tier-layout -apply
+```
+
+The apply pass is safe to rerun after interruption. It updates copy and job keys with each successful object move. Older versions move under `.versions` while the newest generation keeps the source path.
+
+- **The tier object can be the only copy.** With 1 minimum verified copy, a backup of the source disk no longer contains the file. Set the minimum to 2 or more, and mirror the same files to another storage, to require a second copy first.
+- The source path is empty on disk after the move. Tools that read the disk directly do not see the file.
+- The idle time starts when the worker first sees the approval, because earlier reads may not have been recorded. Copies and files added on disk start when they are first seen.
+- Editing a policy stops new moves until a job of the new revision is run. Pausing or deleting it stops them too. Moved files stay readable. Before removing a destination with tier data, preview and drain it to an adjacent tier or, for the first destination, back to source. A whole-storage tier policy can migrate its source into the first tier while preserving the logical storage ID and future writes. Filtered source policies cannot migrate.
+- Files stay usable during a drain or a source migration, and changes that users make meanwhile are kept. A drain to the source holds the storage lock while it puts one file in place. A source migration copies twice and holds the lock for the whole second copy, so writes to that storage wait until it ends.
+- A drain or migration that fails is blocked and shows the reason in Admin. Retry continues where it stopped, also after an edit of the policy that keeps the route. After an edit of the route, start a new one. A new source migration copies everything again, and what the earlier one copied stays on its target under `.ncc/source-migrations/` until you delete it.
+- A quarantined tier object blocks the drain once everything else is moved. Repair the object and wait for the next check, or delete its file for good and wait for the keep days, then retry.
+- Table `slm_tiered` lists the moved files. `files.tiered` wraps every storage backend and shows them as if they were in place. A file on disk at the same path wins.
+- Copies in the same storage, versions and trash items share one tier object. The worker deletes it when nothing uses it and "Keep deleted files" days have passed.
+- Reads check the object's size, not its hash. The hourly replica check reads each tier copy back. A damaged one is quarantined and no longer served; after its object is repaired by hand, a later check puts it back in use.
+- A downgrade to a version without `slm_tiered` treats moved files as deleted. Do not run an older binary on a database that has moved files.
 
 ## Administration
 
@@ -40,6 +64,7 @@ CLI policy controls:
 ncclone -config FILE slm policy save -action ACTION [-glob GLOB] [-size-gte BYTES] [-priority N] [-grace-days N]
 ncclone -config FILE slm policy plan -policy ID
 ncclone -config FILE slm policy approve -plan ID
+ncclone -config FILE slm migrate-tier-layout [-apply]
 ```
 
 Administrator browser controls are under `Admin → Storage lifecycle`. The JSON API is:
@@ -103,7 +128,7 @@ bwrap --ro-bind /home/vboxuser/ncclone-slm.test /test \
 The VM-gated test is `TestWorkerDiskExhaustionLeavesJobRetryable`:
 
 ```sh
-NCCLONE_TEST_DISK_DIR=/mnt/ncclone-test go test -count=1 ./internal/slm -run TestWorkerDiskExhaustionLeavesJobRetryable
+NCCLONE_TEST_DISK_DIR=/mnt/ncclone-test go test -count=1 ./internal/slm -run 'TestWorkerDiskExhaustion|TestTierMovesSurviveFaults/.*/target_full'
 ```
 
 Prepare `/mnt/ncclone-test` as a disposable filesystem with a small quota. The test fills only a temporary child directory, expects `ENOSPC`, then verifies the SLM job remains pending and no copy is published. The equivalent safe container run uses `--tmpfs /mnt/ncclone-test:rw,size=16m` and a read-only repository mount. Remove the VM or reset the filesystem after the run.

@@ -4,6 +4,10 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -135,5 +139,55 @@ func TestPasswordChangeReportsSessionRevocationFailure(t *testing.T) {
 	}
 	if w := e.request("GET", "/account", nil, true); w.Code != http.StatusOK {
 		t.Fatal("revocation failure signed out the current browser")
+	}
+}
+
+// Storage errors name server paths, S3 endpoints and buckets. They belong in the log, not on an ordinary user's page.
+func TestStorageDetailsStayInTheLog(t *testing.T) {
+	e := browserServer(t, "")
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := filepath.Join(t.TempDir(), "private-root")
+	must(os.Mkdir(root, 0o750))
+	must(e.web.FS.AddMount(ctx, "photos", root, "all", "", false, false))
+	_, _, err := e.web.FS.Put(ctx, e.user, "photos/a.txt", strings.NewReader("x"), 1, 0, "", vfsNoCond)
+	must(err)
+	must(e.web.FS.Delete(ctx, e.user, "photos/a.txt", vfsNoCond))
+	items, err := e.web.FS.TrashItems(ctx, e.user)
+	must(err)
+	if len(items) != 1 {
+		t.Fatalf("trash: %+v", items)
+	}
+	post := func(path string) string {
+		t.Helper()
+		u, err := url.Parse(e.request("POST", path, form(), true).Header().Get("Location"))
+		must(err)
+		return u.Query().Get("m")
+	}
+	restore := "/trash/" + strconv.FormatInt(items[0].ID, 10) + "/restore"
+
+	// A restart while the disk is not mounted.
+	e.files.Close()
+	must(os.Rename(root, root+".disk"))
+	must(os.Mkdir(root, 0o750))
+	for _, path := range []string{restore, "/trash/empty"} {
+		if msg := post(path); !strings.HasSuffix(msg, ": failed (see the server log)") {
+			t.Errorf("%s: %q", path, msg)
+		}
+	}
+	must(os.Remove(root))
+	must(os.Rename(root+".disk", root))
+
+	// Ordinary refusals still say why.
+	if msg := post(restore); msg != "Restored." {
+		t.Fatalf("restore: %q", msg)
+	}
+	if msg := post(restore); msg != "Could not restore: file does not exist" {
+		t.Fatalf("second restore: %q", msg)
 	}
 }

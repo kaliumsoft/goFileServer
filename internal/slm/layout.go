@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"ncclone/internal/db"
+	"ncclone/internal/files"
 	"ncclone/internal/storage"
 )
 
@@ -21,8 +22,24 @@ const (
 	versionsDir = ".versions"
 )
 
-// flatKey reports the older one-folder names, still used by tier copies and by jobs queued before the tree layout.
-func flatKey(key string, generation int64) bool {
+// flatKey reports legacy one-folder object names under prefix.
+func flatKey(key, prefix string, generation int64) bool {
+	if prefix = path.Clean(prefix); prefix == "." {
+		prefix = ""
+	}
+	if prefix == "" {
+		if path.Dir(key) != "." {
+			return false
+		}
+	} else {
+		if !strings.HasPrefix(key, prefix+"/") {
+			return false
+		}
+		key = strings.TrimPrefix(key, prefix+"/")
+		if strings.Contains(key, "/") {
+			return false
+		}
+	}
 	base := path.Base(key)
 	return strings.HasPrefix(base, fmt.Sprintf("slm-mirror-%d-", generation)) || strings.HasPrefix(base, fmt.Sprintf("slm-tier-%d-", generation))
 }
@@ -75,7 +92,7 @@ func sourceLabels(ctx context.Context, tx *db.Tx, ids []any) (map[int64]string, 
 
 // mkdirParents creates the folders above key; only local storage needs them.
 func mkdirParents(ctx context.Context, b storage.Backend, key string) error {
-	if _, local := b.(*storage.Local); !local || path.Dir(key) == "." {
+	if _, local := files.Raw(b).(*storage.Local); !local || path.Dir(key) == "." {
 		return nil
 	}
 	var dir string
@@ -108,7 +125,7 @@ func moveObject(ctx context.Context, d *db.DB, dst storage.Backend, from, to str
 	if err := mkdirParents(ctx, dst, to); err != nil {
 		return err
 	}
-	_, local := dst.(*storage.Local)
+	_, local := files.Raw(dst).(*storage.Local)
 	if local {
 		if err := dst.Rename(ctx, from, to); err != nil {
 			return err

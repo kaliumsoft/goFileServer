@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"ncclone/internal/slm"
 )
 
 func TestSLMAdminPolicyAPI(t *testing.T) {
@@ -30,6 +32,17 @@ func TestSLMAdminPolicyAPI(t *testing.T) {
 	e.h.ServeHTTP(w, r)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"Action":"tier"`) {
 		t.Fatalf("policy save: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestNewTierPolicyFormHasDestinationIdleDays(t *testing.T) {
+	e := browserServer(t, "")
+	if err := e.users.Update(t.Context(), e.user.ID, "Alice", "", true, false, -1); err != nil {
+		t.Fatal(err)
+	}
+	w := e.request("GET", "/admin?tab=slm", nil, true)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `name="destination_idle_days"`) {
+		t.Fatalf("new tier destination idle-days field missing: %d %s", w.Code, w.Body)
 	}
 }
 
@@ -154,6 +167,180 @@ func TestSLMAdminMirrorDestinations(t *testing.T) {
 	for _, part := range []string{`/cleanup`, `value="gone"`, `1 copy, 5 bytes`, `1 retained replicas (5 bytes)`} {
 		if !strings.Contains(page.Body.String(), part) {
 			t.Errorf("missing %s", part)
+		}
+	}
+}
+
+func TestSLMAdminTierDestinations(t *testing.T) {
+	e := browserServer(t, "")
+	if err := e.users.Update(t.Context(), e.user.ID, "Alice", "", true, false, -1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.files.DB.Exec(t.Context(), `INSERT INTO storages (id,kind,config,slm_only) VALUES (93,'local','{}',TRUE),(94,'local','{}',TRUE)`); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "http://example.test/api/admin/slm/policies", strings.NewReader(`{"action":"tier","source_scope":"storage","storage_id":1,"destinations":[{"storage_id":93,"priority":1,"idle_days":10},{"storage_id":94,"priority":2,"idle_days":30,"prefix":"cold"}]}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", "http://example.test")
+	r.AddCookie(e.cookie)
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save tier: %d %s", w.Code, w.Body)
+	}
+	var id int64
+	if err := e.files.DB.QueryRow(t.Context(), `SELECT id FROM slm_policies WHERE action='tier'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	p, err := slm.LoadPolicy(t.Context(), e.files.DB, id)
+	if err != nil || len(p.Destinations) != 2 || p.Destinations[0].IdleDays != 10 || p.Destinations[1].IdleDays != 30 {
+		t.Fatalf("tier destinations: %+v %v", p, err)
+	}
+	page := e.request("GET", "/admin?tab=slm", nil, true).Body.String()
+	if !strings.Contains(page, `id="slmsid" name="storage_id"`) || !strings.Contains(page, `<option value="1">`) || !strings.Contains(page, `Version `) || !strings.Contains(page, `Commit `) || !strings.Contains(page, `Built `) {
+		t.Fatal("source storage selector or build footer missing")
+	}
+}
+
+func TestSLMAdminTierDrainPreviewStartAndRetry(t *testing.T) {
+	e := browserServer(t, "")
+	if err := e.users.Update(t.Context(), e.user.ID, "Alice", "", true, false, -1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.files.DB.Exec(t.Context(), `INSERT INTO storages (id,kind,config,slm_only) VALUES (95,'local','{}',TRUE)`); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "http://example.test/api/admin/slm/policies", strings.NewReader(`{"action":"tier","source_scope":"storage","storage_id":1,"destinations":[{"storage_id":95,"priority":1,"idle_days":1}]}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", "http://example.test")
+	r.AddCookie(e.cookie)
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save tier: %d %s", w.Code, w.Body)
+	}
+	var policyID, revision int64
+	if err := e.files.DB.QueryRow(t.Context(), `SELECT id,revision FROM slm_policies WHERE action='tier'`).Scan(&policyID, &revision); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/admin/slm/policies/" + strconv.FormatInt(policyID, 10)
+	if w := e.request("GET", base+"/drains/preview?source_storage_id=95&target_storage_id=0", nil, true); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"PolicyRevision":`+strconv.FormatInt(revision, 10)) {
+		t.Fatalf("preview: %d %s", w.Code, w.Body)
+	}
+	post := func(rev int64) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest("POST", "http://example.test"+base+"/drains", strings.NewReader("confirm=drain&source_storage_id=95&target_storage_id=0&policy_revision="+strconv.FormatInt(rev, 10)))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", "http://example.test")
+		r.AddCookie(e.cookie)
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		return w
+	}
+	if w := post(revision + 1); w.Code != http.StatusConflict {
+		t.Fatalf("stale start: %d %s", w.Code, w.Body)
+	}
+	if w := post(revision); w.Code != http.StatusSeeOther {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+	var drainID int64
+	if err := e.files.DB.QueryRow(t.Context(), `SELECT id FROM slm_tier_drains WHERE policy_id=?`, policyID).Scan(&drainID); err != nil {
+		t.Fatal(err)
+	}
+	if w := post(revision); w.Code != http.StatusConflict {
+		t.Fatalf("duplicate start: %d %s", w.Code, w.Body)
+	}
+	if _, err := e.files.DB.Exec(t.Context(), `UPDATE slm_tier_drains SET state='blocked',last_error='offline' WHERE id=?`, drainID); err != nil {
+		t.Fatal(err)
+	}
+	page := e.request("GET", "/admin?tab=slm", nil, true)
+	for _, part := range []string{"Preview route", "Retry drain", "offline", "0 bytes remaining"} {
+		if !strings.Contains(page.Body.String(), part) {
+			t.Errorf("missing %q", part)
+		}
+	}
+	r = httptest.NewRequest("POST", "http://example.test"+base+"/drains/"+strconv.FormatInt(drainID, 10)+"/retry", nil)
+	r.Header.Set("Origin", "http://example.test")
+	r.AddCookie(e.cookie)
+	w = httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("retry: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestSLMAdminTierSourceMigrationRequiresCurrentConfirmation(t *testing.T) {
+	e := browserServer(t, "")
+	if err := e.users.Update(t.Context(), e.user.ID, "Alice", "", true, false, -1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.files.DB.Exec(t.Context(), `INSERT INTO storages (id,kind,config,slm_only) VALUES (96,'local','{}',TRUE)`); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "http://example.test/api/admin/slm/policies", strings.NewReader(`{"action":"tier","source_scope":"storage","storage_id":1,"destinations":[{"storage_id":96,"priority":1,"idle_days":1}]}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", "http://example.test")
+	r.AddCookie(e.cookie)
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save tier: %d %s", w.Code, w.Body)
+	}
+	var policyID, revision int64
+	if err := e.files.DB.QueryRow(t.Context(), `SELECT id,revision FROM slm_policies WHERE action='tier'`).Scan(&policyID, &revision); err != nil {
+		t.Fatal(err)
+	}
+	page := e.request("GET", "/admin?tab=slm", nil, true)
+	for _, text := range []string{"Migrate source to next tier", "Cancel", "Copies all source-resident files"} {
+		if !strings.Contains(page.Body.String(), text) {
+			t.Errorf("missing %q", text)
+		}
+	}
+	url := "/api/admin/slm/policies/" + strconv.FormatInt(policyID, 10) + "/source-migrations"
+	post := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest("POST", "http://example.test"+url, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", "http://example.test")
+		r.AddCookie(e.cookie)
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		return w
+	}
+	if w := post("confirm=cancel&policy_revision=" + strconv.FormatInt(revision, 10)); w.Code != http.StatusBadRequest {
+		t.Fatalf("cancel started migration: %d", w.Code)
+	}
+	if w := post("confirm=migrate&policy_revision=" + strconv.FormatInt(revision+1, 10)); w.Code != http.StatusConflict {
+		t.Fatalf("stale start: %d", w.Code)
+	}
+	if w := post("confirm=migrate&policy_revision=" + strconv.FormatInt(revision, 10)); w.Code != http.StatusSeeOther {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+	if w := post("confirm=migrate&policy_revision=" + strconv.FormatInt(revision, 10)); w.Code != http.StatusConflict {
+		t.Fatalf("duplicate start: %d", w.Code)
+	}
+	hidden := func() bool {
+		t.Helper()
+		_, form, ok := strings.Cut(e.request("GET", "/admin?tab=slm", nil, true).Body.String(), `<form class="slm-source-migration"`)
+		if !ok {
+			t.Fatal("no form to start a migration")
+		}
+		tag, _, _ := strings.Cut(form, ">")
+		return strings.HasSuffix(tag, " hidden")
+	}
+	for _, step := range []struct {
+		change string
+		hidden bool
+	}{
+		{`UPDATE slm_source_migrations SET last_error=''`, true}, // running
+		{`UPDATE slm_source_migrations SET state='blocked'`, true},
+		{`UPDATE slm_policies SET revision=revision+1 WHERE action='tier'`, false}, // edited since: a retry may be refused
+	} {
+		if _, err := e.files.DB.Exec(t.Context(), step.change); err != nil {
+			t.Fatal(err)
+		}
+		if got := hidden(); got != step.hidden {
+			t.Errorf("after %q the start form is hidden: %v, want %v", step.change, got, step.hidden)
 		}
 	}
 }

@@ -53,7 +53,21 @@ func TestS3Live(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	defer b.Remove(ctx, "")
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		for _, p := range []string{"d", ".ncc"} {
+			if err := b.Remove(cleanupCtx, p); err != nil {
+				t.Errorf("remove S3 test path %q: %v", p, err)
+			}
+		}
+		left, err := b.List(cleanupCtx, "")
+		if err != nil {
+			t.Errorf("verify S3 test cleanup: %v", err)
+		} else if len(left) != 0 {
+			t.Errorf("S3 test prefix still has %d entries", len(left))
+		}
+	}()
 
 	if _, err := b.Stat(ctx, "nope"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("stat missing: %v", err)

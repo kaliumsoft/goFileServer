@@ -240,7 +240,7 @@ func (w Worker) followCopy(ctx context.Context, c mirrored, found bool, label, t
 	switch {
 	case found:
 		deletedAt = 0
-		if !flatKey(c.key, c.generation) {
+		if !flatKey(c.key, prefix, c.generation) {
 			to = path.Join(prefix, label, target)
 			if !newest {
 				to = versionKey(prefix, to, c.generation)
@@ -306,7 +306,7 @@ func retargetJobs(ctx context.Context, tx *db.Tx, s sourceFile, label, target st
 	}
 	rows.Close()
 	for i, c := range jobs {
-		if flatKey(c.key, c.generation) {
+		if flatKey(c.key, c.prefix, c.generation) {
 			continue
 		}
 		if err := tx.Lock(ctx, c.dst); err != nil {
