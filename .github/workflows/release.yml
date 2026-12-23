@@ -3,8 +3,8 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: Version to release, such as 1.0.0. Empty raises the patch of the latest release.
+      tag:
+        description: Tag to release, such as 1.0.0. Empty releases the latest tag. A new tag is created on the default branch.
         required: false
         default: ""
 
@@ -17,13 +17,44 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  select:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.version.outputs.sha }}
+      previous_tag: ${{ steps.version.outputs.previous_tag }}
+      latest: ${{ steps.version.outputs.latest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select tag
+        id: version
+        env:
+          REQUESTED: ${{ inputs.tag }}
+        run: bash scripts/release-version.sh "$REQUESTED" >> "$GITHUB_OUTPUT"
+      - name: Refuse a tag that is already released
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          released=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -Fxq -- "$RELEASE_TAG" <<< "$released"; then
+            echo "::error::$RELEASE_TAG is already released. Push a newer tag or pass one."
+            exit 1
+          fi
+
+  build:
+    needs: [select]
     uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.select.outputs.sha }}
 
   release:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    needs: [build]
+    needs: [select, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -31,20 +62,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.select.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Select next version
-        id: version
-        env:
-          REQUESTED: ${{ inputs.version }}
-        run: bash scripts/release-version.sh "$REQUESTED" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
       - name: Build Linux binaries
         env:
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
-        run: bash scripts/build-release.sh "$RELEASE_TAG" "$GITHUB_SHA" dist
+          VERSION: ${{ needs.select.outputs.version }}
+          COMMIT: ${{ needs.select.outputs.sha }}
+        run: bash scripts/build-release.sh "$VERSION" "$COMMIT" dist
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Image metadata
         id: meta
@@ -52,9 +80,11 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=semver,pattern={{version}},value=${{ steps.version.outputs.tag }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ steps.version.outputs.tag }}
-            type=sha
+            type=semver,pattern={{version}},value=${{ needs.select.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.select.outputs.version }},enable=${{ needs.select.outputs.latest }}
+            type=raw,value=sha-${{ needs.select.outputs.sha }}
+          flavor: latest=${{ needs.select.outputs.latest }}
+          labels: org.opencontainers.image.revision=${{ needs.select.outputs.sha }}
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -67,8 +97,8 @@ jobs:
           context: .
           platforms: linux/amd64
           build-args: |
-            VERSION=${{ steps.version.outputs.tag }}
-            COMMIT=${{ github.sha }}
+            VERSION=${{ needs.select.outputs.version }}
+            COMMIT=${{ needs.select.outputs.sha }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -76,12 +106,15 @@ jobs:
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
-          PREVIOUS_TAG: ${{ steps.version.outputs.previous_tag }}
+          RELEASE_TAG: ${{ needs.select.outputs.tag }}
+          VERSION: ${{ needs.select.outputs.version }}
+          SHA: ${{ needs.select.outputs.sha }}
+          PREVIOUS_TAG: ${{ needs.select.outputs.previous_tag }}
+          LATEST: ${{ needs.select.outputs.latest }}
         run: |
-          range=$GITHUB_SHA
+          range=$SHA
           if [[ -n "$PREVIOUS_TAG" ]]; then
-            range="$PREVIOUS_TAG..$GITHUB_SHA"
+            range="$PREVIOUS_TAG..$SHA"
           fi
           {
             echo "## Changes"
@@ -91,11 +124,11 @@ jobs:
             echo "## Docker image"
             echo
             echo '```sh'
-            echo "docker pull ghcr.io/${GITHUB_REPOSITORY,,}:$RELEASE_TAG"
+            echo "docker pull ghcr.io/${GITHUB_REPOSITORY,,}:$VERSION"
             echo '```'
             echo
             echo "## Linux binaries"
             echo
             echo "Static builds for amd64 and arm64 are attached. Check a download with \`sha256sum --check --ignore-missing SHA256SUMS\`."
           } > notes.md
-          gh release create "$RELEASE_TAG" dist/* --title "v$RELEASE_TAG" --target "$GITHUB_SHA" --notes-file notes.md --generate-notes
+          gh release create "$RELEASE_TAG" dist/* --title "v$VERSION" --target "$SHA" --latest="$LATEST" --notes-file notes.md --generate-notes

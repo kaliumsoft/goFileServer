@@ -1,31 +1,49 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Optional: the version to release, such as 1.0.0. Without it, the patch of the highest stable tag goes up by one.
+# Selects the tag to release: release-version.sh [TAG]
+# Without TAG: the highest stable tag. A TAG that does not exist yet is created by the release on the current commit.
 requested=${1:-}
+stable='^v?((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$'
 
-latest_version=$(git tag --list |
-    sed -En 's/^v?((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$/\1/p' |
-    sort -V | tail -n 1)
+fail() {
+    echo "$1" >&2
+    exit 1
+}
 
-next_tag=0.0.0
-previous_tag=
-if [[ -n "$latest_version" ]]; then
-    patch=${latest_version##*.}
-    next_tag="${latest_version%.*}.$((patch + 1))"
-    previous_tag=$(git tag --list "$latest_version" "v$latest_version" | head -n 1)
-fi
+versions=$(git tag --list | sed -En "s/$stable/\1/p" | sort -Vu)
+highest=$(tail -n 1 <<< "$versions")
+tag_of() { git tag --list "$1" "v$1" | head -n 1; }
 
 if [[ -n "$requested" ]]; then
-    if [[ ! "$requested" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-        echo "version must look like 1.0.0" >&2
-        exit 1
-    fi
-    if [[ -n "$latest_version" && ( "$requested" == "$latest_version" || "$(printf '%s\n' "$latest_version" "$requested" | sort -V | tail -n 1)" != "$requested" ) ]]; then
-        echo "version $requested is not higher than $latest_version" >&2
-        exit 1
-    fi
-    next_tag=$requested
+    [[ "$requested" =~ $stable ]] || fail "tag must look like 1.0.0 or v1.0.0"
+    tag=$requested
+    version=${BASH_REMATCH[1]}
+else
+    [[ -n "$highest" ]] || fail "there is no release tag yet: push one or pass it"
+    version=$highest
+    tag=$(tag_of "$version")
 fi
 
-printf 'tag=%s\nprevious_tag=%s\n' "$next_tag" "$previous_tag"
+existing=$(tag_of "$version")
+if [[ -z "$existing" ]]; then
+    [[ "$(printf '%s\n' "$highest" "$version" | sort -V | tail -n 1)" == "$version" ]] || fail "new tag $tag is not higher than $highest"
+    highest=$version
+    sha=$(git rev-parse HEAD)
+else
+    [[ "$existing" == "$tag" ]] || fail "version $version already has the tag $existing"
+    sha=$(git rev-parse "refs/tags/$tag^{commit}")
+    git merge-base --is-ancestor "$sha" HEAD || fail "tag $tag is not on this branch"
+fi
+
+previous=$(printf '%s\n' "$versions" "$version" | sort -Vu | grep -Fx -B 1 -- "$version" | head -n 1)
+previous_tag=
+if [[ "$previous" != "$version" ]]; then
+    previous_tag=$(tag_of "$previous")
+fi
+latest=false
+if [[ "$version" == "$highest" ]]; then
+    latest=true
+fi
+
+printf 'tag=%s\nversion=%s\nsha=%s\nprevious_tag=%s\nlatest=%s\n' "$tag" "$version" "$sha" "$previous_tag" "$latest"
