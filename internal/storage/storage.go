@@ -6,6 +6,7 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -13,6 +14,9 @@ import (
 
 // Internal is the reserved top-level folder for versions, trash and temp files.
 const Internal = ".ncc"
+
+// ErrSourceLeft marks a failed rename whose copy at the destination is complete.
+var ErrSourceLeft = errors.New("everything was copied, but the source could not be removed completely")
 
 type Info struct {
 	Name  string

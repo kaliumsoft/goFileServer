@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"path"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -260,11 +261,19 @@ func (t *tiered) Rename(ctx context.Context, from, to string) error {
 	if err := t.makeParent(ctx, to); err != nil {
 		return err
 	}
+	// With ErrSourceLeft the copy at `to` is complete: the rows follow it as after a success, even for a gone client.
+	var left error
 	if !rows {
-		if err := t.Backend.Rename(ctx, from, to); err != nil {
+		if left = t.Backend.Rename(ctx, from, to); left != nil {
+			if !errors.Is(left, storage.ErrSourceLeft) {
+				return left
+			}
+			ctx = context.WithoutCancel(ctx)
+		}
+		if err := t.drop(ctx, to); err != nil {
 			return err
 		}
-		return t.drop(ctx, to)
+		return left
 	}
 	virtual, err := t.missing(ctx, from)
 	if err != nil {
@@ -275,8 +284,11 @@ func (t *tiered) Rename(ctx context.Context, from, to string) error {
 		if err != nil {
 			return err
 		}
-		if err := t.Backend.Rename(ctx, from, to); err != nil {
-			return err
+		if left = t.Backend.Rename(ctx, from, to); left != nil {
+			if !errors.Is(left, storage.ErrSourceLeft) {
+				return left
+			}
+			ctx = context.WithoutCancel(ctx)
 		}
 		if err := t.dropRows(ctx, stale); err != nil {
 			return err
@@ -284,14 +296,17 @@ func (t *tiered) Rename(ctx context.Context, from, to string) error {
 	}
 	if err := t.moveRows(ctx, from, to); err != nil {
 		if !virtual {
-			err = errors.Join(err, t.Backend.Rename(context.WithoutCancel(ctx), to, from))
+			if undo := t.Backend.Rename(context.WithoutCancel(ctx), to, from); undo != nil {
+				// %v: an ErrSourceLeft of the undo would tell the caller that the copy at `to` is complete
+				err = fmt.Errorf("%w; undo: %v", err, undo)
+			}
 		}
 		return err
 	}
 	if virtual {
 		return t.uncover(ctx, to)
 	}
-	return nil
+	return left
 }
 
 func (t *tiered) physicalUnreleased(ctx context.Context, p string) ([]string, error) {
@@ -521,7 +536,10 @@ func (s *Service) settleTiered(ctx context.Context, o operation) error {
 		return nil
 	}
 	if !srcGone {
-		return err
+		if isLocal(t) || o.Details.Fingerprint == "" { // a local rename cannot leave bytes at both paths
+			return nil
+		}
+		return t.finishCopied(ctx, o)
 	}
 	i, err := t.Backend.Stat(ctx, o.DstPath)
 	if errors.Is(err, fs.ErrNotExist) || err == nil && !i.IsDir {
@@ -538,6 +556,65 @@ func (s *Service) settleTiered(ctx context.Context, o operation) error {
 		return err
 	}
 	return t.moveRows(ctx, o.SrcPath, o.DstPath)
+}
+
+// finishCopied moves the rows when a rename copied everything and stopped while it deleted the source. A rename copies
+// bytes only, so without the rows the destination looks incomplete, and recovery would treat the complete copy as partial.
+func (t *tiered) finishCopied(ctx context.Context, o operation) error {
+	if ok, err := t.hasRows(ctx, o.SrcPath); err != nil || !ok {
+		return err
+	}
+	if ok, err := t.hasRows(ctx, o.DstPath); err != nil || ok {
+		return err
+	}
+	src, err := backendTree(ctx, t, o.SrcPath)
+	if err != nil || fingerprint(src) == o.Details.Fingerprint {
+		return err
+	}
+	dst, err := backendTree(ctx, t.Backend, o.DstPath)
+	if err != nil {
+		return err
+	}
+	lo, hi := subtree(o.SrcPath)
+	rows, err := t.s.DB.Query(ctx, `SELECT path, size FROM slm_tiered WHERE storage_id = ? AND path >= ? AND path < ?`, t.sid, lo, hi)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p string
+		var size int64
+		if err := rows.Scan(&p, &size); err != nil {
+			return err
+		}
+		dst.add(strings.Split(strings.TrimPrefix(p, lo), "/"), size)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	if fingerprint(dst) != o.Details.Fingerprint {
+		return nil
+	}
+	return t.moveRows(ctx, o.SrcPath, o.DstPath)
+}
+
+// add puts a moved file at names below n, as List shows it: what is on disk wins over a row.
+func (n *tree) add(names []string, size int64) {
+	i := slices.IndexFunc(n.kids, func(k tree) bool { return k.info.Name == names[0] })
+	if i < 0 {
+		i = len(n.kids)
+		n.kids = append(n.kids, tree{info: storage.Info{Name: names[0], IsDir: len(names) > 1}})
+		if len(names) == 1 {
+			n.kids[i].size = size
+			n.size += size
+		}
+	}
+	if len(names) > 1 && n.kids[i].info.IsDir {
+		before := n.kids[i].size
+		n.kids[i].add(names[1:], size)
+		n.size += n.kids[i].size - before
+	}
 }
 
 // forgetTiered drops the row of a file that was replaced on disk by something other than this server.

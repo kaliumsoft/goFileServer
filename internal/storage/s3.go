@@ -368,7 +368,10 @@ func (s *S3) Rename(ctx context.Context, from, to string) error {
 	if err := s.Copy(ctx, from, to); err != nil {
 		return err
 	}
-	return s.Remove(ctx, from)
+	if err := s.Remove(ctx, from); err != nil {
+		return errors.Join(ErrSourceLeft, err)
+	}
+	return nil
 }
 
 func openS3(config string) (Backend, error) {
