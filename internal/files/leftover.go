@@ -175,7 +175,15 @@ func (s *Service) RemoveLeftoverHome(ctx context.Context, sid int64) error {
 			if err := tx.Lock(ctx, sid); err != nil {
 				return err
 			}
-			for _, q := range []string{`DELETE FROM trash WHERE storage_id = ?`, `DELETE FROM filecache WHERE storage_id = ?`,
+			if _, err := tx.Exec(ctx, `DELETE FROM trash WHERE storage_id = ?`, sid); err != nil {
+				return err
+			}
+			// Records the versions of these files that another storage holds, for Prune to remove.
+			if err := deleteTree(ctx, tx, sid, ""); err != nil {
+				return err
+			}
+			// Records of blobs in this folder go: a removed storage cannot be opened to prune them.
+			for _, q := range []string{`DELETE FROM dropped_versions WHERE storage_id = ?`,
 				`UPDATE storages SET kind = '` + kindRemoved + `' WHERE id = ?`} {
 				if _, err := tx.Exec(ctx, q, sid); err != nil {
 					return err

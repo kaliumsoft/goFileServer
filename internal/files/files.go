@@ -464,6 +464,12 @@ func bump(ctx context.Context, tx *db.Tx, sid int64, dir string, delta int64) er
 
 func deleteTree(ctx context.Context, tx *db.Tx, sid int64, p string) error {
 	lo, hi := subtree(p)
+	// The versions rows cascade away with the files: without a record their blobs would stay on disk for good.
+	if _, err := tx.Exec(ctx, `INSERT INTO dropped_versions (storage_id, blob_path, path, dropped_at)
+		SELECT v.storage_id, v.blob_path, f.path, CAST(? AS BIGINT) FROM versions v JOIN filecache f ON f.id = v.file_id
+		WHERE f.storage_id = ? AND (f.path = ? OR (f.path >= ? AND f.path < ?))`, time.Now().Unix(), sid, p, lo, hi); err != nil {
+		return err
+	}
 	_, err := tx.Exec(ctx, `DELETE FROM filecache WHERE storage_id = ? AND (path = ? OR (path >= ? AND path < ?))`, sid, p, lo, hi)
 	return err
 }

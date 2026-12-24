@@ -332,6 +332,10 @@ func (s *Service) commitTransfer(ctx context.Context, o *operation, staged tree)
 						VALUES (?, ?, ?, ?, ?, ?, ?)`, o.Details.NewID, v.StorageID, v.BlobPath, v.Size, v.MTime, v.Checksum, v.CreatedAt); err != nil {
 						return err
 					}
+					// deleteTree above recorded it as dropped; an old record would cut short the wait after a later drop.
+					if _, err := tx.Exec(ctx, `DELETE FROM dropped_versions WHERE storage_id = ? AND blob_path = ?`, v.StorageID, v.BlobPath); err != nil {
+						return err
+					}
 				}
 			}
 		}
