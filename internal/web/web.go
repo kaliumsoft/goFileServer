@@ -188,6 +188,9 @@ func (h *Handler) home(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := r.URL.Query().Get("dir")
+	if p == "." {
+		p = ""
+	}
 	if p != "" && (!fs.ValidPath(p) || strings.ContainsAny(p, "\\\x00")) {
 		http.Error(w, "invalid folder path", http.StatusBadRequest)
 		return

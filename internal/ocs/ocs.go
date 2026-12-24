@@ -74,6 +74,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.Auth.Require(http.HandlerFunc(h.revoke)).ServeHTTP(w, r)
 	case "/apps/files_sharing/api/v1/sharees":
 		h.Auth.Require(http.HandlerFunc(h.sharees)).ServeHTTP(w, r)
+	case "/search/providers":
+		h.Auth.Require(http.HandlerFunc(h.searchProviders)).ServeHTTP(w, r)
+	case "/search/providers/files/search":
+		h.Auth.Require(http.HandlerFunc(h.searchFiles)).ServeHTTP(w, r)
 	default:
 		if rest, ok := strings.CutPrefix(route, "/apps/files_sharing/api/v1/shares"); ok && (rest == "" || rest[0] == '/') {
 			h.Auth.Require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
