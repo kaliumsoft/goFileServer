@@ -686,12 +686,14 @@ func BuildPinnedPlan(ctx context.Context, d *db.DB, p Policy, entries []files.En
 
 // populateBreakProgress summarises the delete jobs queued by BreakMirror or QueueMirrorDeletion for one policy.
 func populateBreakProgress(ctx context.Context, d *db.DB, p *Policy) error {
-	rows, err := d.Query(ctx, `SELECT action, state, COUNT(*) FROM slm_jobs WHERE policy_id=? AND action IN ('break','delete') GROUP BY action, state`, p.ID)
+	// Jobs that keep a last copy are not "pending": the page polls for as long as that number is above zero.
+	rows, err := d.Query(ctx, `SELECT action, CASE WHEN state='pending' AND last_error LIKE 'kept: %' THEN 'kept' ELSE state END, COUNT(*)
+		FROM slm_jobs WHERE policy_id=? AND action IN ('break','delete') GROUP BY 1, 2`, p.ID)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	var total, done, pending, running, failed int
+	var total, done, pending, running, failed, kept int
 	verb := "Breaking mirror"
 	for rows.Next() {
 		var action, state string
@@ -712,6 +714,8 @@ func populateBreakProgress(ctx context.Context, d *db.DB, p *Policy) error {
 			running += n
 		case "failed":
 			failed += n
+		case "kept":
+			kept += n
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -719,6 +723,9 @@ func populateBreakProgress(ctx context.Context, d *db.DB, p *Policy) error {
 	}
 	if total > 0 {
 		p.Breaking = fmt.Sprintf("%s: %d of %d copies deleted · %d pending · %d running · %d failed", verb, done, total, pending, running, failed)
+		if kept > 0 {
+			p.Breaking += fmt.Sprintf(" · %d kept because the original is missing", kept)
+		}
 	}
 	return nil
 }
