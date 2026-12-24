@@ -7,7 +7,10 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -126,6 +129,64 @@ func TestS3Live(t *testing.T) {
 	}
 	if _, err := b.Stat(ctx, "d/sub/f.txt"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// fakeS3 opens a backend on a server that answers with h.
+func fakeS3(t *testing.T, h http.HandlerFunc) *S3 {
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	b, err := NewS3(s3Config{Endpoint: strings.TrimPrefix(srv.URL, "http://"), Bucket: "photos", AccessKey: "a", SecretKey: "b", PathStyle: true, Region: "us-east-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestS3MissingBucketIsNotNotExist(t *testing.T) {
+	ctx := context.Background()
+	for name, body := range map[string]string{"NoSuchBucket": `<Error><Code>NoSuchBucket</Code></Error>`, "proxy": "404 page not found"} {
+		t.Run(name, func(t *testing.T) {
+			b := fakeS3(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				io.WriteString(w, body)
+			})
+			check := func(op string, err error) {
+				if err == nil || errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("%s: %v, want an error other than fs.ErrNotExist", op, err)
+				}
+			}
+			_, err := b.List(ctx, "")
+			check("List root", err)
+			_, err = b.List(ctx, "dir")
+			check("List dir", err)
+			_, err = b.Stat(ctx, "a")
+			check("Stat", err)
+			_, err = b.Open(ctx, "a")
+			check("Open", err)
+			check("Remove", b.Remove(ctx, "a"))
+		})
+	}
+}
+
+func TestS3MissingObjectIsNotExist(t *testing.T) {
+	ctx := context.Background()
+	b := fakeS3(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("list-type") {
+			io.WriteString(w, `<ListBucketResult></ListBucketResult>`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		io.WriteString(w, `<Error><Code>NoSuchKey</Code></Error>`)
+	})
+	if _, err := b.Stat(ctx, "a"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Stat: %v", err)
+	}
+	if _, err := b.Open(ctx, "a"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Open: %v", err)
+	}
+	if l, err := b.List(ctx, ""); err != nil || len(l) != 0 {
+		t.Errorf("List root: %+v %v", l, err)
 	}
 }
 

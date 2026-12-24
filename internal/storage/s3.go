@@ -164,7 +164,7 @@ func (s *S3) Stat(ctx context.Context, p string) (Info, error) {
 	defer cancel()
 	for o := range s.c.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: k + "/", MaxKeys: 1}) {
 		if o.Err != nil {
-			return Info{}, s3Err(o.Err)
+			return Info{}, o.Err
 		}
 		return Info{Name: path.Base(k), IsDir: true, MTime: o.LastModified}, nil
 	}
@@ -185,7 +185,7 @@ func (s *S3) List(ctx context.Context, dir string) ([]Info, error) {
 	var out []Info
 	for o := range s.c.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: pre, WithMetadata: true}) {
 		if o.Err != nil {
-			return nil, s3Err(o.Err)
+			return nil, o.Err
 		}
 		if o.Key == pre {
 			continue // the dir's own marker
@@ -218,13 +218,27 @@ func (s *S3) Open(ctx context.Context, p string) (io.ReadSeekCloser, error) {
 	}
 	o, err := s.c.GetObject(ctx, s.bucket, k, minio.GetObjectOptions{})
 	if err != nil {
-		return nil, s3Err(err)
+		if s3Err(err) == fs.ErrNotExist {
+			return nil, s.missing(ctx, p)
+		}
+		return nil, err
 	}
 	if _, err := o.Stat(); err != nil { // GetObject is lazy; surface NoSuchKey now
 		o.Close()
-		return nil, s3Err(err)
+		if s3Err(err) == fs.ErrNotExist {
+			return nil, s.missing(ctx, p)
+		}
+		return nil, err
 	}
 	return o, nil
+}
+
+// missing tells a missing object from a missing bucket, which a bodyless 404 cannot: only the listing in Stat can.
+func (s *S3) missing(ctx context.Context, p string) error {
+	if _, err := s.Stat(ctx, p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return fs.ErrNotExist
 }
 
 func (s *S3) Write(ctx context.Context, p string, r io.Reader, size int64, mtime time.Time) (Info, error) {
@@ -271,7 +285,7 @@ func (s *S3) keysUnder(ctx context.Context, p string) ([]string, error) {
 	pre, _ := s.dirPrefix(p)
 	for o := range s.c.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: pre, Recursive: true}) {
 		if o.Err != nil {
-			return nil, s3Err(o.Err)
+			return nil, o.Err
 		}
 		keys = append(keys, o.Key)
 	}
