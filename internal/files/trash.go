@@ -37,7 +37,7 @@ func (s *Service) Trash(ctx context.Context, e *Entry, ownerID int64, viewPath s
 	ctx = context.WithoutCancel(ctx) // a client that disconnects now must not leave the item between folder and trash
 	if err := be.Rename(ctx, e.Path, o.DstPath); err != nil {
 		// Keep the intent: a backend may have copied bytes before a failed delete.
-		return nil, err
+		return nil, s.forgetUnmoved(ctx, be, o, err)
 	}
 	if err := s.finishOrUndo(ctx, be, o, s.finishTrash); err != nil {
 		return nil, err
@@ -107,6 +107,24 @@ func (s *Service) finishOrUndo(ctx context.Context, be storage.Backend, o operat
 		return errors.Join(err, uerr)
 	}
 	return errors.Join(err, s.forgetOperation(ctx, o))
+}
+
+// forgetUnmoved drops the journal row of a failed trash or restore rename when nothing has moved: a local rename is one
+// step. Any doubt keeps the row for Recover. It returns cause, the error of the rename.
+func (s *Service) forgetUnmoved(ctx context.Context, be storage.Backend, o operation, cause error) error {
+	if _, local := be.(*storage.Local); !local {
+		return cause
+	}
+	if _, err := be.Stat(ctx, o.SrcPath); err != nil {
+		return cause
+	}
+	if _, err := be.Stat(ctx, o.DstPath); !errors.Is(err, fs.ErrNotExist) {
+		return cause
+	}
+	if err := s.forgetOperation(ctx, o); err != nil {
+		return errors.Join(cause, err)
+	}
+	return cause
 }
 
 func addTrash(ctx context.Context, tx *db.Tx, o operation, e *Entry, deletedAt int64) error {
@@ -201,7 +219,7 @@ func (s *Service) restoreTrash(ctx context.Context, ownerID int64, t *TrashEntry
 	}
 	ctx = context.WithoutCancel(ctx) // as in Trash
 	if err := be.Rename(ctx, o.SrcPath, o.DstPath); err != nil {
-		return nil, err
+		return nil, s.forgetUnmoved(ctx, be, o, err)
 	}
 	if err := s.finishOrUndo(ctx, be, o, s.finishRestore); err != nil {
 		return nil, err
