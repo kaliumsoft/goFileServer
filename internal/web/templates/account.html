@@ -36,7 +36,7 @@
   {{else if eq .Tab "password"}}
 <section class="account-section" aria-label="Change password">
     <h2>Change password</h2>
-    <p class="muted">Use 10 to 72 characters. Other browsers are signed out; app passwords keep working.</p>
+    <p class="muted">Use 10 to 72 characters. Other browsers are signed out and all app passwords are revoked.</p>
     <form method="post" action="{{.BasePath}}/account/password">
       <div class="form-grid">
       <div class="field"><label for="current">Current password</label><input id="current" name="current" type="password" autocomplete="current-password" required></div>
@@ -50,11 +50,20 @@
 <section class="account-section" aria-label="App passwords">
   <h2>App passwords</h2>
   <p class="muted">Desktop and mobile clients sign in with these. Revoking one signs that client out.</p>
+  {{if .NewToken}}<p class="muted">Enter these in your client. The app password is shown only once, so copy it now.</p>
+  <div class="form-grid">
+    <div class="field"><label for="new-app-user">User name</label><input id="new-app-user" value="{{.User.Username}}" readonly></div>
+    <div class="field"><label for="new-app-password">New app password</label><input id="new-app-password" value="{{.NewToken}}" readonly autocomplete="off" spellcheck="false"></div>
+  </div>{{end}}
   {{if .AppPasswords}}<div class="table-wrap"><table class="file-table"><thead><tr><th scope="col">Name</th><th scope="col">Created · UTC</th><th scope="col">Last used · UTC</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>
   {{range .AppPasswords}}<tr><td>{{.Name}}</td><td class="file-meta">{{.Created}}</td><td class="file-meta">{{.Used}}</td>
     <td class="row-actions"><form method="post" action="{{$.BasePath}}/account/apppasswords/{{.ID}}/revoke"><button class="quiet" type="submit" aria-label="Revoke {{.Name}}">Revoke</button></form></td></tr>{{end}}
   </tbody></table></div>
-  {{else}}<p class="muted">No app passwords yet. Clients that sign in with the desktop app appear here.</p>{{end}}
+  {{else}}<p class="muted">No app passwords yet. Create one below. Clients that sign in through the browser also appear here.</p>{{end}}
+  <form method="post" action="{{.BasePath}}/account/apppasswords" class="app-password">
+    <div class="field"><label for="app-name">App password name</label><input id="app-name" name="name" value="gofileserver-sync" maxlength="200"></div>
+    <button class="secondary" type="submit">Create app password</button>
+  </form>
 </section>
 
 {{else if eq .Tab "sessions"}}
