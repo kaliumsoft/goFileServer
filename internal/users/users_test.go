@@ -3,6 +3,7 @@ package users
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -245,3 +246,30 @@ func TestAdminDeleteRevokeRename(t *testing.T) {
 }
 
 func TestMain(m *testing.M) { dbtest.Main(m) }
+
+// One unusable group name from the provider must not lock the user out, and must not be trimmed into another group.
+func TestOIDCSkipsInvalidGroupNames(t *testing.T) {
+	s, ctx := testService(t)
+	if _, err := s.CreateGroup(ctx, "Finance"); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"good", "Finance ", strings.Repeat("x", 129)}
+	u, err := s.ProvisionOIDC(ctx, "provider-a", "subject", OIDCProfile{Username: "alice"}, names, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names[1] != "Finance " || len(names) != 3 {
+		t.Fatalf("caller's slice changed: %q", names)
+	}
+	groups, err := s.Memberships(ctx, u.ID)
+	if err != nil || len(groups) != 1 || groups[0].Name != "good" {
+		t.Fatalf("memberships: %+v, %v", groups, err)
+	}
+	if _, err = s.ProvisionOIDC(ctx, "provider-a", "subject", OIDCProfile{Username: "alice"}, []string{"Finance "}, false); err != nil {
+		t.Fatal(err)
+	}
+	groups, err = s.Memberships(ctx, u.ID)
+	if err != nil || len(groups) != 0 {
+		t.Fatalf("earlier grant kept: %+v, %v", groups, err)
+	}
+}
