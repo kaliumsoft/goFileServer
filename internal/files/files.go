@@ -373,6 +373,31 @@ func (s *Service) ByID(ctx context.Context, id int64) (*Entry, error) {
 	return scanEntry(s.DB.QueryRow(ctx, `SELECT `+cols+` FROM filecache WHERE id = ?`, id))
 }
 
+// ByIDs is ByID for many files in one query; an ID without a row is left out of the map.
+func (s *Service) ByIDs(ctx context.Context, ids []int64) (map[int64]*Entry, error) {
+	out := make(map[int64]*Entry, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := s.DB.Query(ctx, `SELECT `+cols+` FROM filecache WHERE id IN (?`+strings.Repeat(", ?", len(ids)-1)+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		e, err := scanEntry(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[e.ID] = e
+	}
+	return out, rows.Err()
+}
+
 // internal reports whether p is inside the storage's reserved folder.
 func internal(p string) bool {
 	return p == storage.Internal || strings.HasPrefix(p, storage.Internal+"/")
