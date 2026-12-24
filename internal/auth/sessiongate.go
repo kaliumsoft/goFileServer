@@ -33,7 +33,7 @@ func (a *Auth) SessionGate(next http.Handler) http.Handler {
 // checkFailed logs why a sign-in or session check could not be answered, and returns ErrUnavailable.
 // A cancelled request shows here with how long it had been waiting.
 func (a *Auth) checkFailed(r *http.Request, what string, start time.Time, err error) error {
-	slog.Warn(what+" check failed", "err", err, "cause", context.Cause(r.Context()), "after", time.Since(start),
+	slog.WarnContext(r.Context(), what+" check failed", "err", err, "cause", context.Cause(r.Context()), "after", time.Since(start),
 		"method", r.Method, "ip", a.ClientIP(r))
 	return ErrUnavailable
 }

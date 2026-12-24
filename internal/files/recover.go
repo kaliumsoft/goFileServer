@@ -142,7 +142,7 @@ func (s *Service) recoverOperation(ctx context.Context, o operation) error {
 				return err
 			}
 			if keep {
-				slog.Warn("interrupted move: the source path is in use again and is kept", "operation", o.ID, "storage", o.SrcSID, "path", o.SrcPath)
+				slog.WarnContext(ctx, "interrupted move: the source path is in use again and is kept", "operation", o.ID, "storage", o.SrcSID, "path", o.SrcPath)
 			}
 		}
 		return s.cleanupTransfer(ctx, o, keep)
@@ -190,7 +190,7 @@ func (s *Service) recoverTrash(ctx context.Context, be storage.Backend, o operat
 	}
 	old := o.Details.Old // nil in operations from before it was recorded
 	if cur == nil || cur.ID != o.FileID || srcExists && (local || old == nil || cur.ETag != old.ETag) {
-		slog.Warn("interrupted delete: the item is indexed again in the trash", "operation", o.ID, "storage", o.SrcSID, "path", o.SrcPath, "source_kept", srcExists)
+		slog.WarnContext(ctx, "interrupted delete: the item is indexed again in the trash", "operation", o.ID, "storage", o.SrcSID, "path", o.SrcPath, "source_kept", srcExists)
 		return s.trashUnlisted(ctx, o, moved)
 	}
 	if srcExists {
@@ -250,7 +250,7 @@ func (s *Service) recoverRestore(ctx context.Context, be storage.Backend, o oper
 			return s.finishRestore(ctx, o)
 		}
 	}
-	slog.Warn("interrupted restore: the restored item has changed and keeps its new index entry", "operation", o.ID, "storage", o.DstSID, "path", o.DstPath)
+	slog.WarnContext(ctx, "interrupted restore: the restored item has changed and keeps its new index entry", "operation", o.ID, "storage", o.DstSID, "path", o.DstPath)
 	if !t.IsDir && !cur.IsDir { // the old version history still belongs to this file
 		if _, err := s.DB.Exec(ctx, `UPDATE versions SET file_id = ? WHERE file_id = ?`, cur.ID, t.RootFileID); err != nil {
 			return err

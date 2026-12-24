@@ -64,10 +64,10 @@ func (w Worker) Run(ctx context.Context, owner string) {
 	for {
 		w.drain(ctx, owner)
 		if err := resumeDeletions(ctx, w.Queue.DB); err != nil && ctx.Err() == nil {
-			slog.Warn("resume mirror deletion", "err", err)
+			slog.WarnContext(ctx, "resume mirror deletion", "err", err)
 		}
 		if err := w.CleanupAbandoned(ctx, 24*time.Hour); err != nil && ctx.Err() == nil {
-			slog.Warn("SLM abandoned upload cleanup", "err", err)
+			slog.WarnContext(ctx, "SLM abandoned upload cleanup", "err", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -99,7 +99,7 @@ func (w Worker) fill(ctx context.Context, owner string, batch *copyBatch) (bool,
 	for len(batch.items) < copyBatchSize {
 		ok, err := w.runNext(ctx, owner, batch)
 		if err != nil && ok {
-			slog.Warn("mirror job failed; other destinations continue", "err", err)
+			slog.WarnContext(ctx, "mirror job failed; other destinations continue", "err", err)
 			continue
 		}
 		if err != nil || !ok {

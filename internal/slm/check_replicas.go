@@ -24,7 +24,7 @@ func (w Worker) checkReplicas(ctx context.Context) {
 			return
 		case <-ticker.C:
 			if err := w.checkDue(ctx); err != nil && ctx.Err() == nil {
-				slog.Warn("mirror replica check", "err", err)
+				slog.WarnContext(ctx, "mirror replica check", "err", err)
 			}
 		}
 	}
@@ -63,7 +63,7 @@ func (w Worker) warnNoGoodCopy(ctx context.Context) error {
 		WHERE EXISTS(SELECT 1 FROM slm_copies c WHERE c.generation_id=g.id AND c.role='replica' AND c.deleted_at=0)
 		AND NOT EXISTS(SELECT 1 FROM slm_copies c WHERE c.generation_id=g.id AND c.role='replica' AND c.deleted_at=0 AND c.state='verified')`).Scan(&n)
 	if err == nil && n > 0 {
-		slog.Warn("mirror files with no good copy", "files", n)
+		slog.WarnContext(ctx, "mirror files with no good copy", "files", n)
 	}
 	return err
 }
@@ -98,14 +98,14 @@ func (w Worker) sampleReplica(ctx context.Context, after int64) (int64, error) {
 		return id, w.quarantine(ctx, id, sid, key, "missing")
 	}
 	if err != nil {
-		slog.Warn("mirror replica read failed, retry next pass", "copy", id, "storage", sid, "object", key, "err", err)
+		slog.WarnContext(ctx, "mirror replica read failed, retry next pass", "copy", id, "storage", sid, "object", key, "err", err)
 		return id, nil // transient: not marked, so the next pass tries it again
 	}
 	h := sha256.New()
 	n, copyErr := io.Copy(h, f)
 	f.Close()
 	if copyErr != nil {
-		slog.Warn("mirror replica read failed, retry next pass", "copy", id, "storage", sid, "object", key, "err", copyErr)
+		slog.WarnContext(ctx, "mirror replica read failed, retry next pass", "copy", id, "storage", sid, "object", key, "err", copyErr)
 		return id, nil
 	}
 	if n != size || hex.EncodeToString(h.Sum(nil)) != want {
@@ -122,6 +122,6 @@ func (w Worker) quarantine(ctx context.Context, id, sid int64, key, reason strin
 		return err
 	}
 	n, _ := res.RowsAffected()
-	slog.Warn("mirror replica quarantined", "copy", id, "storage", sid, "object", key, "reason", reason, "rows", n)
+	slog.WarnContext(ctx, "mirror replica quarantined", "copy", id, "storage", sid, "object", key, "reason", reason, "rows", n)
 	return nil
 }

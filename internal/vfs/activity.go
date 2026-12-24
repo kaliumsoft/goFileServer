@@ -42,7 +42,7 @@ func (s *Service) note(ctx context.Context, actor *users.User, kind, viewPath st
 	for _, r := range rows {
 		if _, err := s.Files.DB.Exec(ctx, `INSERT INTO activity (user_id, actor_name, kind, path, is_dir, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
 			r.user, actor.Username, kind, r.path, isDir, time.Now().Unix()); err != nil {
-			slog.Warn("activity not recorded", "err", err)
+			slog.WarnContext(ctx, "activity not recorded", "err", err)
 		}
 	}
 }
@@ -110,7 +110,7 @@ type Notification struct {
 // notify queues a message for a user. Like note, it only logs failures.
 func (s *Service) notify(ctx context.Context, userID int64, message, link string) {
 	if _, err := s.Files.DB.Exec(ctx, `INSERT INTO notifications (user_id, message, link, created_at) VALUES (?, ?, ?, ?)`, userID, message, link, time.Now().Unix()); err != nil {
-		slog.Warn("notification not recorded", "err", err)
+		slog.WarnContext(ctx, "notification not recorded", "err", err)
 	}
 }
 

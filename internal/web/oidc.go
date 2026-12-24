@@ -17,6 +17,7 @@ import (
 
 	"ncclone/internal/auth"
 	"ncclone/internal/config"
+	"ncclone/internal/logs"
 	"ncclone/internal/users"
 )
 
@@ -67,7 +68,7 @@ func (h *Handler) reloadOIDC(ctx context.Context) {
 	all := append([]config.OIDCProvider(nil), h.OIDC...)
 	saved, err := h.Auth.Users.OIDCProviders(ctx)
 	if err != nil {
-		slog.Error("oidc providers", "err", err)
+		slog.ErrorContext(ctx, "oidc providers", "err", err)
 	}
 	for _, c := range saved {
 		if !slices.ContainsFunc(h.OIDC, func(f config.OIDCProvider) bool { return f.ID == c.ID }) {
@@ -130,7 +131,7 @@ func (h *Handler) oidcStart(w http.ResponseWriter, r *http.Request) {
 	}
 	prov, err := p.provider(r.Context())
 	if err != nil {
-		slog.Error("oidc discovery", "provider", p.cfg.ID, "err", err)
+		slog.ErrorContext(r.Context(), "oidc discovery", "provider", p.cfg.ID, "err", err)
 		h.oidcFail(w, "The sign-in service is not reachable. Try again later.", http.StatusBadGateway)
 		return
 	}
@@ -158,10 +159,12 @@ func (h *Handler) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	raw, kerr := h.KV.Take(ctx, "oidc:"+state) // single use
 	var st oidcState
 	if state == "" || cerr != nil || c.Value != state || kerr != nil || json.Unmarshal([]byte(raw), &st) != nil || st.Provider != p.cfg.ID {
+		logs.AuthEvent(ctx, slog.LevelWarn, "single sign-on refused: expired or started in another browser", "", "provider", p.cfg.ID)
 		h.oidcFail(w, "The sign-in request expired or did not start in this browser. Start again.", http.StatusBadRequest)
 		return
 	}
 	if e := r.URL.Query().Get("error"); e != "" {
+		logs.AuthEvent(ctx, slog.LevelWarn, "single sign-on refused by the identity provider", "", "provider", p.cfg.ID)
 		h.oidcFail(w, "The identity provider refused the sign-in.", http.StatusUnauthorized)
 		return
 	}
@@ -172,14 +175,14 @@ func (h *Handler) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	tok, err := h.oauthConfig(p, prov).Exchange(ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(st.Verifier))
 	if err != nil {
-		slog.Warn("oidc exchange", "provider", p.cfg.ID, "err", err)
+		logs.AuthEvent(ctx, slog.LevelWarn, "single sign-on failed", "", "provider", p.cfg.ID, "err", err)
 		h.oidcFail(w, "Sign-in could not be completed.", http.StatusUnauthorized)
 		return
 	}
 	rawID, _ := tok.Extra("id_token").(string)
 	idt, err := prov.Verifier(&oidc.Config{ClientID: p.cfg.ClientID}).Verify(ctx, rawID)
 	if err != nil || idt.Nonce != st.Nonce {
-		slog.Warn("oidc verify", "provider", p.cfg.ID, "err", err)
+		logs.AuthEvent(ctx, slog.LevelWarn, "single sign-on could not be verified", "", "provider", p.cfg.ID, "err", err)
 		h.oidcFail(w, "Sign-in could not be verified.", http.StatusUnauthorized)
 		return
 	}
@@ -192,7 +195,9 @@ func (h *Handler) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	u, err := h.Auth.Users.ProvisionOIDC(ctx, p.cfg.ID, idt.Subject, profile, groups, admin)
 	if err != nil || u.Disabled {
 		if err != nil {
-			slog.Error("oidc provision", "provider", p.cfg.ID, "err", err)
+			slog.ErrorContext(r.Context(), "oidc provision", "provider", p.cfg.ID, "err", err)
+		} else {
+			logs.AuthEvent(ctx, slog.LevelWarn, "sign-in refused: account disabled", u.Username, "provider", p.cfg.ID)
 		}
 		h.oidcFail(w, "This account cannot sign in.", http.StatusForbidden)
 		return

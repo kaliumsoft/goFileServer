@@ -2,6 +2,7 @@ package web
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"ncclone/internal/auth"
+	"ncclone/internal/logs"
 	"ncclone/internal/users"
 )
 
@@ -103,6 +105,7 @@ func (h *Handler) accountPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := h.Auth.Users.CheckPassword(r.Context(), id.User.Username, r.FormValue("current")); !ok {
 		h.Auth.Fail(r, id.User.Username)
+		logs.AuthEvent(r.Context(), slog.LevelWarn, "password change refused: wrong current password", id.User.Username)
 		h.renderAccount(w, r, id, "Current password is wrong, or this account signs in with SSO and has no password.", false, http.StatusBadRequest)
 		return
 	}

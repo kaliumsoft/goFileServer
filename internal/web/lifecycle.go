@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -55,8 +56,8 @@ func (h *Handler) trashPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // failed logs err and returns what the user may read about it (see reason).
-func failed(what string, err error) string {
-	slog.Warn("trash or version request failed", "what", what, "err", err)
+func failed(ctx context.Context, what string, err error) string {
+	slog.WarnContext(ctx, "trash or version request failed", "what", what, "err", err)
 	return what + ": " + reason(err)
 }
 
@@ -72,7 +73,7 @@ func (h *Handler) trashRestore(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := "Restored."
 	if err != nil {
-		msg = failed("Could not restore", err)
+		msg = failed(r.Context(), "Could not restore", err)
 	}
 	http.Redirect(w, r, h.basePath()+"/trash?"+url.Values{"m": {msg}}.Encode(), http.StatusSeeOther)
 }
@@ -89,7 +90,7 @@ func (h *Handler) trashPurge(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := "Deleted permanently."
 	if err != nil {
-		msg = failed("Could not delete", err)
+		msg = failed(r.Context(), "Could not delete", err)
 	}
 	http.Redirect(w, r, h.basePath()+"/trash?"+url.Values{"m": {msg}}.Encode(), http.StatusSeeOther)
 }
@@ -102,7 +103,7 @@ func (h *Handler) trashEmpty(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := "Trash emptied."
 	if err := h.FS.EmptyTrash(r.Context(), id.User); err != nil {
-		msg = failed("Could not empty the trash", err)
+		msg = failed(r.Context(), "Could not empty the trash", err)
 	} else if left, err := h.FS.TrashItems(r.Context(), id.User); err == nil && len(left) > 0 {
 		msg = "Trash emptied, except for items from someone else's folder: only its owner can delete those permanently."
 	}
@@ -148,17 +149,17 @@ func (h *Handler) versionRestore(w http.ResponseWriter, r *http.Request) {
 		err = h.FS.RestoreVersion(r.Context(), id.User, p, vid)
 	}
 	if r.Header.Get("Accept") == "application/json" { // the file list's dialog
-		versionReply(w, err)
+		versionReply(w, r, err)
 		return
 	}
 	msg := "Version restored."
 	if err != nil {
-		msg = failed("Could not restore", err)
+		msg = failed(r.Context(), "Could not restore", err)
 	}
 	http.Redirect(w, r, h.basePath()+"/versions?"+url.Values{"path": {p}, "m": {msg}}.Encode(), http.StatusSeeOther)
 }
 
-func versionReply(w http.ResponseWriter, err error) {
+func versionReply(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
@@ -167,7 +168,7 @@ func versionReply(w http.ResponseWriter, err error) {
 	case errors.Is(err, files.ErrNotExist) || errors.Is(err, files.ErrIsDir):
 		http.Error(w, "the file or version no longer exists", http.StatusNotFound)
 	default:
-		slog.Warn("file version", "err", err)
+		slog.WarnContext(r.Context(), "file version", "err", err)
 		http.Error(w, "the request failed", http.StatusInternalServerError)
 	}
 }
@@ -180,7 +181,7 @@ func (h *Handler) versionList(w http.ResponseWriter, r *http.Request) {
 	}
 	n, vs, err := h.FS.Versions(r.Context(), id.User, r.URL.Query().Get("path"))
 	if err != nil {
-		versionReply(w, err)
+		versionReply(w, r, err)
 		return
 	}
 	type row struct {
@@ -212,13 +213,13 @@ func (h *Handler) versionDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	n, err := h.FS.Stat(r.Context(), id.User, r.URL.Query().Get("path"))
 	if err != nil {
-		versionReply(w, err)
+		versionReply(w, r, err)
 		return
 	}
 	vid, _ := strconv.ParseInt(r.URL.Query().Get("version"), 10, 64)
 	f, v, err := h.FS.OpenVersion(r.Context(), id.User, n.Entry.ID, vid)
 	if err != nil {
-		versionReply(w, err)
+		versionReply(w, r, err)
 		return
 	}
 	defer f.Close()
@@ -241,5 +242,5 @@ func (h *Handler) versionDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	versionReply(w, h.FS.DeleteVersion(r.Context(), id.User, r.FormValue("path"), vid))
+	versionReply(w, r, h.FS.DeleteVersion(r.Context(), id.User, r.FormValue("path"), vid))
 }

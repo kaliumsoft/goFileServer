@@ -48,7 +48,7 @@ func cachedMirrorHealth(ctx context.Context, d *db.DB, p *Policy) error {
 				go func() {
 					defer healthRefreshing.Delete(key)
 					if err := storeHealth(context.WithoutCancel(ctx), d, key, &copied); err != nil {
-						slog.Warn("mirror health", "policy", copied.ID, "err", err)
+						slog.WarnContext(ctx, "mirror health", "policy", copied.ID, "err", err)
 					}
 				}()
 			} else if !busy {

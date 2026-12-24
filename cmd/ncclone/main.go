@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -22,6 +23,7 @@ import (
 	"ncclone/internal/db"
 	"ncclone/internal/files"
 	"ncclone/internal/kv"
+	"ncclone/internal/logs"
 	"ncclone/internal/ocs"
 	"ncclone/internal/slm"
 	"ncclone/internal/storage"
@@ -94,6 +96,10 @@ func run(cfgPath string) (err error) {
 			}
 		}
 	}()
+	// Until the configuration is read, problems go to the console in the default format.
+	if early, _, err := serverLogger(config.DefaultLogging(), os.Stderr); err == nil {
+		slog.SetDefault(early)
+	}
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return fmt.Errorf("read configuration: %w", err)
@@ -146,7 +152,7 @@ func run(cfgPath string) (err error) {
 	}
 	uploadDir := cfg.UploadTempDir()
 	srv := &http.Server{
-		Addr: cfg.Listen, Handler: logRequests(h),
+		Addr: cfg.Listen, Handler: logRequests(h, ap.clientAddr, ap.basePath),
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 		ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute,
 	}
@@ -204,6 +210,9 @@ type app struct {
 	handler http.Handler
 	kv      *kv.Store
 	files   *files.Service
+	// clientAddr and basePath are for the access log.
+	clientAddr func(*http.Request) string
+	basePath   string
 	// prune removes expired trash and old versions per the retention settings (nothing when both are 0).
 	prune func(context.Context) error
 }
@@ -227,7 +236,7 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	// Before any request: finish or roll back transfers a crash left behind. A failure is logged, not fatal, so one
 	// offline storage does not stop the other users; the unrecovered rows stay for the next start.
 	if err := fs.Recover(ctx); err != nil {
-		slog.Error("recover interrupted transfers", "err", err)
+		slog.ErrorContext(ctx, "recover interrupted transfers", "err", err)
 	}
 	us := &users.Service{DB: d, Files: fs}
 	if err := bootstrapAdmin(ctx, us); err != nil {
@@ -272,7 +281,7 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	(&web.Handler{Auth: a, KV: store, Files: fs, FS: vfsvc, OIDC: cfg.OIDC, BaseURL: cfg.BaseURL, Version: v, Commit: c, BuildDate: buildDate,
 		ThumbRetryAfter: time.Duration(cfg.Thumbnails.RetryAfterHours) * time.Hour, ThumbGiveUpAfter: time.Duration(cfg.Thumbnails.GiveUpAfterHours) * time.Hour}).Register(mux)
 
-	a2 := &app{handler: limitBodies(a.SessionGate(telemetry.WithRoute(mux))), kv: store, files: fs}
+	a2 := &app{handler: limitBodies(a.SessionGate(telemetry.WithRoute(mux))), kv: store, files: fs, clientAddr: a.ClientAddr, basePath: basePath}
 	a2.prune = func(ctx context.Context) error {
 		return errors.Join(
 			vfsvc.Prune(ctx, time.Duration(cfg.Retention.VersionDays)*24*time.Hour, time.Duration(cfg.Retention.TrashDays)*24*time.Hour),
@@ -310,7 +319,7 @@ func bootstrapAdmin(ctx context.Context, us *users.Service) error {
 	}
 	name, pass := os.Getenv("NCCLONE_ADMIN_USER"), os.Getenv("NCCLONE_ADMIN_PASSWORD")
 	if name == "" || pass == "" {
-		slog.Warn("no users yet: set NCCLONE_ADMIN_USER and NCCLONE_ADMIN_PASSWORD to create the first admin")
+		slog.WarnContext(ctx, "no users yet: set NCCLONE_ADMIN_USER and NCCLONE_ADMIN_PASSWORD to create the first admin")
 		return nil
 	}
 	if len(pass) < 10 {
@@ -318,7 +327,7 @@ func bootstrapAdmin(ctx context.Context, us *users.Service) error {
 	}
 	_, err = us.Create(ctx, name, "", "", pass, true)
 	if err == nil {
-		slog.Info("created admin user", "username", name)
+		slog.InfoContext(ctx, "created admin user", "username", name)
 	}
 	return err
 }
@@ -340,7 +349,7 @@ func janitor(ctx context.Context, store *kv.Store, uploadDir, dataDir string, pr
 // file, and removes expired trash and versions.
 func janitorTick(ctx context.Context, store *kv.Store, uploadDir, dataDir string, prune func(context.Context) error, retry func(context.Context), i int) {
 	if err := store.Sweep(ctx); err != nil && ctx.Err() == nil {
-		slog.Warn("kv sweep", "err", err)
+		slog.WarnContext(ctx, "kv sweep", "err", err)
 	}
 	dav.SweepUploads(uploadDir, 24*time.Hour)
 	retry(ctx) // unreadable folders, see files.Service.RetrySkipped
@@ -351,7 +360,7 @@ func janitorTick(ctx context.Context, store *kv.Store, uploadDir, dataDir string
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Minute) // what is left waits for the next hour
 	defer cancel()
 	if err := prune(pctx); err != nil && ctx.Err() == nil {
-		slog.Warn("retention prune", "err", err)
+		slog.WarnContext(ctx, "retention prune", "err", err)
 	}
 }
 
@@ -371,26 +380,61 @@ func limitBodies(h http.Handler) http.Handler {
 
 type statusWriter struct {
 	http.ResponseWriter
-	code int
+	code  int
+	bytes int64
 }
 
 func (s *statusWriter) WriteHeader(c int)           { s.code = c; s.ResponseWriter.WriteHeader(c) }
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
-func logRequests(h http.Handler) http.Handler {
+func (s *statusWriter) Write(p []byte) (int, error) {
+	n, err := s.ResponseWriter.Write(p)
+	s.bytes += int64(n)
+	return n, err
+}
+
+// logRequests writes one access line per request, and an error line when the server failed to answer it.
+func logRequests(h http.Handler, clientAddr func(*http.Request) string, basePath string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		// Read before the handlers run: they can change the request.
+		method, p := logs.Clip(r.Method), logs.Clip(logPath(r.URL.Path, basePath))
+		ctx, req := logs.WithRequest(r.Context(), clientAddr(r))
 		sw := &statusWriter{ResponseWriter: w, code: 200}
-		h.ServeHTTP(sw, r)
-		level := levelTrace
-		if sw.code >= 500 && sw.code != http.StatusInsufficientStorage && r.Context().Err() == nil {
-			level = slog.LevelError
-		}
-		if !slog.Default().Enabled(r.Context(), level) {
-			return
-		}
-		slog.Log(r.Context(), level, "http", "method", r.Method, "endpoint", telemetry.Endpoint(r.URL.Path),
-			"status", sw.code, "dur", time.Since(start),
-			"protocol", r.Proto, "content_length", r.ContentLength)
+		aborted := true
+		defer func() { // also when a handler panics, as an aborted download does
+			args := []any{"ip", req.IP}
+			if req.User != "" {
+				args = append(args, "user", req.User)
+			}
+			args = append(args, "method", method, "path", p, "status", sw.code, "bytes", sw.bytes, "dur", time.Since(start))
+			if aborted {
+				args = append(args, "aborted", true)
+			}
+			logs.Log(ctx, logs.Access, slog.LevelInfo, "", args...)
+			if sw.code >= 500 && sw.code != http.StatusInsufficientStorage && ctx.Err() == nil {
+				slog.ErrorContext(ctx, "request failed", "method", method, "endpoint", telemetry.Endpoint(strings.TrimPrefix(r.URL.Path, basePath)), "status", sw.code)
+			}
+		}()
+		h.ServeHTTP(sw, r.WithContext(ctx))
+		aborted = false
 	})
+}
+
+// logPath is the path as it goes to the log. It hides the tokens in public links and in the sign-in links of desktop
+// clients: whoever has such a link can use it.
+func logPath(p, basePath string) string {
+	p = path.Clean("/" + p) // the router redirects unclean paths, so they can hold a token too
+	for _, base := range []string{basePath, ""} {
+		for _, secret := range []string{"/s/", "/index.php/login/v2/flow/"} {
+			if rest, ok := strings.CutPrefix(p, base+secret); ok {
+				_, after, more := strings.Cut(rest, "/")
+				if more {
+					after = "/" + after
+				}
+				return base + secret + "***" + after
+			}
+		}
+	}
+	return p
 }

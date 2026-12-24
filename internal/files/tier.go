@@ -215,7 +215,7 @@ func (t *tiered) Write(ctx context.Context, p string, r io.Reader, size int64, m
 	}
 	if err := t.drop(context.WithoutCancel(ctx), p); err != nil {
 		// The new bytes are saved and win over the row.
-		slog.Warn("replaced file still has its tier entry", "storage", t.sid, "path", p, "err", err)
+		slog.WarnContext(ctx, "replaced file still has its tier entry", "storage", t.sid, "path", p, "err", err)
 	}
 	return i, nil
 }

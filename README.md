@@ -85,20 +85,38 @@ logging:
 ```
 
 Each output accepts `text` (key=value) or `json` (one object per line). Omitted formats default to text.
-Each level includes the levels above it in this table.
+Every line starts with its type, so `grep '^type=access'` or `jq 'select(.type=="access")'` finds one kind:
+
+| Type | Lines |
+| --- | --- |
+| `app` | Start and stop, jobs, mirrors, cleanup and warnings |
+| `access` | One line per web, WebDAV or API request, at INFO: address, user, method, path, status, bytes sent and duration |
+| `error` | Everything at ERROR, including one line for each request that failed with a server error |
+| `auth` | Sign-in, sign-out, wrong passwords, blocked attempts and refused public links, with the client address |
+
+```text
+type=access time=2026-12-23T21:10:04.120Z level=INFO req=7f3a91c2d4e5b607 ip=192.0.2.7 user=alice method=PUT path=/remote.php/dav/files/alice/a.txt status=201 bytes=0 dur=38ms
+{"type":"access","time":"2026-12-23T21:10:04.120Z","level":"INFO","req":"7f3a91c2d4e5b607","ip":"192.0.2.7","user":"alice","method":"PUT","path":"/remote.php/dav/files/alice/a.txt","status":201,"bytes":0,"dur_ms":38}
+```
+
+`req` is the same on lines that belong to one request. `types: [app, error, auth]` keeps requests off an output; no `types` means all.
+A client that signs in with each request, such as a sync client, has a user on its access lines and no `auth` line for success.
+Access lines need level `info` or lower. Each level includes the levels above it in this table.
 
 | Minimum level | Events |
 | --- | --- |
-| ERROR | Server startup or shutdown fails, recovery fails, HTTP server failures |
-| WARN | A retry or fallback is needed, a replica is quarantined, cleanup fails |
-| INFO | Server starts or stops, an admin is created, a rescan finishes, a missing file is restored |
+| ERROR | Server startup or shutdown fails, recovery fails, a request or the HTTP server fails |
+| WARN | A retry or fallback is needed, a sign-in fails, a replica is quarantined, cleanup fails |
+| INFO | Requests, sign-ins, server starts or stops, a rescan finishes, a missing file is restored |
 | DEBUG | Routine mirror jobs, replica reads, file changes and client cancellations. `debugf` is an alias for `debug`. |
-| TRACE | Individual HTTP requests with method, endpoint category, status, duration, protocol and declared body length |
+| TRACE | Accepted for older configurations. It adds nothing to DEBUG now: requests are access lines. |
 
 Use a private directory outside served storage. Create it first and make it writable by the server.
 Relative paths use the process working directory. New files use mode 0600 on Unix. Existing permissions stay unchanged.
-Logs can include usernames, IPs, file names and errors. Limit access and arrange external rotation.
-Restart after renaming a log file. TRACE is independent of OpenTelemetry.
+Logs include usernames, IPs, file names and errors. A name typed at sign-in is logged, even if it was a password typed in the wrong field.
+Passwords, cookies, query strings and the tokens in public links and client sign-in links are not logged.
+Sync clients cause many access lines. Limit access and arrange external rotation.
+Restart after renaming a log file.
 
 Invalid levels or formats, no enabled output, or failure to open the file stop startup with an error on stderr.
 If a later write fails, the server reports the first failure on stderr and keeps trying the file.

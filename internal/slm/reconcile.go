@@ -21,7 +21,7 @@ func (w Worker) reconcile(ctx context.Context) {
 		policies, err := liveMirrors(ctx, w.Queue.DB)
 		if err != nil {
 			if ctx.Err() == nil { // not a failure: the server is stopping
-				slog.Warn("list mirror policies", "err", err)
+				slog.WarnContext(ctx, "list mirror policies", "err", err)
 			}
 		}
 		for _, p := range policies {
@@ -31,9 +31,9 @@ func (w Worker) reconcile(ctx context.Context) {
 					if errors.Is(err, sql.ErrNoRows) {
 						break
 					}
-					slog.Warn("mirror scan", "policy", p.ID, "err", err)
+					slog.WarnContext(ctx, "mirror scan", "policy", p.ID, "err", err)
 					if _, saveErr := w.Queue.DB.Exec(ctx, "UPDATE slm_policies SET scan_error=? WHERE id=? AND approved_revision=?", err.Error(), p.ID, p.Revision); saveErr != nil {
-						slog.Warn("record mirror error", "err", saveErr)
+						slog.WarnContext(ctx, "record mirror error", "err", saveErr)
 					}
 					break
 				}
@@ -46,13 +46,13 @@ func (w Worker) reconcile(ctx context.Context) {
 			if p.AutoRecover && pass%10 == 1 {
 				if err := recoverMissing(ctx, w, p); err != nil {
 					if ctx.Err() == nil { // not a failure: the server is stopping
-						slog.Warn("auto-recover", "policy", p.ID, "err", err)
+						slog.WarnContext(ctx, "auto-recover", "policy", p.ID, "err", err)
 					}
 				}
 			}
 		}
 		if err := w.tier(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("tier pass", "err", err)
+			slog.WarnContext(ctx, "tier pass", "err", err)
 		}
 		select {
 		case <-ctx.Done():

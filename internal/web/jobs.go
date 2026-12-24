@@ -132,7 +132,7 @@ func (h *Handler) jobStart(w http.ResponseWriter, r *http.Request) {
 func (s *jobSet) run(base context.Context, fs *vfs.Service, u *users.User, j *job, paths []string, conflict string, res *vfs.Reservation) {
 	defer func() {
 		if p := recover(); p != nil {
-			slog.Error("transfer job panicked", "id", j.ID, "op", j.Op, "panic", p)
+			slog.ErrorContext(base, "transfer job panicked", "id", j.ID, "op", j.Op, "panic", p)
 			s.update(j, func() {
 				j.Current, j.ended = "", time.Now()
 				j.State, j.Error = "failed", "failed unexpectedly (see the server log)"
@@ -199,7 +199,7 @@ func (s *jobSet) run(base context.Context, fs *vfs.Service, u *users.User, j *jo
 			break // cancelled: the half-copied item was rolled back by the file layer
 		}
 		if err != nil {
-			slog.Warn("transfer job item failed", "op", j.Op, "err", err)
+			slog.WarnContext(base, "transfer job item failed", "op", j.Op, "err", err)
 			errs = append(errs, path.Base(p)+": "+reason(err))
 		}
 		s.update(j, func() { j.Done++ })

@@ -81,7 +81,7 @@ func removeBlob(ctx context.Context, be storage.Backend, p string) {
 			return
 		}
 	}
-	slog.Warn("blob not removed", "path", p, "err", err)
+	slog.WarnContext(ctx, "blob not removed", "path", p, "err", err)
 }
 
 func (s *Service) removeVersion(ctx context.Context, v Version) error {

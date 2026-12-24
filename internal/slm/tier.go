@@ -407,7 +407,7 @@ func (w Worker) dropTierObject(ctx context.Context, id, sid int64, key string) e
 	if _, err := d.Exec(ctx, `DELETE FROM slm_copies WHERE id = ? AND state = 'deleting'`, id); err != nil {
 		return err
 	}
-	slog.Debug("unused tier object removed", "storage", sid, "object", key)
+	slog.DebugContext(ctx, "unused tier object removed", "storage", sid, "object", key)
 	return nil
 }
 

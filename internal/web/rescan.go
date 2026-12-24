@@ -62,7 +62,7 @@ func (h *Handler) mountRescanAll(r *http.Request) error {
 	go func() {
 		defer func() {
 			if p := recover(); p != nil {
-				slog.Error("rescan all mounts panicked", "panic", p)
+				slog.ErrorContext(r.Context(), "rescan all mounts panicked", "panic", p)
 				s.set("Failed, see the server log")
 			}
 		}()
@@ -73,11 +73,11 @@ func (h *Handler) mountRescanAll(r *http.Request) error {
 			s.at = at
 		})
 		if err != nil {
-			slog.Warn("rescan all mounts", "folders", n, "err", err)
+			slog.WarnContext(r.Context(), "rescan all mounts", "folders", n, "err", err)
 			s.set(fmt.Sprintf("Failed after %d folders: %v", n, err))
 			return
 		}
-		slog.Info("rescan all mounts finished", "folders", n)
+		slog.InfoContext(r.Context(), "rescan all mounts finished", "folders", n)
 		s.set(fmt.Sprintf("Finished, folders read: %d", n))
 	}()
 	return nil

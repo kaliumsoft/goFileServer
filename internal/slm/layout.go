@@ -142,7 +142,7 @@ func moveObject(ctx context.Context, d *db.DB, dst storage.Backend, from, to str
 		return err
 	}
 	if err := dst.Remove(ctx, from); err != nil {
-		slog.Warn("mirror object left at its old name", "object", from, "moved_to", to, "err", err)
+		slog.WarnContext(ctx, "mirror object left at its old name", "object", from, "moved_to", to, "err", err)
 	}
 	return nil
 }

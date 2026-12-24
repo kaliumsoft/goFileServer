@@ -88,7 +88,7 @@ func watchTree(ctx context.Context, watch *fsnotify.Watcher, root string) {
 		return watch.Add(name)
 	})
 	if err != nil && ctx.Err() == nil && !errors.Is(err, fs.ErrNotExist) {
-		slog.Warn("mirror directory watch", "path", root, "err", err)
+		slog.WarnContext(ctx, "mirror directory watch", "path", root, "err", err)
 	}
 }
 
@@ -106,7 +106,7 @@ func (w Worker) watchLocal(ctx context.Context) {
 	refresh := func() {
 		next, err := w.localSources(ctx)
 		if err != nil {
-			slog.Warn("mirror watch sources", "err", err)
+			slog.WarnContext(ctx, "mirror watch sources", "err", err)
 			return
 		}
 		if maps.Equal(next, roots) {
@@ -114,7 +114,7 @@ func (w Worker) watchLocal(ctx context.Context) {
 		}
 		replacement, err := fsnotify.NewWatcher()
 		if err != nil {
-			slog.Warn("mirror watcher", "err", err)
+			slog.WarnContext(ctx, "mirror watcher", "err", err)
 			return
 		}
 		if watch != nil {
@@ -150,7 +150,7 @@ func (w Worker) watchLocal(ctx context.Context) {
 			if !ok {
 				return
 			}
-			slog.Warn("mirror filesystem events", "err", err)
+			slog.WarnContext(ctx, "mirror filesystem events", "err", err)
 		case event, ok := <-events:
 			if !ok {
 				return
@@ -199,7 +199,7 @@ func (w Worker) watchLocal(ctx context.Context) {
 				c.Directory = err == nil && info.IsDir()
 				if err := w.Files.RefreshLocal(ctx, c, p.written); err != nil {
 					if !errors.Is(err, files.ErrNotExist) && !errors.Is(err, fs.ErrNotExist) {
-						slog.Warn("refresh mirror source", "err", err)
+						slog.WarnContext(ctx, "refresh mirror source", "err", err)
 					}
 					continue
 				}
@@ -227,7 +227,7 @@ func (w Worker) processChanges(ctx context.Context, wake, follow chan<- struct{}
 			}
 			policies, err := liveMirrors(ctx, w.Queue.DB)
 			if err != nil {
-				slog.Warn("mirror event policies", "err", err)
+				slog.WarnContext(ctx, "mirror event policies", "err", err)
 				continue
 			}
 			for _, p := range policies {
@@ -238,7 +238,7 @@ func (w Worker) processChanges(ctx context.Context, wake, follow chan<- struct{}
 				for {
 					cursor, err = scanPage(ctx, w.Queue.DB, p, &c, cursor)
 					if err != nil {
-						slog.Warn("mirror change", "policy", p.ID, "err", err)
+						slog.WarnContext(ctx, "mirror change", "policy", p.ID, "err", err)
 						break
 					}
 					select {

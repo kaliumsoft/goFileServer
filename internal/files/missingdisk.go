@@ -44,7 +44,7 @@ func (s *Service) checkDisk(ctx context.Context, sid int64, config string) (mark
 	}
 	marker = filepath.Join(root, filepath.FromSlash(acceptEmpty))
 	if _, err := os.Lstat(marker); err == nil {
-		slog.Warn("opening an emptied storage because its marker file exists", "storage", sid, "root", root)
+		slog.WarnContext(ctx, "opening an emptied storage because its marker file exists", "storage", sid, "root", root)
 		return marker, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", err

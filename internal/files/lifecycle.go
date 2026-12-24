@@ -89,7 +89,7 @@ func (s *Service) renameInStorage(ctx context.Context, be storage.Backend, src *
 	s.changed(src.StorageID, dst, src.IsDir)
 	// The move is committed: a leftover journal row is cleaned up at the next start, so it is logged, not reported.
 	if err := s.forgetOperation(ctx, o); err != nil {
-		slog.Warn("move journal not cleared", "op", o.ID, "err", err)
+		slog.WarnContext(ctx, "move journal not cleared", "op", o.ID, "err", err)
 	}
 	e, err := s.Get(ctx, src.StorageID, dst)
 	return e, true, err
@@ -361,7 +361,7 @@ func (s *Service) rollbackTransfer(ctx context.Context, o operation) error {
 	if cur == nil || old != nil && cur.ID == old.ID && cur.ETag == old.ETag {
 		return s.rollbackOp(ctx, o, true)
 	}
-	slog.Warn("interrupted transfer: the destination is newer and is kept", "operation", o.ID, "storage", o.DstSID, "path", o.DstPath)
+	slog.WarnContext(ctx, "interrupted transfer: the destination is newer and is kept", "operation", o.ID, "storage", o.DstSID, "path", o.DstPath)
 	if old != nil {
 		be, err := s.Backend(ctx, o.DstSID)
 		if err != nil {

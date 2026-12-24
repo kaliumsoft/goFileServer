@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"ncclone/internal/kv"
+	"ncclone/internal/logs"
 	"ncclone/internal/users"
 )
 
@@ -63,8 +64,17 @@ func With(ctx context.Context, id *Identity) context.Context {
 	return context.WithValue(ctx, ctxKey{}, id)
 }
 
-// ClientIP returns the address a client is counted under. X-Forwarded-For is read only from trusted proxies.
+// ClientIP returns the address a client is counted under: one IPv6 network counts as one client.
 func (a *Auth) ClientIP(r *http.Request) string {
+	addr := a.ClientAddr(r)
+	if ip, err := netip.ParseAddr(addr); err == nil {
+		return ipKey(ip)
+	}
+	return addr
+}
+
+// ClientAddr returns the full address of the client, for logs. X-Forwarded-For is read only from trusted proxies.
+func (a *Auth) ClientAddr(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
@@ -74,7 +84,7 @@ func (a *Auth) ClientIP(r *http.Request) string {
 		return host
 	}
 	if !a.trusted(ip) {
-		return ipKey(ip)
+		return ip.Unmap().String()
 	}
 	// Each proxy appends the address it received from, so the list runs client first. Walk it from the right, past
 	// trusted proxies: the first other address is the client. Stop at anything unparsable. Proxies may send one
@@ -91,7 +101,7 @@ func (a *Auth) ClientIP(r *http.Request) string {
 			break
 		}
 	}
-	return ipKey(client)
+	return client.Unmap().String()
 }
 
 func (a *Auth) trusted(ip netip.Addr) bool {
@@ -124,6 +134,7 @@ func kvFailed(err error) {
 // FailLink / LinkThrottled count bad public-link tokens and passwords in their own bucket, so
 // hammering /s/... from an IP cannot lock that IP out of normal logins.
 func (a *Auth) FailLink(r *http.Request) {
+	logs.AuthEvent(r.Context(), slog.LevelWarn, "public link refused", "")
 	if _, err := a.KV.Incr(r.Context(), "lfail:"+a.ClientIP(r), failWindow); err != nil {
 		kvFailed(err)
 	}
@@ -250,8 +261,13 @@ func (a *Auth) Fail(r *http.Request, name string) {
 }
 
 // Authenticate checks Basic credentials, then the session cookie.
-func (a *Auth) Authenticate(r *http.Request) (*Identity, error) {
+func (a *Auth) Authenticate(r *http.Request) (id *Identity, err error) {
 	ctx := r.Context()
+	defer func() {
+		if err == nil {
+			logs.SetUser(ctx, id.User.Username)
+		}
+	}()
 	if name, pass, ok := r.BasicAuth(); ok {
 		// App passwords are 288-bit random tokens, so they cannot be guessed and need no throttle. Checking them
 		// first means a client with a revoked password, or a fixed new one, is not blocked by old failures.
@@ -270,6 +286,7 @@ func (a *Auth) Authenticate(r *http.Request) (*Identity, error) {
 			return nil, a.checkFailed(r, "sign-in", start, err)
 		}
 		if blocked {
+			logs.AuthEvent(ctx, slog.LevelWarn, "sign-in blocked after too many failures", name)
 			return nil, ErrThrottled
 		}
 		if u, ok := a.Users.CheckPassword(ctx, name, pass); ok {
@@ -277,6 +294,7 @@ func (a *Auth) Authenticate(r *http.Request) (*Identity, error) {
 			return &Identity{User: u}, nil
 		}
 		a.Fail(r, name)
+		logs.AuthEvent(ctx, slog.LevelWarn, "sign-in failed", name)
 		return nil, ErrNoAuth
 	}
 	if id, ok := ctx.Value(gateKey{}).(*Identity); ok {
@@ -362,7 +380,7 @@ func RandomToken() string {
 // computer) ends first, so it does not stay valid for its full lifetime.
 func (a *Auth) StartSession(w http.ResponseWriter, r *http.Request, u *users.User) error {
 	if err := a.dropSession(r); err != nil {
-		slog.Warn("sign-in: previous session not deleted", "err", err) // the new sign-in still goes ahead
+		slog.WarnContext(r.Context(), "sign-in: previous session not deleted", "err", err) // the new sign-in still goes ahead
 	}
 	tok := RandomToken()
 	if err := a.recordSession(r, tok, u); err != nil {
@@ -376,6 +394,8 @@ func (a *Auth) StartSession(w http.ResponseWriter, r *http.Request, u *users.Use
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: tok, Path: "/", MaxAge: int(sessionTTL.Seconds()),
 		HttpOnly: true, Secure: a.Secure, SameSite: http.SameSiteLaxMode})
+	logs.SetUser(r.Context(), u.Username)
+	logs.AuthEvent(r.Context(), slog.LevelInfo, "signed in", u.Username)
 	return nil
 }
 
@@ -392,9 +412,10 @@ func (a *Auth) dropSession(r *http.Request) error {
 // EndSession signs out. The cookie stays if the session row could not be deleted, so the client can retry.
 func (a *Auth) EndSession(w http.ResponseWriter, r *http.Request) {
 	if err := a.dropSession(r); err != nil {
-		slog.Error("sign-out: session not deleted", "err", err)
+		slog.ErrorContext(r.Context(), "sign-out: session not deleted", "err", err)
 		http.Error(w, "sign-out failed, try again", http.StatusInternalServerError)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: a.Secure})
+	logs.AuthEvent(r.Context(), slog.LevelInfo, "signed out", "")
 }

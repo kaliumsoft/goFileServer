@@ -210,7 +210,7 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 			// Usernames are a safe charset that cannot start with '.', so this stays inside the storage.
 			r.physical = strings.ReplaceAll(r.physical, userVar, u.Username)
 			if err := s.makeUserFolder(ctx, r.sid, r.physical); err != nil {
-				slog.Warn("per-user mount skipped", "mount", r.point, "user", u.Username, "err", err)
+				slog.WarnContext(ctx, "per-user mount skipped", "mount", r.point, "user", u.Username, "err", err)
 				if add, ok := ctx.Value(mountWarningKey{}).(func(MountWarning)); ok {
 					add(MountWarning{Point: r.point, StorageID: r.sid, Err: err})
 				}

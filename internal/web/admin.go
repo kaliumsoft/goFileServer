@@ -53,7 +53,7 @@ func (h *Handler) storageAcceptEmpty(r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	slog.Warn("admin accepted empty storage", "storage", id, "marker", marker, "user", h.session(r).User.Username)
+	slog.WarnContext(r.Context(), "admin accepted empty storage", "storage", id, "marker", marker, "user", h.session(r).User.Username)
 	return nil
 }
 
@@ -66,7 +66,7 @@ func (h *Handler) leftoverDelete(r *http.Request) error {
 	if err := h.FS.Files.RemoveLeftoverHome(r.Context(), id); err != nil {
 		return err
 	}
-	slog.Warn("admin removed the home of a deleted account", "storage", id, "user", h.session(r).User.Username)
+	slog.WarnContext(r.Context(), "admin removed the home of a deleted account", "storage", id, "user", h.session(r).User.Username)
 	return nil
 }
 
@@ -224,7 +224,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 	}
 	leftovers, err := h.Files.LeftoverHomes(ctx)
 	if err != nil {
-		slog.Error("list leftover homes", "err", err)
+		slog.ErrorContext(r.Context(), "list leftover homes", "err", err)
 		http.Error(w, "unavailable", http.StatusInternalServerError)
 		return
 	}

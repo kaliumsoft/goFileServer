@@ -22,6 +22,7 @@ import (
 	"ncclone/internal/config"
 	"ncclone/internal/files"
 	"ncclone/internal/kv"
+	"ncclone/internal/logs"
 	"ncclone/internal/telemetry"
 	"ncclone/internal/users"
 	"ncclone/internal/vfs"
@@ -140,6 +141,9 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	r.SetBasicAuth(r.FormValue("username"), r.FormValue("password"))
 	id, err := h.Auth.Authenticate(r)
 	if err != nil || id.AppPassword != "" { // app passwords are for clients, not browser logins
+		if err == nil {
+			logs.AuthEvent(r.Context(), slog.LevelWarn, "sign-in refused: app password used in the browser", id.User.Username)
+		}
 		msg := "Wrong username or password."
 		if err == auth.ErrThrottled {
 			msg = "Too many failed attempts. Try again later."

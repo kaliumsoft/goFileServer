@@ -43,11 +43,11 @@ func (w Worker) follower(ctx context.Context, signal <-chan struct{}) {
 			purge = true
 		}
 		if err := w.followSources(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("mirror follow sources", "err", err)
+			slog.WarnContext(ctx, "mirror follow sources", "err", err)
 		}
 		if purge {
 			if err := w.purgeDeleted(ctx); err != nil && ctx.Err() == nil {
-				slog.Warn("mirror purge deleted", "err", err)
+				slog.WarnContext(ctx, "mirror purge deleted", "err", err)
 			}
 		}
 	}
@@ -138,7 +138,7 @@ func (w Worker) sourceOnline(ctx context.Context, sid int64, seen map[int64]bool
 		}
 	}
 	if !seen[sid] {
-		slog.Warn("mirror source is empty or unreadable: deletions are not applied", "storage", sid, "err", err)
+		slog.WarnContext(ctx, "mirror source is empty or unreadable: deletions are not applied", "storage", sid, "err", err)
 	}
 	return seen[sid]
 }
@@ -258,7 +258,7 @@ func (w Worker) followCopy(ctx context.Context, c mirrored, found bool, label, t
 		if err := w.Queue.DB.InTx(ctx, func(tx *db.Tx) error { return forget(ctx, tx, c) }); err != nil {
 			return err
 		}
-		slog.Debug("mirror copy of deleted file removed", "destination_storage", c.dst, "object", c.key)
+		slog.DebugContext(ctx, "mirror copy of deleted file removed", "destination_storage", c.dst, "object", c.key)
 		return nil
 	default:
 		deletedAt = time.Now().Unix()
@@ -278,7 +278,7 @@ func (w Worker) followCopy(ctx context.Context, c mirrored, found bool, label, t
 	if err := shift(ctx, w.Queue.DB, dst, c, to, deletedAt); err != nil {
 		return err
 	}
-	slog.Debug("mirror copy followed its source", "destination_storage", c.dst, "from", c.key, "to", to, "deleted", deletedAt > 0)
+	slog.DebugContext(ctx, "mirror copy followed its source", "destination_storage", c.dst, "from", c.key, "to", to, "deleted", deletedAt > 0)
 	return nil
 }
 
@@ -467,6 +467,6 @@ func (w Worker) purge(ctx context.Context, c mirrored) error {
 	if err := dst.Remove(ctx, c.key); err != nil {
 		return err
 	}
-	slog.Debug("mirror copy of deleted file purged", "destination_storage", c.dst, "object", c.key)
+	slog.DebugContext(ctx, "mirror copy of deleted file purged", "destination_storage", c.dst, "object", c.key)
 	return w.Queue.DB.InTx(ctx, func(tx *db.Tx) error { return forget(ctx, tx, c) })
 }

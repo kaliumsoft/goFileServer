@@ -101,7 +101,7 @@ func restoreOne(ctx context.Context, w Worker, p Policy, c recoverCandidate) err
 		return nil
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
-		slog.Warn("auto-recover stat", "storage", c.sourceID, "path", c.sourcePath, "err", err)
+		slog.WarnContext(ctx, "auto-recover stat", "storage", c.sourceID, "path", c.sourcePath, "err", err)
 		return nil
 	}
 	var body io.ReadCloser
@@ -144,7 +144,7 @@ func restoreOne(ctx context.Context, w Worker, p Policy, c recoverCandidate) err
 				break
 			}
 		}
-		slog.Warn("auto-recover verification failed", "policy", p.ID, "path", c.sourcePath, "copy", c.copyID, "err", err)
+		slog.WarnContext(ctx, "auto-recover verification failed", "policy", p.ID, "path", c.sourcePath, "copy", c.copyID, "err", err)
 		if !errors.Is(err, errReplicaMismatch) && !errors.Is(err, fs.ErrNotExist) {
 			transient = true
 			continue
@@ -158,14 +158,14 @@ func restoreOne(ctx context.Context, w Worker, p Policy, c recoverCandidate) err
 		if errors.Is(err, files.ErrExist) {
 			return nil
 		}
-		slog.Warn("auto-recover write", "policy", p.ID, "path", c.sourcePath, "err", err)
+		slog.WarnContext(ctx, "auto-recover write", "policy", p.ID, "path", c.sourcePath, "err", err)
 		return nil
 	}
 	if _, err := w.Queue.DB.Exec(ctx, `INSERT INTO slm_recovery_events (policy_id, generation_id, copy_id, storage_id, path, size, sha256, recovered_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, p.ID, c.generationID, c.copyID, c.sourceID, c.sourcePath, c.size, c.sha256, time.Now().Unix()); err != nil {
 		return fmt.Errorf("record recovery of %s: %w", c.sourcePath, err)
 	}
-	slog.Info("slm auto-recover restored missing file", "policy", p.ID, "storage", c.sourceID, "path", c.sourcePath,
+	slog.InfoContext(ctx, "slm auto-recover restored missing file", "policy", p.ID, "storage", c.sourceID, "path", c.sourcePath,
 		"generation", c.generationID, "copy", c.copyID, "size", c.size, "sha256", c.sha256)
 	return nil
 }

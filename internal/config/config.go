@@ -25,14 +25,16 @@ var oidcID = regexp.MustCompile(`^[a-z0-9_-]{1,40}$`)
 
 type Logging struct {
 	Console struct {
-		Enabled bool   `yaml:"enabled"`
-		Format  string `yaml:"format"`
-		Level   string `yaml:"level"`
+		Enabled bool     `yaml:"enabled"`
+		Format  string   `yaml:"format"`
+		Level   string   `yaml:"level"`
+		Types   []string `yaml:"types"` // app, access, error, auth; empty = all
 	} `yaml:"console"`
 	File struct {
-		Path   string `yaml:"path"`
-		Format string `yaml:"format"`
-		Level  string `yaml:"level"`
+		Path   string   `yaml:"path"`
+		Format string   `yaml:"format"`
+		Level  string   `yaml:"level"`
+		Types  []string `yaml:"types"`
 	} `yaml:"file"`
 }
 
@@ -124,9 +126,15 @@ func (c *Config) UploadTempDir() string {
 	return d
 }
 
+// DefaultLogging is the logging setup without a configuration: everything from INFO up as text on the console.
+func DefaultLogging() (l Logging) {
+	l.Console.Enabled = true
+	return l
+}
+
 func Load(path string) (*Config, error) {
 	c := &Config{Listen: ":8080", DataDir: "./data"}
-	c.Logging.Console.Enabled = true
+	c.Logging = DefaultLogging()
 	if path != "" {
 		b, err := os.ReadFile(path)
 		if err != nil {

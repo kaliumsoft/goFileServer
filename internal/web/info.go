@@ -33,7 +33,7 @@ func (h *Handler) itemInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fail := func(err error) {
-		slog.Warn("item info", "err", err)
+		slog.WarnContext(r.Context(), "item info", "err", err)
 		http.Error(w, "could not read the item", http.StatusInternalServerError)
 	}
 	if err != nil {

@@ -178,7 +178,7 @@ func (s *Service) Open(ctx context.Context, sid int64, p string) (io.ReadSeekClo
 	}
 	if err == nil && !internal(p) {
 		if err := s.recordAccess(ctx, sid, p, 1); err != nil {
-			slog.Warn("record SLM access", "storage", sid, "path", p, "err", err)
+			slog.WarnContext(ctx, "record SLM access", "storage", sid, "path", p, "err", err)
 		}
 	}
 	return f, err
@@ -250,7 +250,7 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 			return nil, err
 		}
 		if data, ok := s.readCache.get(cacheKey{generation: generation, path: p}); ok {
-			slog.Debug("served from mirror replica", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "cache", true)
+			slog.DebugContext(ctx, "served from mirror replica", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "cache", true)
 			return &memoryFile{data: data}, nil
 		}
 		b, err := s.Backend(ctx, replicaStorage)
@@ -270,7 +270,7 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 				continue
 			}
 			if (expectedSize == 0 && expectedHash == "" || n == expectedSize) && (expectedHash == "" || hex.EncodeToString(hash.Sum(nil)) == expectedHash) {
-				slog.Debug("served from mirror replica", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "cache", false)
+				slog.DebugContext(ctx, "served from mirror replica", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "cache", false)
 				if !head.over {
 					f.Close()
 					s.readCache.put(cacheKey{generation: generation, path: p}, head.data)
@@ -284,7 +284,7 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 			}
 			f.Close()
 		}
-		slog.Warn("mirror replica failed verification, quarantined", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "copy", copyID)
+		slog.WarnContext(ctx, "mirror replica failed verification, quarantined", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "copy", copyID)
 		_, _ = s.DB.Exec(ctx, `UPDATE slm_copies SET state='quarantined' WHERE id=? AND object_key=? AND state='verified'`, copyID, objectKey)
 	}
 	if err := rows.Err(); err != nil {
@@ -424,7 +424,7 @@ func walkChild(ctx context.Context, be storage.Backend, cp string, i storage.Inf
 	if err == nil || skipped == nil || ctx.Err() != nil {
 		return k, err
 	}
-	slog.Warn("skipping unreadable folder, retrying later", "path", cp, "err", err)
+	slog.WarnContext(ctx, "skipping unreadable folder, retrying later", "path", cp, "err", err)
 	*skipped = append(*skipped, cp)
 	return tree{info: i}, nil
 }
@@ -591,7 +591,7 @@ func (s *Service) noteSkipped(sid int64, paths []string) {
 // without their contents, which the mirror and folder sizes would miss otherwise. Called from the background janitor.
 func (s *Service) RetrySkipped(ctx context.Context) {
 	if err := s.queueUnread(ctx); err != nil && ctx.Err() == nil {
-		slog.Warn("list folders not read yet", "err", err)
+		slog.WarnContext(ctx, "list folders not read yet", "err", err)
 	}
 	s.skipMu.Lock()
 	todo := make([]skipRef, 0, len(s.skipped))
@@ -609,7 +609,7 @@ func (s *Service) RetrySkipped(ctx context.Context) {
 			continue
 		}
 		if err != nil {
-			slog.Warn("retry unreadable folder", "path", r.path, "err", err)
+			slog.WarnContext(ctx, "retry unreadable folder", "path", r.path, "err", err)
 			continue
 		}
 		if err := s.reconcile(ctx, e); err != nil {
@@ -617,12 +617,12 @@ func (s *Service) RetrySkipped(ctx context.Context) {
 		}
 		if e.StorageMTime == unreadFolder {
 			if _, err := s.DB.Exec(ctx, `UPDATE filecache SET storage_mtime = mtime WHERE id = ?`, e.ID); err != nil {
-				slog.Warn("mark folder as read", "path", r.path, "err", err)
+				slog.WarnContext(ctx, "mark folder as read", "path", r.path, "err", err)
 				continue
 			}
 		}
 		s.forgetSkip(r)
-		slog.Info("skipped folder indexed", "path", r.path)
+		slog.InfoContext(ctx, "skipped folder indexed", "path", r.path)
 	}
 }
 
@@ -864,14 +864,14 @@ func (s *Service) hashChanged(ctx context.Context, be storage.Backend, sid int64
 	for _, f := range files {
 		sum, err := sha256File(ctx, be, f.path)
 		if err != nil {
-			slog.Warn("scan: hash of changed file failed", "storage", sid, "path", f.path, "err", err)
+			slog.WarnContext(ctx, "scan: hash of changed file failed", "storage", sid, "path", f.path, "err", err)
 			continue
 		}
 		if _, err := s.DB.Exec(ctx, `UPDATE filecache SET sha256 = ? WHERE id = ?`, sum, f.id); err != nil {
-			slog.Warn("scan: store hash of changed file failed", "storage", sid, "path", f.path, "err", err)
+			slog.WarnContext(ctx, "scan: store hash of changed file failed", "storage", sid, "path", f.path, "err", err)
 			continue
 		}
-		slog.Debug("scan: file changed on disk", "storage", sid, "path", f.path,
+		slog.DebugContext(ctx, "scan: file changed on disk", "storage", sid, "path", f.path,
 			"old_size", f.oldSize, "new_size", f.size, "old_mtime", f.oldMTime, "new_mtime", f.mtime,
 			"sha256", sum, "content_same", f.prev != "" && f.prev == sum)
 	}
@@ -984,7 +984,7 @@ func (s *Service) Put(ctx context.Context, sid int64, p string, r io.Reader, siz
 	if err == nil {
 		s.changed(sid, p, false)
 		if err := s.recordAccess(context.WithoutCancel(ctx), sid, p, 0); err != nil {
-			slog.Warn("record SLM access", "storage", sid, "path", p, "err", err)
+			slog.WarnContext(ctx, "record SLM access", "storage", sid, "path", p, "err", err)
 		}
 	}
 	if err == nil && s.Mirror != nil {
