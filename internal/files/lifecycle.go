@@ -65,10 +65,10 @@ var errCrossDevice = errors.New("rename crosses a mounted disk")
 
 // renameInStorage moves src to dst inside its storage by renaming it. The caller holds the path locks of src and
 // dst, which cover the folder's contents, so nothing inside it changes meanwhile. The tree is checked again after
-// the rename (a writer that skips the locks is caught here). The move is journaled and undone on any later failure.
+// the rename (a writer that skips the locks is caught here). The move is journaled; a later failure undoes or finishes it.
 func (s *Service) renameInStorage(ctx context.Context, be storage.Backend, src *Entry, dst string, t tree) (*Entry, bool, error) {
 	o := operation{ID: randHex(16), Kind: "move", FileID: src.ID, SrcSID: src.StorageID, SrcPath: src.Path,
-		DstSID: src.StorageID, DstPath: dst, Details: operationDetails{Fingerprint: fingerprint(t)}}
+		DstSID: src.StorageID, DstPath: dst, Details: operationDetails{Phase: "rename", Fingerprint: fingerprint(t)}}
 	end, err := s.startOperation(ctx, &o)
 	if err != nil {
 		return nil, false, err
@@ -78,15 +78,21 @@ func (s *Service) renameInStorage(ctx context.Context, be storage.Backend, src *
 		if errors.Is(err, syscall.EXDEV) { // a disk mounted inside the storage: the caller copies instead
 			return nil, false, errors.Join(errCrossDevice, s.forgetOperation(context.WithoutCancel(ctx), o))
 		}
-		return nil, false, errors.Join(err, s.forgetOperation(context.WithoutCancel(ctx), o))
+		if errors.Is(err, storage.ErrSourceLeft) {
+			return s.finishRename(ctx, be, src, o, t, err)
+		}
+		return s.repairRename(ctx, src, o, err) // an S3 rename can stop halfway
 	}
 	staged, err := verifyTree(ctx, be, dst, o.Details.Fingerprint)
 	if err == nil {
-		err = s.commitTransfer(ctx, &o, staged)
+		c := o // a commit that fails must not leave o marked as committed, which the repair would trust
+		err = s.commitTransfer(ctx, &c, staged)
 	}
 	if err != nil {
-		undo := be.Rename(context.WithoutCancel(ctx), dst, src.Path)
-		return nil, false, errors.Join(err, undo, s.forgetOperation(context.WithoutCancel(ctx), o))
+		if undo := be.Rename(context.WithoutCancel(ctx), dst, src.Path); undo != nil {
+			return s.repairRename(ctx, src, o, errors.Join(err, undo))
+		}
+		return nil, false, errors.Join(err, s.forgetOperation(context.WithoutCancel(ctx), o))
 	}
 	s.changed(src.StorageID, dst, src.IsDir)
 	// The move is committed: a leftover journal row is cleaned up at the next start, so it is logged, not reported.
@@ -95,6 +101,42 @@ func (s *Service) renameInStorage(ctx context.Context, be storage.Backend, src *
 	}
 	e, err := s.Get(ctx, src.StorageID, dst)
 	return e, true, err
+}
+
+// finishRename commits a rename that copied everything but left some of the source. The index must point to the copy
+// before a listing sees the half source and drops the history of the files that are gone there.
+func (s *Service) finishRename(ctx context.Context, be storage.Backend, src *Entry, o operation, t tree, cause error) (*Entry, bool, error) {
+	ctx = context.WithoutCancel(ctx)
+	staged, err := verifyTree(ctx, be, o.DstPath, o.Details.Fingerprint)
+	if errors.Is(err, ErrInvalid) || errors.Is(err, fs.ErrNotExist) {
+		return s.repairRename(ctx, src, o, errors.Join(cause, err))
+	}
+	if err != nil {
+		staged = t // the storage does not answer, but it copied every object
+	}
+	c := o // as in renameInStorage
+	if err := s.commitTransfer(ctx, &c, staged); err != nil {
+		return s.repairRename(ctx, src, o, errors.Join(cause, err))
+	}
+	s.changed(o.DstSID, o.DstPath, src.IsDir)
+	if err := s.cleanupTransfer(ctx, c, false); err != nil { // the next start cleans up: the row is committed
+		slog.WarnContext(ctx, "moved, but the source is not removed yet", "op", o.ID, "path", o.SrcPath, "err", errors.Join(cause, err))
+	}
+	e, err := s.Get(ctx, o.DstSID, o.DstPath)
+	return e, true, err
+}
+
+// repairRename settles a failed rename now, as a restart would, and reports success when that finished the move.
+func (s *Service) repairRename(ctx context.Context, src *Entry, o operation, cause error) (*Entry, bool, error) {
+	ctx = context.WithoutCancel(ctx)
+	rerr := s.recoverOperation(ctx, o)
+	e, err := row(ctx, s.DB, o.DstSID, o.DstPath)
+	if err != nil || e.ID != src.ID {
+		return nil, false, errors.Join(cause, rerr)
+	}
+	slog.WarnContext(ctx, "move finished after a failure", "op", o.ID, "err", errors.Join(cause, rerr))
+	s.changed(o.DstSID, o.DstPath, src.IsDir)
+	return e, true, nil
 }
 
 func (s *Service) MoveTo(ctx context.Context, src *Entry, dstSID int64, dst string, overwrite bool) (*Entry, bool, error) {
@@ -350,8 +392,9 @@ func (s *Service) commitTransfer(ctx context.Context, o *operation, staged tree)
 	})
 }
 
-// rollbackTransfer undoes a transfer at startup. An undo that failed while the server ran leaves its row, and users may
-// have saved to DstPath since: then that entry is kept, and the item the transfer had set aside returns under a new name.
+// rollbackTransfer undoes a transfer that was not committed, or finishes a rename that cannot be undone. An undo that
+// failed while the server ran leaves its row, and users may have saved to DstPath since: then that entry is kept, and
+// the item the transfer had set aside returns under a new name.
 func (s *Service) rollbackTransfer(ctx context.Context, o operation) error {
 	old := o.Details.Old
 	if o.Kind == "move" && o.SrcSID == o.DstSID && old == nil {
@@ -373,6 +416,11 @@ func (s *Service) rollbackTransfer(ctx context.Context, o operation) error {
 			s.changed(o.DstSID, o.DstPath, staged.info.IsDir)
 			// The rename already removed the source. Never delete a replacement during cleanup.
 			return s.cleanupTransfer(ctx, o, true)
+		} else if err != nil {
+			return err
+		}
+		if _, err := row(ctx, s.DB, o.DstSID, o.DstPath); errors.Is(err, ErrNotExist) {
+			return s.settleHalfRename(ctx, be, o)
 		} else if err != nil {
 			return err
 		}
@@ -401,6 +449,81 @@ func (s *Service) rollbackTransfer(ctx context.Context, o operation) error {
 		}
 	}
 	return s.rollbackOp(ctx, o, false)
+}
+
+// settleHalfRename handles a rename whose source is still there and whose destination is not indexed. On S3 a rename
+// is a copy and then a delete, so either side can be incomplete.
+func (s *Service) settleHalfRename(ctx context.Context, be storage.Backend, o operation) error {
+	src, err := backendTree(ctx, be, o.SrcPath)
+	if err != nil {
+		return err
+	}
+	local := isLocal(be)
+	if fingerprint(src) == o.Details.Fingerprint {
+		if local && o.Details.Phase == "rename" { // one step that never ran: what is at the destination is not ours
+			return s.forgetOperation(ctx, o)
+		}
+		return s.rollbackOp(ctx, o, true)
+	}
+	dst, err := backendTree(ctx, be, o.DstPath)
+	if errors.Is(err, fs.ErrNotExist) { // no copy to finish from or to remove
+		return s.rollbackOp(ctx, o, false)
+	}
+	if err != nil {
+		return err
+	}
+	if fingerprint(dst) != o.Details.Fingerprint {
+		return bothIncomplete(o)
+	}
+	if err := s.verifyRenameHashes(ctx, be, o); err != nil {
+		return err
+	}
+	keep := local
+	if !keep {
+		rest, err := restOfMove(ctx, be, o.SrcPath, src, be, o.DstPath)
+		if err != nil {
+			return err
+		}
+		keep = !rest
+	}
+	if err := s.commitTransfer(ctx, &o, dst); err != nil {
+		return err
+	}
+	s.changed(o.DstSID, o.DstPath, dst.info.IsDir)
+	if keep {
+		slog.WarnContext(ctx, "interrupted move: the source holds other data and is kept", "operation", o.ID, "storage", o.SrcSID, "path", o.SrcPath)
+	}
+	return s.cleanupTransfer(ctx, o, keep)
+}
+
+// restOfMove reports whether everything in left, the tree at sp, is also at dp with the same type, size and content:
+// only what a move had not deleted yet. It compares no dates, which would need two clocks that agree.
+func restOfMove(ctx context.Context, from storage.Backend, sp string, left tree, to storage.Backend, dp string) (bool, error) {
+	i, err := to.Stat(ctx, dp)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil || i.IsDir != left.info.IsDir {
+		return false, err
+	}
+	if !i.IsDir {
+		if i.Size != left.size {
+			return false, nil
+		}
+		a, err := sha256File(ctx, from, sp)
+		if err != nil {
+			return false, err
+		}
+		b, err := sha256File(ctx, to, dp)
+		return err == nil && a == b, err
+	}
+	for _, k := range left.kids {
+		ok, err := restOfMove(ctx, from, path.Join(sp, k.info.Name), k, to, path.Join(dp, k.info.Name))
+		if !ok || err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // Only recovery reads file contents. Older rows without a digest still use the tree check.
@@ -466,7 +589,8 @@ func (s *Service) rollbackOp(ctx context.Context, o operation, ownDst bool) erro
 }
 
 // sourceReused reports whether the source path of a committed move holds something other than the moved item's leftover.
-// The move took its index rows away, so a row there was saved or listed since. The fingerprint has only names and sizes.
+// The move took its index rows away, so a row there was saved or listed since. A tree that differs from the fingerprint
+// but holds only copies of what is at DstPath is still the leftover.
 func (s *Service) sourceReused(ctx context.Context, o operation) (bool, error) {
 	if _, err := row(ctx, s.DB, o.SrcSID, o.SrcPath); !errors.Is(err, ErrNotExist) {
 		return err == nil, err
@@ -479,7 +603,15 @@ func (s *Service) sourceReused(ctx context.Context, o operation) (bool, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
-	return err == nil && fingerprint(t) != o.Details.Fingerprint, err
+	if err != nil || fingerprint(t) == o.Details.Fingerprint {
+		return false, err
+	}
+	dst, err := s.Backend(ctx, o.DstSID)
+	if err != nil {
+		return false, err
+	}
+	rest, err := restOfMove(ctx, be, o.SrcPath, t, dst, o.DstPath)
+	return err == nil && !rest, err
 }
 
 // removeSource deletes the source of a committed move. A local source first leaves its path in one step, so a crash

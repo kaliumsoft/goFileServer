@@ -135,7 +135,7 @@ func TestRecoverHalfDoneS3RenameWithTier(t *testing.T) {
 				o.Details.Fingerprint = fingerprint(tr)
 				mustDo(t, ensureDir(ctx, be, storage.Internal+"/trash"))
 				mustDo(t, s.beginOperation(ctx, &o))
-				mustDo(t, copyBetween(ctx, tb, o.SrcPath, tb.Backend, o.DstPath))
+				mustDo(t, copyBetween(ctx, tb.Backend, o.SrcPath, tb.Backend, o.DstPath)) // S3 copies no bytes of a moved file
 				half, at := o.DstPath, o.SrcPath
 				if stopped == "delete" {
 					half, at = at, half
