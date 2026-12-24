@@ -5,43 +5,14 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"ncclone/internal/db"
 	"ncclone/internal/storage"
 )
-
-// bitFlip changes one byte while a file named name is written, as bad memory or a bad cable does.
-type bitFlip struct {
-	storage.Backend
-	name string
-}
-
-type bitFlipReader struct {
-	io.Reader
-	done bool
-}
-
-func (f *bitFlipReader) Read(p []byte) (int, error) {
-	n, err := f.Reader.Read(p)
-	if n > 0 && !f.done {
-		f.done = true
-		p[0] ^= 1
-	}
-	return n, err
-}
-
-func (b bitFlip) Write(ctx context.Context, p string, r io.Reader, size int64, m time.Time) (storage.Info, error) {
-	if path.Base(p) == b.name || b.name == "" {
-		r = &bitFlipReader{Reader: r}
-	}
-	return b.Backend.Write(ctx, p, r, size, m)
-}
 
 // opens counts the files opened for reading.
 type opens struct {
@@ -54,11 +25,12 @@ func (b opens) Open(ctx context.Context, p string) (io.ReadSeekCloser, error) {
 	return b.Backend.Open(ctx, p)
 }
 
-// cancelOnRead cancels the request while the first file is being read and counts the reads that follow.
+// cancelOnRead lets the first open (the copy) pass, cancels the request while a later one (the check) is read,
+// and counts the reads of those later opens.
 type cancelOnRead struct {
 	storage.Backend
-	cancel context.CancelFunc
-	reads  *atomic.Int64
+	cancel       context.CancelFunc
+	opens, reads *atomic.Int64
 }
 
 type cancelFile struct {
@@ -68,8 +40,8 @@ type cancelFile struct {
 
 func (b cancelOnRead) Open(ctx context.Context, p string) (io.ReadSeekCloser, error) {
 	f, err := b.Backend.Open(ctx, p)
-	if err != nil {
-		return nil, err
+	if err != nil || b.opens.Add(1) == 1 {
+		return f, err
 	}
 	return cancelFile{f, b}, nil
 }
@@ -167,9 +139,36 @@ func wantMismatch(t *testing.T, err error, name string) {
 	}
 }
 
+// moveDamaged moves src while one byte of the staged copy that matches staged (a pattern below DataDir) is changed on
+// disk, as a bad disk does. The destination stays unwrapped, so it counts as local.
+func moveDamaged(t *testing.T, s *Service, src *Entry, dstSID int64, dst string, replace bool, staged string) error {
+	t.Helper()
+	damaged := false // trackTransfer makes one progress call at a time
+	ctx := WithTransferProgress(context.Background(), func(_, _ int64, _ bool) {
+		found, _ := filepath.Glob(filepath.Join(s.DataDir, staged))
+		if damaged || len(found) != 1 {
+			return
+		}
+		damaged = true
+		b, err := os.ReadFile(found[0])
+		if err == nil {
+			b[0] ^= 1
+			err = os.WriteFile(found[0], b, 0o640)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	_, _, err := s.MoveTo(ctx, src, dstSID, dst, replace)
+	if !damaged {
+		t.Fatalf("no staged copy matched %s, so nothing was damaged; move error = %v", staged, err)
+	}
+	return err
+}
+
 func TestMoveToOtherStorageNoticesDamagedCopy(t *testing.T) {
-	for _, recorded := range []bool{true, false} {
-		t.Run(map[bool]string{true: "recorded hash", false: "no hash"}[recorded], func(t *testing.T) {
+	for _, name := range []string{"recorded hash", "no hash", "remote source"} {
+		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			s, sid, uid := lifecycleService(t)
 			putText(t, s, sid, "a.raw", "first take")
@@ -177,14 +176,15 @@ func TestMoveToOtherStorageNoticesDamagedCopy(t *testing.T) {
 			if _, err := s.DB.Exec(ctx, `INSERT INTO shares (owner_id, file_id, type, token, permissions, target_name) VALUES (?, ?, 'link', 'tok', 1, 'a.raw')`, uid, e.ID); err != nil {
 				t.Fatal(err)
 			}
-			if !recorded {
+			if name == "no hash" {
 				forgetHashes(t, s)
 			}
 			dst := otherStorage(t, s)
-			wrapBackend(t, s, dst, func(b storage.Backend) storage.Backend { return bitFlip{Backend: b} })
+			if name == "remote source" {
+				wrapBackend(t, s, sid, func(b storage.Backend) storage.Backend { return opens{b, new(atomic.Int64)} })
+			}
 
-			_, _, err := s.MoveTo(ctx, e, dst, "a.raw", false)
-			wantMismatch(t, err, "a.raw")
+			wantMismatch(t, moveDamaged(t, s, e, dst, "a.raw", false, "other/.ncc/tmp/*/new"), "a.raw")
 
 			now := entry(t, s, sid, "a.raw")
 			if now.ID != e.ID || now.ETag != e.ETag || readText(t, s, sid, "a.raw") != "good photo" {
@@ -235,9 +235,7 @@ func TestMoveFolderWithOneDamagedFile(t *testing.T) {
 		s, sid, _ := lifecycleService(t)
 		src := photoFolder(t, s, sid)
 		dst := otherStorage(t, s)
-		wrapBackend(t, s, dst, func(b storage.Backend) storage.Backend { return bitFlip{b, bad} })
-		_, _, err := s.MoveTo(ctx, src, dst, "shoot", false)
-		wantMismatch(t, err, bad)
+		wantMismatch(t, moveDamaged(t, s, src, dst, "shoot", false, "other/.ncc/tmp/*/new/sub/"+bad), bad)
 		wantPhotos(t, s, sid, "shoot")
 		if now := entry(t, s, sid, "shoot"); now.ID != src.ID || now.ETag != src.ETag {
 			t.Fatalf("source changed: %+v", now)
@@ -261,9 +259,8 @@ func TestVerifiedMoveSucceeds(t *testing.T) {
 				}
 			}
 			dst := otherStorage(t, s)
-			var srcOpens, dstOpens atomic.Int64
+			var srcOpens atomic.Int64
 			wrapBackend(t, s, sid, func(b storage.Backend) storage.Backend { return opens{b, &srcOpens} })
-			wrapBackend(t, s, dst, func(b storage.Backend) storage.Backend { return opens{b, &dstOpens} })
 			if _, _, err := s.MoveTo(ctx, src, dst, "shoot", false); err != nil {
 				t.Fatal(err)
 			}
@@ -272,8 +269,8 @@ func TestVerifiedMoveSucceeds(t *testing.T) {
 			if name != "recorded" {
 				want *= 2
 			}
-			if srcOpens.Load() != want || dstOpens.Load() != int64(len(shootFiles)) {
-				t.Fatalf("source opens %d, want %d; copy opens %d", srcOpens.Load(), want, dstOpens.Load())
+			if srcOpens.Load() != want {
+				t.Fatalf("source opens %d, want %d", srcOpens.Load(), want)
 			}
 			wantPhotos(t, s, dst, "shoot")
 			if _, err := s.Get(ctx, sid, "shoot"); !errors.Is(err, ErrNotExist) {
@@ -292,17 +289,7 @@ func TestReplacingMoveInsideLocalStorageNoticesDamagedCopy(t *testing.T) {
 			if !recorded {
 				forgetHashes(t, s)
 			}
-			// The backend stays unwrapped, so it counts as local: the staged copy is damaged on disk once written.
-			ctx := WithTransferProgress(context.Background(), func(_, _ int64, total bool) {
-				staged, _ := filepath.Glob(filepath.Join(s.DataDir, "home/test/.ncc/tmp/*/new"))
-				if !total && len(staged) == 1 {
-					if err := os.WriteFile(staged[0], []byte("good phoTo"), 0o640); err != nil {
-						t.Error(err)
-					}
-				}
-			})
-			_, _, err := s.MoveTo(ctx, src, sid, "b.raw", true)
-			wantMismatch(t, err, "a.raw")
+			wantMismatch(t, moveDamaged(t, s, src, sid, "b.raw", true, "home/test/.ncc/tmp/*/new"), "a.raw")
 			for p, want := range map[*Entry]string{src: "good photo", old: "older photo"} {
 				if now := entry(t, s, sid, p.Path); now.ID != p.ID || now.ETag != p.ETag || readText(t, s, sid, p.Path) != want {
 					t.Fatalf("%s changed: %+v", p.Path, now)
@@ -337,6 +324,7 @@ func TestVerifiedMoveOfTieredFolder(t *testing.T) {
 		}
 		check(t, s, dst, "there")
 	})
+	// The wrapper hides that the storage is local, so this covers only the copy, not the check.
 	t.Run("mounted disk", func(t *testing.T) {
 		s, sid, src := setup(t)
 		wrapBackend(t, s, sid, func(b storage.Backend) storage.Backend { return mountedAt{b, "docs"} })
@@ -345,7 +333,7 @@ func TestVerifiedMoveOfTieredFolder(t *testing.T) {
 		}
 		check(t, s, sid, "moved")
 	})
-	// The wrapper above hides that the storage is local; replacing a folder takes the same copy path on the real one.
+	// Replacing a folder takes the same copy path on the unwrapped storage, so the tiered file is checked here.
 	t.Run("replace inside storage", func(t *testing.T) {
 		s, sid, src := setup(t)
 		mkdirs(t, s, sid, "moved")
@@ -390,20 +378,43 @@ func TestMoveInsideRemoteStorageIsNotReadBack(t *testing.T) {
 	}
 }
 
+func TestMoveToRemoteStorageIsNotReadBack(t *testing.T) {
+	ctx := context.Background()
+	s, sid, _ := lifecycleService(t)
+	src := photoFolder(t, s, sid)
+	dst := otherStorage(t, s)
+	var n atomic.Int64
+	wrapBackend(t, s, dst, func(b storage.Backend) storage.Backend { return opens{b, &n} })
+	if _, _, err := s.MoveTo(ctx, src, dst, "shoot", false); err != nil {
+		t.Fatal(err)
+	}
+	if n.Load() != 0 {
+		t.Fatalf("move read back %d files", n.Load())
+	}
+	wantPhotos(t, s, dst, "shoot")
+	if _, err := s.Get(ctx, sid, "shoot"); !errors.Is(err, ErrNotExist) {
+		t.Fatalf("source still present: %v", err)
+	}
+}
+
 func TestCancelDuringMoveCheckKeepsSource(t *testing.T) {
 	s, sid, _ := lifecycleService(t)
 	text := strings.Repeat("large", storage.SmallFile)
 	src := putText(t, s, sid, "a.raw", text)
 	dst := otherStorage(t, s)
+	// A wrong recorded hash makes the check read the source again.
+	if _, err := s.DB.Exec(context.Background(), `UPDATE filecache SET sha256 = ?`, strings.Repeat("0", 64)); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var reads atomic.Int64
-	wrapBackend(t, s, dst, func(b storage.Backend) storage.Backend { return cancelOnRead{b, cancel, &reads} })
+	var n, reads atomic.Int64
+	wrapBackend(t, s, sid, func(b storage.Backend) storage.Backend { return cancelOnRead{b, cancel, &n, &reads} })
 	if _, _, err := s.MoveTo(ctx, src, dst, "a.raw", false); !errors.Is(err, context.Canceled) {
 		t.Fatalf("move error = %v", err)
 	}
-	if reads.Load() != 1 {
-		t.Fatalf("%d reads: the check went on after the cancel", reads.Load())
+	if n.Load() != 2 || reads.Load() != 1 {
+		t.Fatalf("%d opens, %d reads: the check did not stop at the cancel", n.Load(), reads.Load())
 	}
 	if readText(t, s, sid, "a.raw") != text || entry(t, s, sid, "a.raw").ID != src.ID {
 		t.Fatal("source changed")

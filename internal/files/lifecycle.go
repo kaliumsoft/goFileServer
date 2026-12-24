@@ -247,8 +247,8 @@ func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst st
 	if err == nil {
 		staged, err = verifyTree(ctx, dstBE, o.stage(), o.Details.Fingerprint)
 	}
-	// The original of a move is deleted, so bytes this server copied are read back; S3 copies inside itself.
-	if err == nil && move && (src.StorageID != dstSID || isLocal(srcBE)) {
+	// The original of a move is deleted, so a copy on a local disk is read back; an S3 write that reports no error is trusted.
+	if err == nil && move && isLocal(dstBE) {
 		err = s.verifyMoved(ctx, srcBE, dstBE, o, staged)
 	}
 	if gate.Acquire != nil {
