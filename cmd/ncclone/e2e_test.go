@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -407,6 +409,113 @@ func clientFlow(t *testing.T) {
 	}
 	e.expect(e.do("GET", "/ocs/v2.php/apps/files_sharing/api/v1/sharees?format=json&search=zzz-nobody", nil, "OCS-APIRequest", "true"), 200)
 
+	e.search()
+
 	e.expect(e.do("DELETE", "/ocs/v2.php/core/apppassword", nil, "OCS-APIRequest", "true"), 200)
 	e.expect(e.do("PROPFIND", davRoot+"/", bytes.NewReader(nil), "Depth", "0"), 401)
+}
+
+// search asks for files the way the Nextcloud desktop, Android and iOS apps do. The iOS app drops an entry that lacks
+// any of its fields, so the test decodes them all.
+func (e *env) search() {
+	t := e.t
+	t.Helper()
+	e.expect(e.do("MKCOL", davRoot+"/Find%20me", nil), 201)
+	for i, name := range []string{"Find%20me/a+b%20%26%20c.find.txt", "find1.txt", "find2.txt"} {
+		e.expect(e.do("PUT", davRoot+"/"+name, strings.NewReader("x"), "X-OC-Mtime", strconv.Itoa(1_700_000_000-i)), 201)
+	}
+	const providers = "/ocs/v2.php/search/providers"
+	var list struct {
+		OCS struct{ Data []map[string]any }
+	}
+	if err := json.Unmarshal([]byte(e.expect(e.do("GET", providers+"?format=json", nil, "OCS-APIRequest", "true"), 200)), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.OCS.Data) != 1 || list.OCS.Data[0]["id"] != "files" || list.OCS.Data[0]["name"] != "Files" || list.OCS.Data[0]["order"] == nil {
+		t.Fatalf("search providers: %v", list.OCS.Data)
+	}
+	type entry struct {
+		Title, Subline, Icon, ThumbnailURL, ResourceURL *string
+		Rounded                                         *bool
+		Attributes                                      map[string]string
+	}
+	page := func(query string) (entries []entry, more bool, cursor *int) {
+		t.Helper()
+		var res struct {
+			OCS struct {
+				Data struct {
+					Name        string
+					IsPaginated *bool
+					Cursor      *int
+					Entries     []entry
+				}
+			}
+		}
+		body := e.expect(e.do("GET", providers+"/files/search?format=json&"+query, nil, "OCS-APIRequest", "true"), 200)
+		if err := json.Unmarshal([]byte(body), &res); err != nil {
+			t.Fatal(err)
+		}
+		d := res.OCS.Data
+		if d.Name != "Files" || d.IsPaginated == nil || d.Entries == nil {
+			t.Fatalf("search answer: %s", body)
+		}
+		for _, x := range d.Entries {
+			if x.Title == nil || x.Subline == nil || x.Icon == nil || x.ThumbnailURL == nil || x.ResourceURL == nil || x.Rounded == nil {
+				t.Fatalf("search entry lacks a field: %s", body)
+			}
+		}
+		return d.Entries, *d.IsPaginated, d.Cursor
+	}
+	var paths []string
+	for query := "term=FIND&limit=3"; ; {
+		if len(paths) > 10 {
+			t.Fatalf("the pages do not end: %q", paths)
+		}
+		entries, more, cursor := page(query)
+		for _, x := range entries {
+			paths = append(paths, x.Attributes["path"])
+		}
+		if !more {
+			if cursor != nil {
+				t.Fatalf("last page has a cursor: %d", *cursor)
+			}
+			break
+		}
+		query = "term=FIND&limit=3&cursor=" + strconv.Itoa(*cursor)
+	}
+	if want := []string{"/Find me", "/Find me/a+b & c.find.txt", "/find1.txt", "/find2.txt"}; !slices.Equal(paths, want) {
+		t.Fatalf("search found %q, want %q", paths, want)
+	}
+
+	// The desktop client reads dir and scrollto from the link, and does not turn + into a space.
+	entries, _, _ := page("term=" + url.QueryEscape("a+b & c"))
+	link, err := url.Parse(*entries[0].ResourceURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := link.Query(); strings.Contains(link.RawQuery, "+") || q.Get("dir") != "Find me" || q.Get("scrollto") != "a+b & c.find.txt" || !strings.HasPrefix(link.String(), e.url+"/?") {
+		t.Fatalf("link of a file: %s", link)
+	}
+	if want := reFileID.FindStringSubmatch(e.propfind("/Find%20me/a+b%20%26%20c.find.txt", "0"))[1]; entries[0].Attributes["fileId"] != want || *entries[0].Subline != "in Find me" {
+		t.Fatalf("entry of a file: %v, want id %s", entries[0].Attributes, want)
+	}
+	entries, _, _ = page("term=find%20me")
+	if link, err = url.Parse(*entries[0].ResourceURL); err != nil || link.Query().Get("dir") != "Find me" || link.Query().Get("scrollto") != "." || *entries[0].Icon != "icon-folder" || *entries[0].Subline != "" {
+		t.Fatalf("entry of a folder: %s %v %v", link, *entries[0].Icon, err)
+	}
+	entries, _, _ = page("term=find1")
+	if link, err = url.Parse(*entries[0].ResourceURL); err != nil || link.Query().Get("dir") != "." || link.Query().Get("scrollto") != "find1.txt" {
+		t.Fatalf("link of a file in the top folder: %s %v", link, err)
+	}
+	for _, query := range []string{"", "term=", "term=%20"} {
+		e.expect(e.do("GET", providers+"/files/search?format=json&"+query, nil), 400)
+	}
+	for _, query := range []string{"term=x&limit=-1&cursor=-5", "term=x&limit=999999999999&cursor=9223372036854775807", "term=%00", "term=%ff"} {
+		page(query)
+	}
+	e.expect(e.do("GET", providers+"/mail/search?term=x", nil), 404)
+	stranger := *e
+	stranger.pass = ""
+	stranger.expect(stranger.do("GET", providers, nil), 401)
+	stranger.expect(stranger.do("GET", providers+"/files/search?term=find", nil), 401)
 }

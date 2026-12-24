@@ -15,6 +15,7 @@ Branch `devel/v1.1.0` has a large round committed on 2026-12-23 after `2544909`,
 
 ## Current state
 
+- 2026-12-23, branch `feature/unified-search` (on top of `0b890e4`, not merged): the search field of the Nextcloud desktop, Android and iOS apps and of GoFileServer Sync finds files by name (`internal/ocs/search.go`, [Compatibility surface](DESIGN.md#compatibility-surface-nextcloud-desktop-client)). `vfs.Search` reads the index once instead of listing each folder, and the web page `/search` uses it too. That page now covers all files (it stopped after 20,000 items) and lists the newest first. A mount that cannot be opened no longer empties the result. SLM-only volumes are never searched, not even for administrators. With 100,000 files in 1,000 folders a search took 60 ms on SQLite and 45 ms on PostgreSQL; the old one gave up after 1.2 seconds. Limits: files put on a disk directly are found once their folder was opened or rescanned; letters outside ASCII are compared in Go, so such a term reads more rows (0.3 seconds in that test). Accented letters match in both Unicode forms, because Macs store `é` as two characters. Links to a file in the top folder use `/?dir=.`, which gave an error 500 before. Checked with the real desktop apps 4.0.6 and 35.0.7 in a container. The Android and iOS apps were checked against their source code only. SQLite: 784 passed, 32 skipped. PostgreSQL 17: 632 passed, 25 skipped.
 - 2026-12-24. VM runs 3d3af05 with schema 048. The running checksum matched the build, the listening log showed the commit and /login returned HTTP 200. Rollback binary is ncclone-b696d64.prev-before-3d3af05.
 - 2026-12-24. Performance lets an administrator acknowledge a job failure for all admins. Schema 048 saves the failure fingerprint separately, preserving job history and counters. New attempts and request errors remain visible. Chromium checked the failure fixture at 375 px. SQLite passed 779 tests (32 skipped) and PostgreSQL passed 627 (25 skipped) across all packages, with three interrupted PostgreSQL packages rerun. VM backup before 048 is ~/ncclone-vm/ncc-before-048-1e2cfdc.dump.
 - 2026-12-24. Edit policy uses the same secondary button as Drain and retains its native disclosure behavior. Chromium showed the saved policy controls at 375 px. VM build 0abaf09 passed the login check before this change. Full suites before the label and button changes passed 779 SQLite tests (32 skipped) and 627 PostgreSQL tests (25 skipped).
@@ -236,7 +237,7 @@ NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" g
 - Later: persistent jobs, parallel S3 copies, worker settings, job metrics.
 
 ## Conventions
-- Mounts marked SLM-only are hidden from non-admins; SLM mirror policies can target only those.
+- Mounts marked SLM-only are hidden from non-admins, and search skips them for everyone; SLM mirror policies can target only those.
 - Paths are slash-separated and relative, `""` is the root. `.ncc/` is reserved in each storage for tmp, versions and trash.
 - Every write gives the item and all its ancestors new ETags (`files.bump`).
 - Known limits are marked `// shortcut: <limit>, <when to upgrade>`.

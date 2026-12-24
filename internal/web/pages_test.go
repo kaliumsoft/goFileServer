@@ -753,6 +753,13 @@ func TestSearchAcrossFolders(t *testing.T) {
 	if p := e.request("GET", "/search?q=report", nil, true).Body.String(); !strings.Contains(p, "Report-2026.txt") || !strings.Contains(p, "Home/deep") {
 		t.Fatalf("search missed a nested file: %s", p)
 	}
+	// The link that the Nextcloud apps get for this file.
+	if w := e.request("GET", "/?dir=deep&q=Report-2026.txt&scrollto=Report-2026.txt", nil, true); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "deep/Report-2026.txt") {
+		t.Fatalf("link from a search result: %d %s", w.Code, w.Body)
+	}
+	if w := e.request("GET", "/?dir=.", nil, true); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `href="/?dir=deep"`) {
+		t.Fatalf("link to the top folder: %d", w.Code)
+	}
 	if p := e.request("GET", "/search?q=zzzz", nil, true).Body.String(); !strings.Contains(p, "Nothing found") {
 		t.Fatalf("empty result page: %s", p)
 	}

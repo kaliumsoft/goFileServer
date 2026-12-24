@@ -1,30 +1,25 @@
 package web
 
 import (
-	"context"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 
-	"ncclone/internal/users"
+	"ncclone/internal/telemetry"
 )
 
 const (
-	searchMinLen   = 2
-	searchMaxHits  = 200
-	searchMaxNodes = 20000
+	searchMinLen  = 2
+	searchMaxHits = 200
 )
-
-// searchSlots lets two searches walk at once, server-wide; each walk makes one database call per folder.
-var searchSlots = make(chan struct{}, 2)
 
 type searchHit struct {
 	Name, Where, SizeText, URL string
 	IsDir                      bool
 }
 
-// searchPage lists items whose name contains q anywhere in the user's tree (GET /search?q=).
-// shortcut: a bounded walk through vfs on every request, no index; fine for a home server, add an index if trees outgrow searchMaxNodes.
+// searchPage lists items whose name contains q anywhere in the user's tree, newest first (GET /search?q=).
 func (h *Handler) searchPage(w http.ResponseWriter, r *http.Request) {
 	id := h.session(r)
 	if id == nil {
@@ -36,38 +31,17 @@ func (h *Handler) searchPage(w http.ResponseWriter, r *http.Request) {
 	if len([]rune(q)) < searchMinLen {
 		data["Message"] = "Type at least 2 characters."
 	} else {
-		select {
-		case searchSlots <- struct{}{}:
-			defer func() { <-searchSlots }()
-		case <-r.Context().Done():
+		nodes, more, err := h.FS.Search(r.Context(), id.User, q, 0, searchMaxHits)
+		if err != nil {
+			slog.Log(r.Context(), telemetry.RequestErrorLevel(r.Context(), err), "file search", "err", err)
+			http.Error(w, "could not search", http.StatusInternalServerError)
 			return
 		}
-		hits, truncated := h.search(r.Context(), id.User, strings.ToLower(q))
-		data["Hits"], data["Truncated"] = hits, truncated
+		hits := make([]searchHit, 0, len(nodes))
+		for _, n := range nodes {
+			hits = append(hits, h.hitFor(n))
+		}
+		data["Hits"], data["Truncated"] = hits, more
 	}
 	h.render(w, http.StatusOK, "search.html", data)
-}
-
-func (h *Handler) search(ctx context.Context, u *users.User, q string) (hits []searchHit, truncated bool) {
-	queue, visited := []string{""}, 0
-	for len(queue) > 0 {
-		dir := queue[0]
-		queue = queue[1:]
-		_, kids, err := h.FS.Children(ctx, u, dir)
-		if err != nil {
-			continue
-		}
-		for _, k := range kids {
-			if visited++; visited > searchMaxNodes || len(hits) >= searchMaxHits {
-				return hits, true
-			}
-			if k.Entry.IsDir {
-				queue = append(queue, k.ViewPath)
-			}
-			if strings.Contains(strings.ToLower(k.Entry.Name), q) {
-				hits = append(hits, h.hitFor(k))
-			}
-		}
-	}
-	return hits, false
 }
