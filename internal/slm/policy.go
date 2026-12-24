@@ -137,20 +137,6 @@ func (p Policy) settings() Policy {
 	return p
 }
 
-func (p Plan) Approve(policy Policy, entries []files.Entry) error {
-	if policy.ID != p.PolicyID || policy.Revision != p.PolicyRevision {
-		return fmt.Errorf("stale policy plan")
-	}
-	current, err := BuildPlan(policy, entries)
-	if err != nil {
-		return err
-	}
-	if current.ScopeDigest != p.ScopeDigest {
-		return fmt.Errorf("stale policy plan")
-	}
-	return nil
-}
-
 func matches(p Policy, e files.Entry) bool {
 	if e.IsDir || (p.SourceScope == "storage" && p.StorageID != e.StorageID) || (p.SizeGTE > 0 && e.Size < p.SizeGTE) {
 		return false

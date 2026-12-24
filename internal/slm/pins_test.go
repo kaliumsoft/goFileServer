@@ -2,11 +2,25 @@ package slm
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
+	"ncclone/internal/db"
 	"ncclone/internal/dbtest"
 	"ncclone/internal/files"
 )
+
+// Pin writes a pin as an older database may hold one: nothing in the product creates pins.
+func Pin(ctx context.Context, d *db.DB, storageID, actorID int64, path string) error {
+	if strings.Trim(path, "/") == "" {
+		return fmt.Errorf("pin path is required")
+	}
+	_, err := d.Exec(ctx, `INSERT INTO slm_pins (storage_id, path, actor_id, created_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT (storage_id, path) DO UPDATE SET actor_id = excluded.actor_id, created_at = excluded.created_at`, storageID, strings.Trim(path, "/"), actorID, time.Now().Unix())
+	return err
+}
 
 func TestPinnedPathIsExcludedFromTierPlan(t *testing.T) {
 	ctx := context.Background()

@@ -2,9 +2,6 @@ package files
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"io"
 	"path"
 	"slices"
 	"strings"
@@ -97,7 +94,11 @@ func (s *Service) scanFiles(ctx context.Context, batch []*Entry, st *ScanStats, 
 		if progress != nil {
 			progress(e.Path, st.Files)
 		}
-		sum, err := s.readHash(ctx, e)
+		var sum string
+		be, err := s.Backend(ctx, e.StorageID)
+		if err == nil {
+			sum, err = sha256File(ctx, be, e.Path)
+		}
 		if err != nil {
 			st.Failed++
 			report(e.Path, err.Error())
@@ -157,21 +158,4 @@ func (s *Service) scanFiles(ctx context.Context, batch []*Entry, st *ScanStats, 
 	}
 	st.Recorded += len(missing)
 	return nil
-}
-
-func (s *Service) readHash(ctx context.Context, e *Entry) (string, error) {
-	be, err := s.Backend(ctx, e.StorageID)
-	if err != nil {
-		return "", err
-	}
-	f, err := be.Open(ctx, e.Path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }

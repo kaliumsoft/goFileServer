@@ -1355,3 +1355,8 @@ func TestAutoRecoverIgnoresTierGeneration(t *testing.T) {
 		t.Fatalf("restored file = %q (exists %v)", got, ok)
 	}
 }
+
+// StartTierDrain starts a drain with no previewed revision to check against.
+func StartTierDrain(ctx context.Context, d *db.DB, policyID, sourceID, targetID int64) (TierDrain, error) {
+	return StartTierDrainAtRevision(ctx, d, policyID, sourceID, targetID, 0)
+}

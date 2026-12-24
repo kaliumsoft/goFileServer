@@ -60,7 +60,8 @@ without writing to other users' rows.
 
 The app updates the ETag of every changed node and of its ancestors inside the same storage.
 Changes made to external storages behind the app's back are picked up when someone lists the folder,
-and by a periodic background scan of external mounts.
+or when an admin rescans: `mount rescan [id|all]` (with the server stopped) or the rescan buttons on the admin Mounts tab.
+There is no periodic scan.
 
 ## Planned storage lifecycle management
 
@@ -70,7 +71,7 @@ and by a periodic background scan of external mounts.
 
 1. **Core sync**: config, DB plus migrations for both dialects, local users, admin bootstrap, app passwords, Login Flow v2,
    status/capabilities/user OCS, WebDAV, chunked upload v2, local storage. *Exit: the real desktop client syncs both ways.*
-2. **S3 + mounts**: S3 backend, storages and mounts per user, group, or everyone, moves across storages, background scan.
+2. **S3 + mounts**: S3 backend, storages and mounts per user, group, or everyone, moves across storages, mount rescan.
 3. **Versions + trash**: saved on overwrite and delete, restore, retention rules.
 4. **SSO**: OIDC providers from the config file, works inside Login Flow v2, group and admin mapping from claims.
 5. **Shares**: user, group and public link shares, permission bits, expiry, link passwords, public link page, OCS share API.

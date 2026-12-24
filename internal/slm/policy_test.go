@@ -6,7 +6,7 @@ import (
 	"ncclone/internal/files"
 )
 
-func TestPolicyPreviewChoosesSpecificRuleAndRejectsStaleApproval(t *testing.T) {
+func TestPolicyPreviewChoosesSpecificRule(t *testing.T) {
 	entries := []files.Entry{
 		{ID: 1, StorageID: 2, Path: "photos/a.jpg", Size: 20},
 		{ID: 2, StorageID: 2, Path: "photos/tmp.jpg", Size: 20},
@@ -18,15 +18,6 @@ func TestPolicyPreviewChoosesSpecificRuleAndRejectsStaleApproval(t *testing.T) {
 	}
 	if len(plan.Decisions) != 2 || plan.Decisions[0].Action != "tier" {
 		t.Fatalf("plan = %+v", plan)
-	}
-	policy.Exclude = []string{"photos/tmp.jpg"}
-	if err := plan.Approve(policy, entries); err == nil {
-		t.Fatal("approved changed policy plan")
-	}
-	policy.Exclude = nil
-	policy.Revision++
-	if err := plan.Approve(policy, entries); err == nil {
-		t.Fatal("approved stale policy revision")
 	}
 }
 

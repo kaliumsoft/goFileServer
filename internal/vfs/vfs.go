@@ -1078,60 +1078,6 @@ func (s *Service) Copy(ctx context.Context, u *users.User, src, dst string, over
 	return n, created, err
 }
 
-func (s *Service) Scan(ctx context.Context) error {
-	rows, err := s.Files.DB.Query(ctx, `SELECT id FROM storages WHERE kind <> 'removed' ORDER BY id`)
-	if err != nil {
-		return err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err = rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	var scan func(*files.Entry) error
-	scan = func(e *files.Entry) error {
-		if !e.IsDir {
-			return nil
-		}
-		kids, err := s.Files.Children(ctx, e)
-		if err != nil {
-			return err
-		}
-		for _, k := range kids {
-			if err = scan(k); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	for _, sid := range ids {
-		if err := func() error {
-			unlock, err := s.lock(ctx, sid) // one storage at a time: a hung one must not hold the others
-			if err != nil {
-				return err
-			}
-			defer unlock()
-			e, err := s.Files.Get(ctx, sid, "")
-			if err != nil {
-				return err
-			}
-			return scan(e)
-		}(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (s *Service) Prune(ctx context.Context, versionAge, trashAge time.Duration) error {
 	// The files prune goes first and the activity cleanup can't block it; both errors are reported.
 	err := s.Files.Prune(ctx, versionAge, trashAge)
