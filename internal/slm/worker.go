@@ -139,21 +139,28 @@ func (w Worker) CleanupAbandoned(ctx context.Context, older time.Duration) error
 	if err := rows.Close(); err != nil {
 		return err
 	}
+	var errs []error
 	for _, a := range jobs {
-		b, err := w.Files.Backend(ctx, a.destinationID)
-		if err != nil {
-			return err
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		if multipart, ok := files.Raw(b).(storage.Multipart); ok {
-			if err := multipart.AbortMultipart(ctx, a.objectKey, a.uploadID); err != nil {
+		if err := func() error {
+			b, err := w.Files.Backend(ctx, a.destinationID)
+			if err != nil {
 				return err
 			}
-		}
-		if _, err := w.Queue.DB.Exec(ctx, `DELETE FROM slm_job_uploads WHERE job_id = ?`, a.jobID); err != nil {
+			if multipart, ok := files.Raw(b).(storage.Multipart); ok {
+				if err := multipart.AbortMultipart(ctx, a.objectKey, a.uploadID); err != nil {
+					return err
+				}
+			}
+			_, err = w.Queue.DB.Exec(ctx, `DELETE FROM slm_job_uploads WHERE job_id = ?`, a.jobID)
 			return err
+		}(); err != nil {
+			errs = keepError(errs, fmt.Errorf("SLM job %d: %w", a.jobID, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // RunOnce runs one ready job and commits it before it returns.
