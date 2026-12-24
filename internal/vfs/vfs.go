@@ -23,6 +23,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	"ncclone/internal/files"
+	"ncclone/internal/storage"
 	"ncclone/internal/users"
 )
 
@@ -60,7 +61,7 @@ type Service struct {
 	Users *users.Service
 	// NoActivity stops recording Activity events (config activity: false).
 	NoActivity bool
-	// TempDir holds the temporary copy of each upload body while it is checked; empty = the files data dir.
+	// TempDir holds the temporary copy of a request body while it is checked; empty = the files data dir.
 	TempDir string
 	locks   lockTable // path locks of running operations (locks.go)
 	// DAVLocks are the WebDAV write locks; every write through the service checks them (davlocks.go).
@@ -671,66 +672,78 @@ func (s *Service) put(ctx context.Context, u *users.User, p string, body io.Read
 	return n, created, err
 }
 
-// spoolLimit returns how many bytes the caller may write to p (-1 = unlimited), or why the write is refused.
-func (s *Service) spoolLimit(ctx context.Context, u *users.User, p string, size int64) (int64, error) {
+// spoolLimit returns how many bytes the caller may write to p (-1 = unlimited) and the storage they go to, or why the
+// write is refused.
+func (s *Service) spoolLimit(ctx context.Context, u *users.User, p string, size int64) (int64, int64, error) {
 	u, err := s.principal(ctx, u)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	par, old, err := s.destination(ctx, u, p)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	previous, permission := int64(0), Create
 	if old != nil {
 		if old.Entry.IsDir {
-			return 0, files.ErrIsDir
+			return 0, 0, files.ErrIsDir
 		}
 		permission, previous = Update, old.Entry.Size
 	}
 	if par.Permissions&permission == 0 || (old != nil && old.Permissions&Update == 0) {
-		return 0, ErrForbidden
+		return 0, 0, ErrForbidden
 	}
 	remaining, err := s.remaining(ctx, par.Entry.StorageID, previous)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if remaining >= 0 && size > remaining {
-		return 0, ErrQuota
+		return 0, 0, ErrQuota
 	}
 	if remaining < -1 {
-		return 0, ErrQuota
+		return 0, 0, ErrQuota
 	}
-	return remaining, nil
+	return remaining, par.Entry.StorageID, nil
 }
 
-// Put spools the body to a temp file BEFORE taking the service lock: a slow client must not block every other write.
+// Put checks the whole body BEFORE taking the service lock: a slow client must not block every other write.
+// It spools the body to a temp file for that. A body that can seek, bound for a local disk, is read twice from its
+// start instead, so it must not change between the two reads.
+// Other storages get the temp file: S3 uploads the parts of an *os.File in parallel, those of a plain reader one by one.
 func (s *Service) Put(ctx context.Context, u *users.User, p string, r io.Reader, size, mtime int64, checksum string, cond Conditions) (*Node, bool, error) {
 	if err := s.CheckWritable(ctx, u, p); err != nil {
 		return nil, false, err
 	}
 	// Permission and quota are checked BEFORE spooling so a forbidden or over-quota client cannot fill the disk.
-	limit, err := s.spoolLimit(ctx, u, p, size)
+	limit, sid, err := s.spoolLimit(ctx, u, p, size)
 	if err != nil {
 		return nil, false, err
 	}
-	tmpDir := cmp.Or(s.TempDir, s.Files.DataDir)
-	if err := os.MkdirAll(tmpDir, 0o750); err != nil {
-		return nil, false, err
+	again, local := r.(io.ReadSeeker)
+	if local {
+		be, _ := s.Files.Backend(ctx, sid) // nil on error, so spooled: the store reports why it cannot be opened
+		_, local = files.Raw(be).(*storage.Local)
 	}
-	tmp, err := os.CreateTemp(tmpDir, "put-*")
-	if err != nil {
-		return nil, false, err
+	var dst io.Writer = io.Discard
+	if !local {
+		tmpDir := cmp.Or(s.TempDir, s.Files.DataDir)
+		if err := os.MkdirAll(tmpDir, 0o750); err != nil {
+			return nil, false, err
+		}
+		tmp, err := os.CreateTemp(tmpDir, "put-*")
+		if err != nil {
+			return nil, false, err
+		}
+		defer func() { tmp.Close(); os.Remove(tmp.Name()) }()
+		again, dst = tmp, tmp
 	}
-	defer func() { tmp.Close(); os.Remove(tmp.Name()) }()
 	src := r
 	if limit >= 0 {
 		src = io.LimitReader(r, limit+1) // one byte over the limit proves the client exceeds it
 	}
-	var dst io.Writer = tmp
 	sum, want := newChecksum(checksum)
 	if sum != nil {
-		dst = io.MultiWriter(tmp, sum)
+		dst = io.MultiWriter(dst, sum)
 	}
 	_, bodySpan := tracer.Start(ctx, "vfs.put.body") // client upload time: the read waits on the client
 	n, err := io.Copy(dst, src)
@@ -748,10 +761,14 @@ func (s *Service) Put(ctx context.Context, u *users.User, p string, r io.Reader,
 	if err := checkSum(sum, want); err != nil {
 		return nil, false, err
 	}
-	if _, err = tmp.Seek(0, io.SeekStart); err != nil {
+	if _, err = again.Seek(0, io.SeekStart); err != nil {
 		return nil, false, err
 	}
-	r, size = tmp, n
+	r, size = again, n
+	if local {
+		// Hide Seek: files.Put would otherwise read the body once more to hash it before storing it.
+		r = struct{ io.Reader }{again}
+	}
 	unlock, lerr := s.lockPaths(ctx, u, p)
 	if lerr != nil {
 		return nil, false, lerr
