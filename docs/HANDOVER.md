@@ -15,6 +15,7 @@ Branch `devel/v1.1.0` has a large round committed on 2026-12-23 after `2544909`,
 
 ## Current state
 
+- 2026-12-24. VM runs 3d3af05 with schema 048. The running checksum matched the build, the listening log showed the commit and /login returned HTTP 200. Rollback binary is ncclone-b696d64.prev-before-3d3af05.
 - 2026-12-24. Performance lets an administrator acknowledge a job failure for all admins. Schema 048 saves the failure fingerprint separately, preserving job history and counters. New attempts and request errors remain visible. Chromium checked the failure fixture at 375 px. SQLite passed 779 tests (32 skipped) and PostgreSQL passed 627 (25 skipped) across all packages, with three interrupted PostgreSQL packages rerun. VM backup before 048 is ~/ncclone-vm/ncc-before-048-1e2cfdc.dump.
 - 2026-12-24. Edit policy uses the same secondary button as Drain and retains its native disclosure behavior. Chromium showed the saved policy controls at 375 px. VM build 0abaf09 passed the login check before this change. Full suites before the label and button changes passed 779 SQLite tests (32 skipped) and 627 PostgreSQL tests (25 skipped).
 - 2026-12-24. Mobile file actions use two columns and full-width search fields. Narrow admin navigation stacks below 351 px. Buttons have pressed and disabled states. Tier creation and editing now say “Days before move to this destination” for each destination. Chromium checked rendered files, administration and new policy templates. The edit form was checked in source.
