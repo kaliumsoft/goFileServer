@@ -302,9 +302,7 @@ func (h *Handler) userUpdate(r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	if err := h.Auth.Users.Update(ctx, id, r.FormValue("display_name"), r.FormValue("email"), r.FormValue("admin") != "", r.FormValue("disabled") != "", quota); err != nil {
-		return err
-	}
+	// Each write below commits on its own, so everything that can be refused is checked before the first one.
 	var gids []int64
 	for _, v := range r.Form["group"] {
 		g, err := strconv.ParseInt(v, 10, 64)
@@ -313,10 +311,28 @@ func (h *Handler) userUpdate(r *http.Request) error {
 		}
 		gids = append(gids, g)
 	}
+	groups, err := h.Auth.Users.Groups(ctx)
+	if err != nil {
+		return err
+	}
+	for _, g := range gids {
+		if !slices.ContainsFunc(groups, func(have users.Group) bool { return have.ID == g }) {
+			return users.ErrNotFound
+		}
+	}
+	pw := r.FormValue("password")
+	if pw != "" {
+		if err := users.CheckNewPassword(pw); err != nil {
+			return err
+		}
+	}
+	if err := h.Auth.Users.Update(ctx, id, r.FormValue("display_name"), r.FormValue("email"), r.FormValue("admin") != "", r.FormValue("disabled") != "", quota); err != nil {
+		return err
+	}
 	if err := h.Auth.Users.SetGroups(ctx, id, gids); err != nil {
 		return err
 	}
-	if pw := r.FormValue("password"); pw != "" {
+	if pw != "" {
 		// A reset usually means a taken-over account: password, sessions and app passwords change in one step.
 		return h.Auth.Users.ResetPassword(ctx, id, pw)
 	}
