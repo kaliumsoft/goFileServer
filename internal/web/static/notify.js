@@ -27,6 +27,7 @@ if (jobsBox) {
     if (j.state === "running") {
       let s = `${verb} ${j.current} → ${to} · item ${Math.min(j.done + 1, j.total)} of ${j.total}`;
       if (j.files > 0) s += ` · ${j.files_done} of ${j.files} files copied, ${j.files - j.files_done} pending · ${size(j.bytes_done)} of ${size(j.bytes)} (${Math.round(100 * j.bytes_done / Math.max(j.bytes, 1))}%)`;
+      if (j.op === "move" && j.files > 0 && j.files_done >= j.files) s += " · checking before the originals are deleted";
       if (j.speed > 0) {
         s += ` · ${size(j.speed)}/s`;
         const left = (j.bytes - j.bytes_done) / j.speed;
