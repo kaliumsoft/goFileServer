@@ -76,7 +76,7 @@ func (h *Handler) uploads(w http.ResponseWriter, r *http.Request, u *users.User)
 	}
 	switch {
 	case r.Method == http.MethodPut && !strings.HasPrefix(chunk, "."):
-		// Caps stop an authenticated user filling the disk with staged chunks (assembly later spools them again).
+		// Caps stop an authenticated user filling the disk with staged chunks (assembly later copies them into storage).
 		// The room is reserved before the body is read, so parallel PUTs cannot all pass the same snapshot.
 		key := filepath.Dir(dir)
 		staged, count := h.stagedUsage(key)
@@ -174,22 +174,35 @@ func contiguous(list []fs.DirEntry) bool {
 
 type chunkReader struct {
 	dir    string
-	chunks []fs.DirEntry
+	chunks []fs.FileInfo // as they were when assembly began
+	next   int
 	file   *os.File
 }
+
+var errChunkChanged = errors.New("a chunk changed while the file was assembled")
 
 func (r *chunkReader) Read(p []byte) (int, error) {
 	for {
 		if r.file == nil {
-			if len(r.chunks) == 0 {
+			if r.next == len(r.chunks) {
 				return 0, io.EOF
 			}
-			f, err := os.Open(filepath.Join(r.dir, r.chunks[0].Name()))
+			was := r.chunks[r.next]
+			f, err := os.Open(filepath.Join(r.dir, was.Name()))
 			if err != nil {
 				return 0, err
 			}
+			// A chunk uploaded again replaces the file, and the second read must not store bytes the first did not check.
+			now, err := f.Stat()
+			if err == nil && (!os.SameFile(was, now) || now.Size() != was.Size() || !now.ModTime().Equal(was.ModTime())) {
+				err = errChunkChanged
+			}
+			if err != nil {
+				f.Close()
+				return 0, err
+			}
 			r.file = f
-			r.chunks = r.chunks[1:]
+			r.next++
 		}
 		n, err := r.file.Read(p)
 		if err != io.EOF {
@@ -202,6 +215,15 @@ func (r *chunkReader) Read(p []byte) (int, error) {
 			return n, nil
 		}
 	}
+}
+
+// Seek only goes back to the start, which is all vfs.Put needs to read the chunks a second time.
+func (r *chunkReader) Seek(offset int64, whence int) (int64, error) {
+	if offset != 0 || whence != io.SeekStart {
+		return 0, errors.New("chunk reader can only seek to the start")
+	}
+	r.next = 0
+	return 0, r.Close()
 }
 
 func (r *chunkReader) Close() error {
@@ -233,6 +255,7 @@ func (h *Handler) assemble(w http.ResponseWriter, r *http.Request, u *users.User
 		return
 	}
 	var total int64
+	infos := make([]fs.FileInfo, 0, len(list))
 	for _, c := range list {
 		fi, err := c.Info()
 		if err != nil {
@@ -245,12 +268,13 @@ func (h *Handler) assemble(w http.ResponseWriter, r *http.Request, u *users.User
 			return
 		}
 		total += fi.Size()
+		infos = append(infos, fi)
 	}
 	if want := r.Header.Get("OC-Total-Length"); want != "" && want != strconv.FormatInt(total, 10) {
 		http.Error(w, "assembled size does not match OC-Total-Length", http.StatusBadRequest)
 		return
 	}
-	body := &chunkReader{dir: dir, chunks: list}
+	body := &chunkReader{dir: dir, chunks: infos}
 	defer body.Close()
 	if h.store(w, r, u, dst, body, total) {
 		body.Close() // Windows can't delete open files

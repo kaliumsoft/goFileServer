@@ -3,6 +3,7 @@ package vfs
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -723,7 +724,8 @@ func TestShareNotificationsAndExtraActivity(t *testing.T) {
 func TestPutCreatesMissingTempDir(t *testing.T) {
 	f := newFixture(t)
 	f.s.TempDir = filepath.Join(t.TempDir(), "not", "yet")
-	_, _, err := f.s.Put(f.ctx, f.a, "spooled.txt", strings.NewReader("data"), 4, 0, "", Conditions{})
+	body := io.MultiReader(strings.NewReader("data")) // cannot seek, like a request body, so it is spooled
+	_, _, err := f.s.Put(f.ctx, f.a, "spooled.txt", body, 4, 0, "", Conditions{})
 	f.must(err)
 	if _, err := os.Stat(f.s.TempDir); err != nil {
 		t.Fatalf("temp dir not created: %v", err)
