@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"syscall"
@@ -728,3 +730,40 @@ func TestParallelCopyOfManySmallFiles(t *testing.T) {
 }
 
 func TestMain(m *testing.M) { dbtest.Main(m) }
+
+// A missing bucket answers 404 to the listing too, which must not look like an empty folder.
+func TestListingMissingBucketKeepsIndex(t *testing.T) {
+	ctx := context.Background()
+	s, sid, uid := lifecycleService(t)
+	putText(t, s, sid, "a.raw", "one")
+	e := putText(t, s, sid, "a.raw", "two")
+	if _, err := s.DB.Exec(ctx, `INSERT INTO shares (owner_id, file_id, type, token, permissions, expires_at, target_name) VALUES (?, ?, 'link', 'x', 1, 0, 'a')`, uid, e.ID); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte(`<Error><Code>NoSuchBucket</Code></Error>`))
+	}))
+	defer srv.Close()
+	bad, err := storage.Open("s3", `{"Endpoint":"`+strings.TrimPrefix(srv.URL, "http://")+`","Bucket":"photos","AccessKey":"a","SecretKey":"b","PathStyle":true,"Region":"us-east-1"}`, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.backends[sid] = bad
+	root, err := s.Get(ctx, sid, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kids, err := s.Children(ctx, root); err == nil {
+		t.Errorf("listing during the outage returned %d items and no error", len(kids))
+	}
+	for _, table := range []string{"versions", "shares"} {
+		var n int
+		if err := s.DB.QueryRow(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 {
+			t.Errorf("%s rows after the outage = %d, want 1", table, n)
+		}
+	}
+}
