@@ -86,6 +86,10 @@ func (s *Service) renameInStorage(ctx context.Context, be storage.Backend, src *
 	staged, err := verifyTree(ctx, be, dst, o.Details.Fingerprint)
 	if err == nil {
 		c := o // a commit that fails must not leave o marked as committed, which the repair would trust
+		// A local rename keeps the time, so another one is a change that a listing must notice.
+		if !isLocal(be) {
+			c.before, c.after = t, staged
+		}
 		err = s.commitTransfer(ctx, &c, staged)
 	}
 	if err != nil {
@@ -115,6 +119,7 @@ func (s *Service) finishRename(ctx context.Context, be storage.Backend, src *Ent
 		staged = t // the storage does not answer, but it copied every object
 	}
 	c := o // as in renameInStorage
+	c.before, c.after = t, staged
 	if err := s.commitTransfer(ctx, &c, staged); err != nil {
 		return s.repairRename(ctx, src, o, errors.Join(cause, err))
 	}
@@ -261,6 +266,9 @@ func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst st
 	if err := dstBE.Rename(ctx, o.stage(), dst); err != nil {
 		return nil, false, errors.Join(err, s.rollbackOp(context.WithoutCancel(ctx), o, false))
 	}
+	if o.readTimes(ctx, dstBE, t) { // the rename above copied once more
+		staged = o.after // a copy is indexed with these times
+	}
 	if err := s.commitTransfer(ctx, &o, staged); err != nil {
 		return nil, false, errors.Join(err, s.rollbackOp(context.WithoutCancel(ctx), o, true))
 	}
@@ -351,6 +359,9 @@ func (s *Service) commitTransfer(ctx context.Context, o *operation, staged tree)
 		}
 		if moved != nil {
 			if err := relocate(ctx, tx, moved, o.DstSID, o.DstPath, parent.ID); err != nil {
+				return err
+			}
+			if err := keepTimes(ctx, tx, o.DstSID, o.DstPath, o.before, o.after); err != nil {
 				return err
 			}
 			o.Details.NewID = moved.ID

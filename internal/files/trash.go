@@ -41,6 +41,7 @@ func (s *Service) Trash(ctx context.Context, e *Entry, ownerID int64, viewPath s
 		// Keep the intent: a backend may have copied bytes before a failed delete.
 		return nil, err
 	}
+	o.readTimes(ctx, be, t)
 	if err := s.finishOrUndo(ctx, be, o, s.finishTrash); err != nil {
 		return nil, err
 	}
@@ -131,6 +132,9 @@ func (s *Service) finishTrash(ctx context.Context, o operation) error {
 		if err := relocate(ctx, tx, e, o.DstSID, o.DstPath, 0); err != nil {
 			return err
 		}
+		if err := keepTimes(ctx, tx, o.DstSID, o.DstPath, o.before, o.after); err != nil {
+			return err
+		}
 		if err := bump(ctx, tx, e.StorageID, parentOf(e.Path), -e.Size); err != nil {
 			return err
 		}
@@ -207,6 +211,7 @@ func (s *Service) restoreTrash(ctx context.Context, ownerID int64, t *TrashEntry
 	if err := be.Rename(ctx, o.SrcPath, o.DstPath); err != nil {
 		return nil, err
 	}
+	o.readTimes(ctx, be, tree)
 	if err := s.finishOrUndo(ctx, be, o, s.finishRestore); err != nil {
 		return nil, err
 	}
@@ -236,6 +241,9 @@ func (s *Service) finishRestore(ctx context.Context, o operation) error {
 			return err
 		}
 		if err := relocate(ctx, tx, e, o.DstSID, o.DstPath, parent.ID); err != nil {
+			return err
+		}
+		if err := keepTimes(ctx, tx, o.DstSID, o.DstPath, o.before, o.after); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM trash WHERE id = ?`, o.Details.TrashID); err != nil {
