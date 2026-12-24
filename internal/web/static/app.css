@@ -187,7 +187,7 @@ dialog p { overflow-wrap: anywhere; }
 .admin-content .danger-zone span { flex: 1 1 15rem; font-size: var(--text-sm); }
 .app-password { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-5); padding-top: var(--space-4); border-top: 1px solid var(--color-divider); }
 .app-password .field { flex: 1 1 14rem; }
-.admin-content .app-password button { margin-left: auto; }
+.account-section > .form-grid { grid-template-columns: minmax(0, 1fr); margin-bottom: var(--space-5); }
 .admin-content .danger { color: var(--color-danger-text); border-color: currentColor; background-color: transparent; }
 .admin-content .danger:hover { background-color: var(--color-danger-bg); filter: none; }
 .admin-content .group-row { gap: var(--space-3); }
