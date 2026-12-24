@@ -27,6 +27,11 @@
 <ul class="perf-errors">{{range .Errors}}<li>
   <strong>Job {{.ID}}</strong> · destination {{.Destination}}{{if .StartedAt}} · started {{.StartedAt}}{{end}}{{if .ErrorAt}} · error at {{.ErrorAt}}{{end}}
   <p>{{.Path}}: {{.Error}}</p>
+  <form method="post" action="{{$.BasePath}}/admin/perf/jobs/{{.ID}}/ack">
+    <input type="hidden" name="failure" value="{{.Fingerprint}}">
+    <button class="secondary small" type="submit" aria-label="Acknowledge job {{.ID}} error for all admins">Acknowledge</button>
+    <small>Hides this error for all admins. Job history stays intact.</small>
+  </form>
   {{if .EmptyStorage}}<form method="post" action="{{$.BasePath}}/admin/storages/{{.EmptyStorage}}/accept-empty" data-confirm="Accept storage {{.EmptyStorage}} as intentionally empty? The server may remove database entries for files missing from this storage.">
     <small>Confirm that the correct disk is mounted and its contents were intentionally removed. Otherwise mount the original disk first.</small>
     <button class="secondary" type="submit">Accept empty storage {{.EmptyStorage}}</button>

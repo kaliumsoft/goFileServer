@@ -3,6 +3,7 @@ package web
 import (
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -13,6 +14,9 @@ func TestPerformanceTab(t *testing.T) {
 	e := browserServer(t, "/cloud")
 	if w := e.request("GET", "/cloud/admin/perf", nil, true); w.Code != http.StatusForbidden {
 		t.Fatalf("non-admin: %d", w.Code)
+	}
+	if w := e.request("POST", "/cloud/admin/perf/jobs/1/ack", nil, true); w.Code != http.StatusForbidden {
+		t.Fatalf("non-admin acknowledgement: %d", w.Code)
 	}
 	if _, err := e.files.DB.Exec(t.Context(), `UPDATE users SET is_admin = TRUE`); err != nil {
 		t.Fatal(err)
@@ -64,5 +68,25 @@ func TestPerformanceTab(t *testing.T) {
 				t.Errorf("%s: missing %s", path, want)
 			}
 		}
+	}
+
+	const path = "/cloud/admin/perf"
+	page := func() string { return e.request("GET", path, nil, true).Body.String() }
+	m := regexp.MustCompile(`(?s)action="(/cloud/admin/perf/jobs/[0-9]+/ack)">\s*<input type="hidden" name="failure" value="([a-f0-9]+)"`).FindStringSubmatch(page())
+	if m == nil {
+		t.Fatal("missing acknowledgement form")
+	}
+	post := func() int { return e.request("POST", m[1], strings.NewReader("failure="+m[2]), true).Code }
+	if code := post(); code != http.StatusSeeOther {
+		t.Fatalf("acknowledge: %d", code)
+	}
+	if body := page(); strings.Contains(body, "storage 93:") || !strings.Contains(body, "disk full") || !strings.Contains(body, "storage 92:") {
+		t.Fatalf("wrong errors after acknowledgement: %s", body)
+	}
+	if _, err := e.files.DB.Exec(t.Context(), `UPDATE slm_jobs SET attempts=attempts+1 WHERE dedupe_key='p'`); err != nil {
+		t.Fatal(err)
+	}
+	if post() != http.StatusBadRequest || !strings.Contains(page(), "storage 93:") {
+		t.Fatal("stale acknowledgement hid retry or changed history")
 	}
 }

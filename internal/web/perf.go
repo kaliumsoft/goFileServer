@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"runtime"
@@ -110,10 +111,10 @@ func queryStats(label string, samples []perfSample, window time.Duration) perfQu
 }
 
 type perfJob struct {
-	ID, Destination, Attempts int64
-	StartedAt, ErrorAt        string
-	Action, Path, Size, Error string
-	EmptyStorage              int64
+	ID, Destination, Attempts       int64
+	StartedAt, ErrorAt, Fingerprint string
+	Action, Path, Size, Error       string
+	EmptyStorage                    int64
 }
 
 type perfRequestError struct {
@@ -243,9 +244,9 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 			d.Remaining = time.Duration(float64(d.Pending+d.Running) / perSecond * float64(time.Second)).Round(time.Second).String()
 		}
 	}
-	list := func(where, order string, limit int) ([]perfJob, error) {
-		rows, err := base.Query(ctx, `SELECT j.id, j.action, j.destination_id, j.attempts, g.source_path, g.size, j.last_error, j.started_at, j.finished_at
-			FROM slm_jobs j JOIN slm_generations g ON g.id=j.generation_id WHERE `+where+` ORDER BY `+order+` LIMIT ?`, limit)
+	list := func(where, order string, limit int, errorsOnly bool) ([]perfJob, error) {
+		rows, err := base.Query(ctx, `SELECT j.id, j.action, j.destination_id, j.attempts, g.source_path, g.size, j.last_error, j.started_at, j.finished_at, j.fence, COALESCE(a.fingerprint, '')
+			FROM slm_jobs j JOIN slm_generations g ON g.id=j.generation_id LEFT JOIN slm_job_error_ack a ON a.job_id=j.id WHERE `+where+` ORDER BY `+order+` LIMIT ?`, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -255,8 +256,16 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 			var j perfJob
 			var size int64
 			var started, finished int64
-			if err := rows.Scan(&j.ID, &j.Action, &j.Destination, &j.Attempts, &j.Path, &size, &j.Error, &started, &finished); err != nil {
+			var ack string
+			var fence int64
+			if err := rows.Scan(&j.ID, &j.Action, &j.Destination, &j.Attempts, &j.Path, &size, &j.Error, &started, &finished, &fence, &ack); err != nil {
 				return nil, err
+			}
+			if errorsOnly {
+				j.Fingerprint = failureFingerprint(j.ID, fence, j.Attempts, finished, j.Error)
+				if ack == j.Fingerprint {
+					continue
+				}
 			}
 			j.Size = sizeText(size)
 			if started > 0 {
@@ -270,10 +279,10 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 		}
 		return out, rows.Err()
 	}
-	if d.Active, err = list(`j.state='running'`, `j.id`, 20); err != nil {
+	if d.Active, err = list(`j.state='running'`, `j.id`, 20, false); err != nil {
 		return nil, err
 	}
-	if d.Errors, err = list(`j.state IN ('failed','pending') AND j.last_error<>''`, `j.finished_at DESC`, 10); err != nil {
+	if d.Errors, err = list(`j.state IN ('failed','pending') AND j.last_error<>''`, `j.finished_at DESC, j.id DESC`, 10, true); err != nil {
 		return nil, err
 	}
 	return d, nil
@@ -292,4 +301,31 @@ func (h *Handler) perfFragment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	render(w, http.StatusOK, "perf", d)
+}
+
+// A retry can report the same message in the same second.
+func failureFingerprint(id, fence, attempts, finished int64, message string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%d:%d:%s", id, fence, attempts, finished, message))))
+}
+
+func (h *Handler) ackJobError(r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	var fence, attempts, finished int64
+	var message string
+	err = h.Files.DB.QueryRow(ctx, `SELECT fence, attempts, finished_at, last_error FROM slm_jobs
+ WHERE id=? AND state IN ('failed','pending') AND last_error<>''`, id).Scan(&fence, &attempts, &finished, &message)
+	if err != nil {
+		return err
+	}
+	token := failureFingerprint(id, fence, attempts, finished, message)
+	if token != r.PostFormValue("failure") {
+		return fmt.Errorf("The job error changed. Review the latest error before acknowledging it.")
+	}
+	_, err = h.Files.DB.Exec(ctx, `INSERT INTO slm_job_error_ack (job_id,fingerprint) VALUES (?,?)
+ ON CONFLICT (job_id) DO UPDATE SET fingerprint=excluded.fingerprint`, id, token)
+	return err
 }

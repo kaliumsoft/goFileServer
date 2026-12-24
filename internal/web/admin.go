@@ -20,6 +20,7 @@ import (
 func (h *Handler) registerAdmin(mux *http.ServeMux) {
 	startPerfSampler()
 	mux.HandleFunc("GET /admin/perf", h.perfFragment)
+	mux.HandleFunc("POST /admin/perf/jobs/{id}/ack", h.adminDo(h.ackJobError))
 	mux.HandleFunc("POST /admin/storages/{id}/accept-empty", h.adminDo(h.storageAcceptEmpty))
 	mux.HandleFunc("POST /admin/pending/homes/{id}/delete", h.adminDo(h.leftoverDelete))
 	mux.HandleFunc("GET /admin", h.adminPage)
@@ -132,6 +133,8 @@ func adminTab(r *http.Request) string {
 			return "folders"
 		case strings.Contains(p, "/admin/oidc"):
 			return "sso"
+		case strings.Contains(p, "/admin/perf/"):
+			return "perf"
 		case strings.Contains(p, "/admin/pending"):
 			return "pending"
 		case strings.Contains(p, "/admin/slm"), strings.Contains(p, "/api/admin/slm"):
