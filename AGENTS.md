@@ -34,7 +34,7 @@
 - Update `docs/HANDOVER.md` after every finished item, decision and gap, before moving on. When a count or status changes, update every place that repeats it.
 
 ## Agents and tokens
-- Precise, self-contained coding tasks go to `executor` (`model: sonnet`, low effort). Name exact files and tests, and say the agent may touch no other file, and repeat the `rtk` rule.
+- The main agent leads and owns planning, hard decisions, integration, and review. For work spanning several files, use read-only `Explore` to map relevant files and constraints. Wait for the owner's “implement it” before assigning the agreed plan to `executor`; name exact files and tests, limit its scope, and repeat the `rtk` rule.
 - Vague brief or a change shorter than the brief: do it inline. Agents start cold.
 - Keep wiring, design and review of agent output in the main session. Review every agent diff and run `go test ./...` before accepting it.
 
