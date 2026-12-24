@@ -88,14 +88,11 @@ func (s *Service) Create(ctx context.Context, username, displayName, email, pass
 	}
 	hash := ""
 	if password != "" {
-		if len(password) < 10 || len(password) > 72 {
-			return nil, ErrWeakPassword
-		}
-		h, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		h, err := hashPassword(password)
 		if err != nil {
 			return nil, err
 		}
-		hash = string(h)
+		hash = h
 	}
 	if displayName == "" {
 		displayName = username
@@ -125,9 +122,17 @@ func (s *Service) Create(ctx context.Context, username, displayName, email, pass
 	return s.ByID(ctx, id)
 }
 
-func hashPassword(password string) (string, error) {
+// CheckNewPassword lets a caller refuse a password before it writes anything else.
+func CheckNewPassword(password string) error {
 	if len(password) < 10 || len(password) > 72 {
-		return "", ErrWeakPassword
+		return ErrWeakPassword
+	}
+	return nil
+}
+
+func hashPassword(password string) (string, error) {
+	if err := CheckNewPassword(password); err != nil {
+		return "", err
 	}
 	h, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	return string(h), err

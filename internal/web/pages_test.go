@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"ncclone/internal/db"
+	"ncclone/internal/users"
 	"ncclone/internal/vfs"
 )
 
@@ -1373,5 +1374,51 @@ func TestJobStopsForDisabledAccount(t *testing.T) {
 	}
 	if _, err := e.files.Get(ctx, e.user.HomeStorageID, "a"); err != nil { // vfs refuses a disabled user, so ask files
 		t.Fatalf("source moved: %v", err)
+	}
+}
+
+// A refused password or group must leave the whole user unchanged, not only the refused part.
+func TestAdminUserSaveIsNotHalfDone(t *testing.T) {
+	e := browserServer(t, "")
+	ctx := context.Background()
+	if err := e.users.Update(ctx, e.user.ID, "Alice", "", true, false, -1); err != nil {
+		t.Fatal(err)
+	}
+	carol, err := e.users.Create(ctx, "carol", "Carol", "", "carols-long-password", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := e.users.CreateGroup(ctx, "staff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/admin/users/" + strconv.FormatInt(carol.ID, 10)
+	gid := strconv.FormatInt(g.ID, 10)
+	for _, tc := range []struct{ group, password, want string }{
+		{gid, "9-chars!!", users.ErrWeakPassword.Error()},
+		{"9999", "a-new-long-password", users.ErrNotFound.Error()},
+		{"x", "a-new-long-password", errBadForm.Error()},
+	} {
+		res := e.request("POST", path, form("display_name", "Changed", "disabled", "on", "group", tc.group, "password", tc.password), true)
+		if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), tc.want) {
+			t.Fatalf("%q: status %d without %q", tc.group, res.Code, tc.want)
+		}
+		u, err := e.users.ByID(ctx, carol.ID)
+		if err != nil || u.Disabled || u.DisplayName != "Carol" || !u.CredentialsEqual(carol) {
+			t.Fatalf("%q: user half saved: %+v, %v", tc.group, u, err)
+		}
+	}
+	res := e.request("POST", path, form("display_name", "Changed", "disabled", "on", "group", gid, "password", "a-new-long-password"), true)
+	if res.Code != http.StatusSeeOther {
+		t.Fatalf("valid save: %d", res.Code)
+	}
+	old := *carol
+	old.Disabled = true // CredentialsEqual then differs only by the password
+	u, err := e.users.ByID(ctx, carol.ID)
+	if err != nil || !u.Disabled || u.DisplayName != "Changed" || u.CredentialsEqual(&old) {
+		t.Fatalf("valid save not applied: %+v, %v", u, err)
+	}
+	if groups, err := e.users.Memberships(ctx, carol.ID); err != nil || len(groups) != 1 || groups[0].ID != g.ID {
+		t.Fatalf("groups not saved: %+v, %v", groups, err)
 	}
 }
