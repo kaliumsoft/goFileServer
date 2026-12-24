@@ -31,9 +31,11 @@ func (s *Service) Trash(ctx context.Context, e *Entry, ownerID int64, viewPath s
 		SrcPath: e.Path, DstSID: e.StorageID, ActorID: ownerID,
 		Details: operationDetails{ViewPath: viewPath, Fingerprint: fingerprint(t), Old: e}}
 	o.DstPath = storage.Internal + "/trash/" + o.ID
-	if err := s.beginOperation(ctx, &o); err != nil {
+	end, err := s.startOperation(ctx, &o)
+	if err != nil {
 		return nil, err
 	}
+	defer end()
 	ctx = context.WithoutCancel(ctx) // a client that disconnects now must not leave the item between folder and trash
 	if err := be.Rename(ctx, e.Path, o.DstPath); err != nil {
 		// Keep the intent: a backend may have copied bytes before a failed delete.
@@ -196,9 +198,11 @@ func (s *Service) restoreTrash(ctx context.Context, ownerID int64, t *TrashEntry
 	o := operation{Kind: "restore", FileID: t.RootFileID, SrcSID: t.StorageID, SrcPath: t.BlobPath,
 		DstSID: t.StorageID, DstPath: t.OriginalPath, ActorID: ownerID,
 		Details: operationDetails{TrashID: t.ID, Fingerprint: fingerprint(tree)}}
-	if err := s.beginOperation(ctx, &o); err != nil {
+	end, err := s.startOperation(ctx, &o)
+	if err != nil {
 		return nil, err
 	}
+	defer end()
 	ctx = context.WithoutCancel(ctx) // as in Trash
 	if err := be.Rename(ctx, o.SrcPath, o.DstPath); err != nil {
 		return nil, err

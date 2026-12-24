@@ -82,6 +82,9 @@ type Service struct {
 
 	skipMu  sync.Mutex
 	skipped map[skipRef]bool // folders cached empty until RetrySkipped reads them
+
+	busyMu sync.Mutex
+	busy   map[string]operation // running here only, like the path locks: a command line rescan does not see them
 }
 
 type skipRef struct {
@@ -848,16 +851,28 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 			return err
 		}
 		var delta int64
-		for _, name := range gone {
-			p := path.Join(dir.Path, name)
-			// The listing ran before the lock: a file saved since is on disk now, and its row must stay.
-			info, statErr := be.Stat(ctx, p)
+		wrote := false
+		// The listing ran before the lock: a file saved since is on disk now, and its row must stay.
+		infos, missing := make([]storage.Info, len(gone)), make([]bool, len(gone))
+		// Read before and after the Stats, for an operation undone while they run and for one that begins then.
+		busy := s.busyPaths(dir.StorageID)
+		for n, name := range gone {
+			info, statErr := be.Stat(ctx, path.Join(dir.Path, name))
 			if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
 				return statErr
 			}
+			infos[n], missing[n] = info, statErr != nil
+		}
+		busy = append(busy, s.busyPaths(dir.StorageID)...)
+		for n, name := range gone {
+			p := path.Join(dir.Path, name)
+			if covered(p, busy) {
+				continue
+			}
 			// A file that became a folder, or the reverse, is a new item: its old row goes.
-			if c, err := row(ctx, tx, dir.StorageID, p); err == nil && (statErr != nil || c.IsDir != info.IsDir) {
+			if c, err := row(ctx, tx, dir.StorageID, p); err == nil && (missing[n] || c.IsDir != infos[n].IsDir) {
 				delta -= c.Size
+				wrote = true
 				if err := deleteTree(ctx, tx, dir.StorageID, p); err != nil {
 					return err
 				}
@@ -866,7 +881,7 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 		for _, i := range changed {
 			p := path.Join(dir.Path, i.Name)
 			c, err := row(ctx, tx, dir.StorageID, p)
-			if err != nil {
+			if err != nil || covered(p, busy) {
 				continue
 			}
 			mt := i.MTime.Unix()
@@ -886,16 +901,21 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 			}
 			changedFiles = append(changedFiles, changedFile{path: p, id: c.ID, oldSize: c.Size, oldMTime: c.StorageMTime, size: i.Size, mtime: mt, prev: prev})
 			delta += i.Size - c.Size
+			wrote = true
 		}
 		for _, t := range added {
 			p := path.Join(dir.Path, t.info.Name)
-			if _, err := row(ctx, tx, dir.StorageID, p); err == nil {
+			if _, err := row(ctx, tx, dir.StorageID, p); err == nil || covered(p, busy) {
 				continue
 			}
 			if err := insertTree(ctx, tx, dir.StorageID, dir.ID, p, t); err != nil {
 				return err
 			}
 			delta += t.size
+			wrote = true
+		}
+		if !wrote { // a new ETag would make every client sync the folder and its parents again
+			return nil
 		}
 		return bump(ctx, tx, dir.StorageID, dir.Path, delta)
 	})
