@@ -15,6 +15,8 @@ Branch `devel/v1.1.0` has a large round committed on 2026-12-23 after `2544909`,
 
 ## Current state
 
+- 2026-12-24. Delete is a separate red button at the bottom right of the policy controls. Chromium verified placement at 390 and 1440 pixels.
+
 - 2026-12-24. Running and blocked drains count toward Pending tasks. Pending tasks and Storage lifecycle show progress above the forms and refresh running drains every five seconds. Chromium verified a simulated running-to-blocked update and retry visibility. The Drain button in each eligible policy opens route preview and confirmation. Between scheduled reconciliation passes the worker processes drain objects back-to-back, polling once per second when idle. Focused SQLite and PostgreSQL tests passed. Chromium verified the policy controls and Pending tasks refresh on locally rendered pages. VM schema 47 verified on 2e98faf.
 
 - PostgreSQL migration 047 adds missing drain totals on databases created by an early version of 042. The VM reported SQLSTATE 42703 at schema 46. Backup before upgrade is `~/ncclone-vm/ncc-before-047.dump`. The upgrade regression and drain failure recovery tests passed on PostgreSQL 17.

@@ -320,7 +320,13 @@ button.busy::before { content: ""; display: inline-block; width: .85em; height: 
 .slm-table td { vertical-align: top; }
 .slm-controls { min-width: 15rem; width: 27%; }
 @media (max-width: 960px) { .slm-controls { width: auto; } }
-.slm-policy-actions { display: contents; }
+.slm-controls .slm-delete-policy { display: flex; justify-content: flex-end; justify-self: stretch; margin-top: var(--space-4); }
+.slm-delete-policy button.danger { background: var(--color-danger); border-color: var(--color-danger); color: var(--color-on-danger); }
+.slm-delete-policy button.danger:hover { filter: brightness(.9); }
+@media (min-width: 961px) {
+  .slm-table td.slm-controls:has(.slm-delete-policy) { position: relative; padding-bottom: 5rem; }
+  .slm-controls .slm-delete-policy { position: absolute; right: 1.2rem; bottom: 1rem; }
+}
 .slm-controls details[open] { position: fixed; z-index: 20; inset: 50% auto auto 50%; width: min(42rem, calc(100vw - 2rem)); max-height: min(90vh, 42rem); overflow: auto; overscroll-behavior: contain; scroll-padding-bottom: 5rem; transform: translate(-50%, -50%); padding: var(--space-5); border: 1px solid var(--color-border-strong); border-radius: var(--panel-radius); background: var(--color-surface); box-shadow: var(--shadow-overlay), 0 0 0 100vmax var(--color-backdrop); }
 .slm-controls details[open] > summary { margin: calc(var(--space-5) * -1) calc(var(--space-5) * -1) var(--space-4); padding: var(--space-4) var(--space-5); border-bottom: 1px solid var(--color-divider); background: var(--color-surface-subtle); }
 .slm-controls details[open] > summary { display: flex; justify-content: space-between; align-items: center; list-style: none; }
