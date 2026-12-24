@@ -877,14 +877,15 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 			if err := tx.QueryRow(ctx, `SELECT sha256 FROM filecache WHERE id = ?`, c.ID).Scan(&prev); err != nil {
 				return err
 			}
+			etag := newETag()
 			if _, err := tx.Exec(ctx, `UPDATE filecache SET size = ?, mtime = ?, storage_mtime = ?, etag = ?, checksum = '', sha256 = '' WHERE id = ?`,
-				i.Size, mt, mt, newETag(), c.ID); err != nil {
+				i.Size, mt, mt, etag, c.ID); err != nil {
 				return err
 			}
 			if err := forgetTiered(ctx, tx, dir.StorageID, p); err != nil {
 				return err
 			}
-			changedFiles = append(changedFiles, changedFile{path: p, id: c.ID, oldSize: c.Size, oldMTime: c.StorageMTime, size: i.Size, mtime: mt, prev: prev})
+			changedFiles = append(changedFiles, changedFile{path: p, id: c.ID, etag: etag, oldSize: c.Size, oldMTime: c.StorageMTime, size: i.Size, mtime: mt, prev: prev})
 			delta += i.Size - c.Size
 		}
 		for _, t := range added {
@@ -910,6 +911,7 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 type changedFile struct {
 	path            string
 	id              int64
+	etag            string
 	oldSize, size   int64
 	oldMTime, mtime int64
 	prev            string // sha256 recorded before the change, "" if none
@@ -930,8 +932,13 @@ func (s *Service) hashChanged(ctx context.Context, be storage.Backend, sid int64
 			slog.WarnContext(ctx, "scan: hash of changed file failed", "storage", sid, "path", f.path, "err", err)
 			continue
 		}
-		if _, err := s.DB.Exec(ctx, `UPDATE filecache SET sha256 = ? WHERE id = ?`, sum, f.id); err != nil {
+		res, err := s.DB.Exec(ctx, `UPDATE filecache SET sha256 = ? WHERE id = ? AND etag = ?`, sum, f.id, f.etag)
+		if err != nil {
 			slog.WarnContext(ctx, "scan: store hash of changed file failed", "storage", sid, "path", f.path, "err", err)
+			continue
+		}
+		// A save since the listing changed the ETag: these bytes are no longer the file's.
+		if n, err := res.RowsAffected(); err == nil && n == 0 {
 			continue
 		}
 		slog.DebugContext(ctx, "scan: file changed on disk", "storage", sid, "path", f.path,

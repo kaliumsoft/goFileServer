@@ -1,15 +1,21 @@
 package files
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
+
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"ncclone/internal/db"
 	"ncclone/internal/dbtest"
+	"ncclone/internal/storage"
 )
 
 func TestScan(t *testing.T) {
@@ -127,5 +133,67 @@ func TestListingFollowsTypeChange(t *testing.T) {
 			}
 			etag = root.ETag
 		}
+	}
+}
+
+// openHook runs during() once, after the opened file has been read, as a save during a rescan would.
+type openHook struct {
+	storage.Backend
+	during func()
+}
+
+func (h *openHook) Open(ctx context.Context, p string) (io.ReadSeekCloser, error) {
+	f, err := h.Backend.Open(ctx, p)
+	if err != nil || h.during == nil {
+		return f, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	during := h.during
+	h.during = nil
+	during()
+	return memFile{bytes.NewReader(b)}, err
+}
+
+type memFile struct{ *bytes.Reader }
+
+func (memFile) Close() error { return nil }
+
+func TestRescanHashAndConcurrentSave(t *testing.T) {
+	for _, save := range []string{"", "saved by user"} {
+		t.Run("save="+save, func(t *testing.T) {
+			ctx := context.Background()
+			s, sid, _ := lifecycleService(t)
+			e := putText(t, s, sid, "a.raw", "one")
+			want := "edited outside"
+			if err := os.WriteFile(filepath.Join(s.DataDir, "home/test/a.raw"), []byte(want), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			be, err := s.Backend(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hook := &openHook{Backend: be}
+			if save != "" {
+				want = save
+				hook.during = func() { putText(t, s, sid, "a.raw", save) }
+			}
+			s.backends[sid] = hook
+			if _, err := s.Rescan(ctx, sid); err != nil {
+				t.Fatal(err)
+			}
+			s.backends[sid] = be
+			var got string
+			if err := s.DB.QueryRow(ctx, `SELECT sha256 FROM filecache WHERE id = ?`, e.ID).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if sum := sha256.Sum256([]byte(want)); got != hex.EncodeToString(sum[:]) {
+				t.Errorf("recorded sha256 %q is not that of %q", got, want)
+			}
+			st, err := s.Scan(ctx, sid, "", func(p, problem string) { t.Log(p, problem) })
+			if err != nil || st.Mismatched != 0 {
+				t.Errorf("scan after rescan: %+v %v", st, err)
+			}
+		})
 	}
 }
