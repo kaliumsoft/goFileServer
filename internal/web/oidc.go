@@ -23,6 +23,9 @@ import (
 
 const oidcCookie = "ncc_oidc"
 
+// A request context has no deadline, so only a client timeout frees sign-ins from a silent identity provider.
+var oidcClient = &http.Client{Timeout: 10 * time.Second}
+
 // oidcProvider discovers its issuer lazily so an unreachable IdP never stops the server from starting.
 type oidcProvider struct {
 	cfg  config.OIDCProvider
@@ -36,7 +39,8 @@ func (p *oidcProvider) provider(ctx context.Context) (*oidc.Provider, error) {
 	if p.prov != nil {
 		return p.prov, nil
 	}
-	prov, err := oidc.NewProvider(ctx, p.cfg.IssuerURL)
+	// The provider keeps this context's client for its later key fetches.
+	prov, err := oidc.NewProvider(oidc.ClientContext(ctx, oidcClient), p.cfg.IssuerURL)
 	if err != nil {
 		return nil, err
 	}
@@ -173,14 +177,14 @@ func (h *Handler) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		h.oidcFail(w, "The sign-in service is not reachable. Try again later.", http.StatusBadGateway)
 		return
 	}
-	tok, err := h.oauthConfig(p, prov).Exchange(ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(st.Verifier))
+	tok, err := h.oauthConfig(p, prov).Exchange(oidc.ClientContext(ctx, oidcClient), r.URL.Query().Get("code"), oauth2.VerifierOption(st.Verifier))
 	if err != nil {
 		logs.AuthEvent(ctx, slog.LevelWarn, "single sign-on failed", "", "provider", p.cfg.ID, "err", err)
 		h.oidcFail(w, "Sign-in could not be completed.", http.StatusUnauthorized)
 		return
 	}
 	rawID, _ := tok.Extra("id_token").(string)
-	idt, err := prov.Verifier(&oidc.Config{ClientID: p.cfg.ClientID}).Verify(ctx, rawID)
+	idt, err := prov.Verifier(&oidc.Config{ClientID: p.cfg.ClientID}).Verify(oidc.ClientContext(ctx, oidcClient), rawID)
 	if err != nil || idt.Nonce != st.Nonce {
 		logs.AuthEvent(ctx, slog.LevelWarn, "single sign-on could not be verified", "", "provider", p.cfg.ID, "err", err)
 		h.oidcFail(w, "Sign-in could not be verified.", http.StatusUnauthorized)
