@@ -20,7 +20,7 @@
       event.preventDefault();
       if (form.nextElementSibling && form.nextElementSibling.classList.contains("slm-delete-choice")) return;
       var choice = el("div", "", "slm-delete-choice");
-      choice.append(el("p", "Delete this mirror policy? You can leave the mirrored files on storage (the app then forgets them), or delete them first.", "muted"));
+      choice.append(el("p", "Delete this mirror policy? You can leave the mirrored files on storage (the app then forgets them), or delete them first. A copy whose original is missing is kept.", "muted"));
       choice.append(btn("Break and keep mirrored files", "secondary", function () {
         // Same form, other endpoint: /delete becomes /keep-files. The server removes the destinations and the policy.
         form.setAttribute("action", form.getAttribute("action").replace(/\/delete$/, "/keep-files"));

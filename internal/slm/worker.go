@@ -221,11 +221,64 @@ func (w Worker) delete(ctx context.Context, job *Job) error {
 	if err != nil {
 		return err
 	}
+	if err := w.keepLastCopy(ctx, b, job); err != nil {
+		return err
+	}
 	if err := b.Remove(ctx, job.ObjectKey); err != nil {
 		return err
 	}
 	_, err = w.Queue.DB.Exec(ctx, `DELETE FROM slm_copies WHERE storage_id = ? AND object_key = ?`, job.DestinationID, job.ObjectKey)
 	return err
+}
+
+// keepLastCopy returns an error, which delays the job, when its replica may be the last good copy of a file.
+func (w Worker) keepLastCopy(ctx context.Context, dst storage.Backend, job *Job) error {
+	if _, err := dst.Stat(ctx, job.ObjectKey); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var sid, file int64
+	var name string
+	var other bool
+	// A replica with its own delete still open does not count: the two jobs would each rely on the other.
+	err := w.Queue.DB.QueryRow(ctx, `SELECT COALESCE(g.source_storage_id,0), g.source_path, g.source_file_id,
+		EXISTS(SELECT 1 FROM slm_copies o WHERE o.generation_id=c.generation_id AND o.role='replica' AND o.state='verified' AND o.deleted_at=0
+			AND NOT EXISTS(SELECT 1 FROM slm_jobs j WHERE j.generation_id=o.generation_id AND j.destination_id=o.storage_id
+				AND j.object_key=o.object_key AND j.action IN ('break','delete') AND j.state<>'done'))
+		FROM slm_copies c JOIN slm_generations g ON g.id=c.generation_id
+		WHERE c.storage_id=? AND c.object_key=? AND c.generation_id=? AND c.deleted_at=0`,
+		job.DestinationID, job.ObjectKey, job.GenerationID).Scan(&sid, &name, &file, &other)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && other {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	// The file ID follows renames and the trash, which the generation's path may not have caught up with.
+	if file != 0 {
+		err := w.Queue.DB.QueryRow(ctx, "SELECT storage_id, path FROM filecache WHERE id=?", file).Scan(&sid, &name)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	var removed bool
+	if err := w.Queue.DB.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM storages WHERE id=? AND kind='removed')", sid).Scan(&removed); err != nil {
+		return err
+	}
+	if sid == 0 || removed {
+		return nil
+	}
+	src, err := w.Files.Backend(ctx, sid)
+	if err == nil {
+		if _, err = src.Stat(ctx, name); err == nil {
+			return nil
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("kept: the original %q is missing, so this copy is the last one; restore the file from it, or delete the copy by hand", name)
+		}
+	}
+	// %v, not %w: failJob ends a job for good on ErrEmptyStorage, and an unreachable source can come back.
+	return fmt.Errorf("copy not deleted, the original %q cannot be checked: %v", name, err)
 }
 
 var errSuperseded = errors.New("source superseded")
