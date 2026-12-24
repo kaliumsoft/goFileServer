@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"path"
 	"slices"
 	"sort"
@@ -36,6 +37,49 @@ type operation struct {
 	ActorID          int64
 	CreatedAt        int64
 	Details          operationDetails
+	// The moved item before and after the move, for keepTimes; recovery does not know them, so its rows keep their times.
+	before, after tree
+}
+
+// readTimes reads again what a rename has put on a storage that is not local, where it is a copy with new times. The
+// bytes have moved by then, so a failure only leaves the times as they were.
+func (o *operation) readTimes(ctx context.Context, be storage.Backend, before tree) bool {
+	if isLocal(be) { // as in renameInStorage
+		return false
+	}
+	after, err := verifyTree(ctx, be, o.DstPath, o.Details.Fingerprint)
+	if err != nil {
+		slog.WarnContext(ctx, "moved, but the new file times are not read", "op", o.ID, "path", o.DstPath, "err", err)
+		return false
+	}
+	o.before, o.after = before, after
+	return true
+}
+
+// keepTimes records the new storage times of files whose bytes the server moved, so that no listing takes the move for
+// a change made outside it. A row that did not match before the move keeps its time, so that change is still noticed.
+func keepTimes(ctx context.Context, tx *db.Tx, sid int64, p string, before, after tree) error {
+	if !after.info.IsDir {
+		was, now := before.info.MTime.Unix(), after.info.MTime.Unix()
+		if was == now {
+			return nil
+		}
+		_, err := tx.Exec(ctx, `UPDATE filecache SET storage_mtime = ? WHERE storage_id = ? AND path = ? AND storage_mtime = ? AND size = ?`,
+			now, sid, p, was, after.size)
+		return err
+	}
+	old := map[string]tree{}
+	for _, k := range before.kids {
+		old[k.info.Name] = k
+	}
+	for _, k := range after.kids {
+		if b, ok := old[k.info.Name]; ok {
+			if err := keepTimes(ctx, tx, sid, path.Join(p, k.info.Name), b, k); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (o operation) stage() string { return storage.Internal + "/tmp/" + o.ID + "/new" }
