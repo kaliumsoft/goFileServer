@@ -69,9 +69,11 @@ var errCrossDevice = errors.New("rename crosses a mounted disk")
 func (s *Service) renameInStorage(ctx context.Context, be storage.Backend, src *Entry, dst string, t tree) (*Entry, bool, error) {
 	o := operation{ID: randHex(16), Kind: "move", FileID: src.ID, SrcSID: src.StorageID, SrcPath: src.Path,
 		DstSID: src.StorageID, DstPath: dst, Details: operationDetails{Fingerprint: fingerprint(t)}}
-	if err := s.beginOperation(ctx, &o); err != nil {
+	end, err := s.startOperation(ctx, &o)
+	if err != nil {
 		return nil, false, err
 	}
+	defer end()
 	if err := be.Rename(ctx, src.Path, dst); err != nil {
 		if errors.Is(err, syscall.EXDEV) { // a disk mounted inside the storage: the caller copies instead
 			return nil, false, errors.Join(errCrossDevice, s.forgetOperation(context.WithoutCancel(ctx), o))
@@ -174,9 +176,11 @@ func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst st
 			return nil, false, err
 		}
 	}
-	if err := s.beginOperation(ctx, &o); err != nil {
+	end, err := s.startOperation(ctx, &o)
+	if err != nil {
 		return nil, false, err
 	}
+	defer end()
 	gate, _ := ctx.Value(gateKey{}).(Gate)
 	ctx = trackTransfer(ctx, t)
 	ctx = storage.WithWorkers(ctx, copyWorkers)

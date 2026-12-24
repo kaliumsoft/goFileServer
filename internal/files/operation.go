@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -52,6 +54,52 @@ func (s *Service) beginOperation(ctx context.Context, o *operation) error {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		o.ID, o.Kind, o.FileID, o.SrcSID, o.SrcPath, o.DstSID, o.DstPath, o.ActorID, o.CreatedAt, string(b))
 	return err
+}
+
+// startOperation journals o and counts it as running in this process until end is called.
+func (s *Service) startOperation(ctx context.Context, o *operation) (end func(), err error) {
+	if o.ID == "" {
+		o.ID = randHex(16)
+	}
+	id := o.ID
+	s.busyMu.Lock()
+	if s.busy == nil {
+		s.busy = map[string]operation{}
+	}
+	s.busy[id] = *o
+	s.busyMu.Unlock()
+	end = func() {
+		s.busyMu.Lock()
+		defer s.busyMu.Unlock()
+		delete(s.busy, id)
+	}
+	if err := s.beginOperation(ctx, o); err != nil {
+		end()
+		return nil, err
+	}
+	return end, nil
+}
+
+// busyPaths lists the paths of storage sid that running operations change; a plain copy leaves its source alone.
+func (s *Service) busyPaths(sid int64) []string {
+	s.busyMu.Lock()
+	defer s.busyMu.Unlock()
+	var out []string
+	for _, o := range s.busy {
+		if o.SrcSID == sid && o.Kind != "copy" {
+			out = append(out, o.SrcPath)
+		}
+		if o.DstSID == sid {
+			out = append(out, o.DstPath)
+		}
+	}
+	return out
+}
+
+// covered reports whether p is one of the busy paths, or above or below one. "" is the storage root, above all.
+func covered(p string, busy []string) bool {
+	within := func(p, dir string) bool { return dir == "" || p == dir || strings.HasPrefix(p, dir+"/") }
+	return slices.ContainsFunc(busy, func(b string) bool { return within(p, b) || within(b, p) })
 }
 
 func operationPhase(ctx context.Context, tx *db.Tx, o *operation, phase string) error {
