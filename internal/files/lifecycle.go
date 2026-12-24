@@ -247,6 +247,10 @@ func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst st
 	if err == nil {
 		staged, err = verifyTree(ctx, dstBE, o.stage(), o.Details.Fingerprint)
 	}
+	// The original of a move is deleted, so a copy on a local disk is read back; an S3 write that reports no error is trusted.
+	if err == nil && move && isLocal(dstBE) {
+		err = s.verifyMoved(ctx, srcBE, dstBE, o, staged)
+	}
 	if gate.Acquire != nil {
 		if aerr := gate.Acquire(ctx); aerr != nil {
 			return nil, false, errors.Join(err, aerr, s.rollbackOp(context.WithoutCancel(ctx), o, false))
@@ -279,6 +283,81 @@ func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst st
 	}
 	e, err = s.Get(ctx, dstSID, dst)
 	return e, old == nil, err
+}
+
+// verifyMoved compares the content of every staged file with its original, which verifyTree does not.
+func (s *Service) verifyMoved(ctx context.Context, srcBE, dstBE storage.Backend, o operation, staged tree) error {
+	same := o.SrcSID == o.DstSID
+	if same { // a tiered file was copied as a row only and has no bytes on either side
+		srcBE, dstBE = Raw(srcBE), Raw(dstBE)
+	}
+	lo, hi := subtree(o.SrcPath)
+	rows, err := s.DB.Query(ctx, `SELECT path, sha256 FROM filecache WHERE storage_id = ? AND sha256 <> ''
+		AND (path = ? OR (path >= ? AND path < ?))`, o.SrcSID, o.SrcPath, lo, hi)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	recorded := map[string]string{}
+	for rows.Next() {
+		var p, sum string
+		if err := rows.Scan(&p, &sum); err != nil {
+			return err
+		}
+		recorded[p] = sum
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close() // the files take long to read: do not hold a database connection meanwhile
+	check := func(sp, cp string) error {
+		got, err := sha256File(ctx, dstBE, cp)
+		if same && errors.Is(err, fs.ErrNotExist) {
+			if _, serr := srcBE.Stat(ctx, sp); errors.Is(serr, fs.ErrNotExist) {
+				return nil
+			}
+		}
+		if err != nil {
+			return err
+		}
+		want := recorded[sp]
+		if got == want {
+			return nil
+		}
+		original, err := sha256File(ctx, srcBE, sp)
+		if err != nil {
+			return err
+		}
+		if got != original {
+			return &Reason{ErrInvalid, "the copy of " + path.Base(sp) + " does not match the original; the original was kept"}
+		}
+		if want != "" {
+			slog.WarnContext(ctx, "moved file no longer matches its recorded hash: it was damaged or changed before the move",
+				"storage", o.SrcSID, "path", sp)
+		}
+		return nil
+	}
+	g := storage.NewGroup(ctx)
+	var visit func(tree, string)
+	visit = func(n tree, rel string) {
+		if n.info.IsDir {
+			for _, k := range n.kids {
+				if g.Failed() {
+					return
+				}
+				visit(k, path.Join(rel, k.info.Name))
+			}
+			return
+		}
+		sp, cp := path.Join(o.SrcPath, rel), path.Join(o.stage(), rel)
+		if n.size <= storage.SmallFile {
+			g.Go(func() error { return check(sp, cp) })
+		} else {
+			g.Record(check(sp, cp))
+		}
+	}
+	visit(staged, "")
+	return g.Wait()
 }
 
 // unchangedSince checks, once the lock is back, that neither the source nor the destination was touched during the copy.
