@@ -67,10 +67,6 @@ func (p *Policy) normalizeTargets() error {
 		}
 		return nil
 	}
-	if p.Action != "mirror" {
-		p.Destinations = nil
-		return nil
-	}
 	p.Destinations = append([]Destination(nil), p.targets()...)
 	seen := map[int64]bool{}
 	required := 0

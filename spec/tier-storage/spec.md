@@ -37,7 +37,7 @@ AC-22 and AC-23 are implemented. A policy has a source and up to ten ordered des
 
 ## Out of scope
 
-Fast-disk read-through caching for slow-disk or S3 files, recall to the source on request, bring back on read, automatic repair of a damaged tier copy, tiering by free disk space, and the `retire` action, which stays without effect. Keep fast-disk caching and bring-back-on-read pending.
+Fast-disk read-through caching for slow-disk or S3 files, recall to the source on request, bring back on read, automatic repair of a damaged tier copy, tiering by free disk space, and the `retire` action, which can no longer be chosen; old policies with it have no effect. Keep fast-disk caching and bring-back-on-read pending.
 
 ## Acceptance criteria
 

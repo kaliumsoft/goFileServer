@@ -79,16 +79,8 @@ func PreviewTierDrain(ctx context.Context, d *db.DB, policyID, sourceID, targetI
 	return preview, err
 }
 
-// StartTierDrain starts a durable move to an adjacent level. targetID zero means the source storage.
-func StartTierDrain(ctx context.Context, d *db.DB, policyID, sourceID, targetID int64) (TierDrain, error) {
-	return startTierDrain(ctx, d, policyID, sourceID, targetID, 0)
-}
-
-func StartTierDrainAtRevision(ctx context.Context, d *db.DB, policyID, sourceID, targetID, revision int64) (TierDrain, error) {
-	return startTierDrain(ctx, d, policyID, sourceID, targetID, revision)
-}
-
-func startTierDrain(ctx context.Context, d *db.DB, policyID, sourceID, targetID, expectedRevision int64) (TierDrain, error) {
+// StartTierDrainAtRevision starts a durable move to an adjacent level. targetID zero means the source storage.
+func StartTierDrainAtRevision(ctx context.Context, d *db.DB, policyID, sourceID, targetID, expectedRevision int64) (TierDrain, error) {
 	p, err := LoadPolicy(ctx, d, policyID)
 	if err != nil {
 		return TierDrain{}, err
@@ -175,19 +167,6 @@ func ListTierDrains(ctx context.Context, d *db.DB) (map[int64]TierDrain, error) 
 		out[v.PolicyID] = v
 	}
 	return out, rows.Err()
-}
-
-func loadTierDrain(ctx context.Context, d *db.DB, policyID int64) (*TierDrain, error) {
-	var v TierDrain
-	err := d.QueryRow(ctx, `SELECT id,policy_id,policy_revision,source_storage_id,target_storage_id,target_prefix,state,moved_objects,moved_bytes,total_objects,total_bytes,last_error FROM slm_tier_drains WHERE policy_id=? ORDER BY id DESC LIMIT 1`, policyID).
-		Scan(&v.ID, &v.PolicyID, &v.PolicyRevision, &v.SourceStorageID, &v.TargetStorageID, &v.TargetPrefix, &v.State, &v.MovedObjects, &v.MovedBytes, &v.TotalObjects, &v.TotalBytes, &v.LastError)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &v, nil
 }
 
 // progressTierDrain reports whether another step can run immediately.

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"ncclone/internal/files"
 	"ncclone/internal/slm"
 )
 
@@ -399,5 +400,88 @@ func TestSLMAdminPolicyJSON(t *testing.T) {
 	}
 	if w := e.request("GET", "/api/admin/slm/policies/1", nil, false); w.Code == http.StatusOK {
 		t.Fatalf("anonymous policy json served: %d", w.Code)
+	}
+}
+
+func TestSLMAdminRefusesRetirePolicy(t *testing.T) {
+	e := browserServer(t, "")
+	if _, err := e.files.DB.Exec(t.Context(), `UPDATE storages SET slm_only = TRUE WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.users.Update(t.Context(), e.user.ID, "Alice", "", true, false, -1); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(path string) {
+		t.Helper()
+		w := e.request("POST", path, strings.NewReader("action=retire&path_prefix=old&destination_storage_id=1"), true)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `policy action "retire" is not available: choose mirror or tier`) {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	refused("/api/admin/slm/policies")
+	p, err := slm.SavePolicy(t.Context(), e.files.DB, slm.Policy{Action: "tier", PathPrefix: "old", DestinationID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused("/api/admin/slm/policies/" + strconv.FormatInt(p.ID, 10))
+	policies, err := slm.ListAllPolicies(t.Context(), e.files.DB)
+	if err != nil || len(policies) != 1 || policies[0].Action != "tier" || policies[0].Revision != p.Revision {
+		t.Fatalf("policies after refusals = %+v, err = %v", policies, err)
+	}
+}
+
+func TestSLMAdminOldRetirePolicyHasNoEffectAndCanBeDeleted(t *testing.T) {
+	e := browserServer(t, "")
+	ctx := t.Context()
+	if err := e.users.Update(ctx, e.user.ID, "Alice", "", true, false, -1); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := e.files.DB.QueryRow(ctx, `INSERT INTO slm_policies (revision, enabled, priority, path_prefix, glob, exclude_json, size_gte, action, selector_json, minimum_copies, grace_days, trash_days) VALUES (1, TRUE, 0, 'old', '', '[]', 0, 'retire', '{}', 1, 14, 0) RETURNING id`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	policy := "/api/admin/slm/policies/" + strconv.FormatInt(id, 10)
+
+	page := e.request("GET", "/admin?tab=slm", nil, true).Body.String()
+	for _, want := range []string{
+		"retire #" + strconv.FormatInt(id, 10) + "<",
+		">No effect</span>",
+		`action="` + policy + `"><select name="action" required><option value="" selected disabled></option><option value="mirror">Mirror</option><option value="tier">Tier</option></select>`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("page lacks %q: %s", want, page)
+		}
+	}
+	if strings.Contains(page, `value="retire"`) || strings.Contains(page, ">Enabled</span>") {
+		t.Fatalf("page still offers retire or calls it enabled: %s", page)
+	}
+
+	p, err := slm.LoadPolicy(ctx, e.files.DB, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := []files.Entry{{ID: 1, StorageID: e.user.HomeStorageID, Path: "old/a.txt", Size: 1}}
+	plan, err := slm.CreatePlan(ctx, e.files.DB, p, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := slm.ApprovePlan(ctx, e.files.DB, plan.ID, p, entries, e.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := slm.EnqueueApprovedPlan(ctx, e.files.DB, plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	var jobs int
+	if err := e.files.DB.QueryRow(ctx, `SELECT COUNT(*) FROM slm_jobs`).Scan(&jobs); err != nil || jobs != 0 {
+		t.Fatalf("a retire policy queued %d jobs: %v", jobs, err)
+	}
+
+	for _, path := range []string{"/api/admin/slm/plans/" + strconv.FormatInt(plan.ID, 10) + "/delete", policy + "/delete", policy + "/purge"} {
+		if w := e.request("POST", path, nil, true); w.Code != http.StatusSeeOther {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	if policies, err := slm.ListAllPolicies(ctx, e.files.DB); err != nil || len(policies) != 0 {
+		t.Fatalf("policies after purge = %+v, err = %v", policies, err)
 	}
 }

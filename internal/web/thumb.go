@@ -231,24 +231,24 @@ func saveThumb(cache string, b []byte) {
 	}
 }
 
-// shrink scales src so its longer side is at most max, averaging the source pixels under each target pixel,
+// shrink scales src so its longer side is at most limit, averaging the source pixels under each target pixel,
 // and flattens transparency onto white (JPEG has no alpha).
-func shrink(src image.Image, max int) *image.RGBA {
+func shrink(src image.Image, limit int) *image.RGBA {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	tw, th := w, h
-	if w >= h && w > max {
-		tw, th = max, max*h/w
-	} else if h > w && h > max {
-		tw, th = max*w/h, max
+	if w >= h && w > limit {
+		tw, th = limit, limit*h/w
+	} else if h > w && h > limit {
+		tw, th = limit*w/h, limit
 	}
-	tw, th = maxInt(tw, 1), maxInt(th, 1)
+	tw, th = max(tw, 1), max(th, 1)
 	flat := image.NewRGBA(image.Rect(0, 0, tw, th))
 	draw.Draw(flat, flat.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
 	for y := 0; y < th; y++ {
-		y0, y1 := y*h/th, maxInt((y+1)*h/th, y*h/th+1)
+		y0, y1 := y*h/th, max((y+1)*h/th, y*h/th+1)
 		for x := 0; x < tw; x++ {
-			x0, x1 := x*w/tw, maxInt((x+1)*w/tw, x*w/tw+1)
+			x0, x1 := x*w/tw, max((x+1)*w/tw, x*w/tw+1)
 			var r, g, bl, a, n uint64
 			for sy := y0; sy < y1; sy++ {
 				for sx := x0; sx < x1; sx++ {
@@ -262,11 +262,4 @@ func shrink(src image.Image, max int) *image.RGBA {
 		}
 	}
 	return flat
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }

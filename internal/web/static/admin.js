@@ -253,8 +253,8 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
     add.hidden = !multiple;
     rows.forEach(function (row, i) {
       row.hidden = row.disabled = !multiple && i > 0;
-      row.querySelector("legend").textContent = multiple ? "Destination " + (i + 1) : "Destination (unused for retire)";
-      row.querySelector("[name=destination_storage_id]").required = action.value !== "retire";
+      row.querySelector("legend").textContent = multiple ? "Destination " + (i + 1) : "Destination";
+      row.querySelector("[name=destination_storage_id]").required = multiple;
       row.querySelector(".slm-role").hidden = !mirror;
       row.querySelector(".slm-idle").hidden = !tier;
       row.querySelector(".slm-order").hidden = !multiple;

@@ -26,6 +26,12 @@ func TestStoredPlanRejectsChangedPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Same revision, but the settings now select other files.
+	changed := p
+	changed.Exclude = []string{"a.jpg"}
+	if err := ApprovePlan(ctx, d, plan.ID, changed, entries, 7); err == nil || err.Error() != "stale policy plan" {
+		t.Fatalf("changed settings: err = %v", err)
+	}
 	p, err = SavePolicy(ctx, d, p)
 	if err != nil {
 		t.Fatal(err)

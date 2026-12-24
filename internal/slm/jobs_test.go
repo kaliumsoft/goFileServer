@@ -847,3 +847,35 @@ func TestRepairFromSameGenerationWithoutPrimary(t *testing.T) {
 		}
 	}
 }
+
+func (q Queue) Enqueue(ctx context.Context, generationID, destinationID, policyRevision int64, action, dedupeKey, objectKey string) (*Job, error) {
+	return q.enqueue(ctx, generationID, destinationID, policyRevision, 0, action, dedupeKey, objectKey)
+}
+
+func (q Queue) EnqueueForPolicy(ctx context.Context, generationID, destinationID, policyRevision, policyID int64, action, dedupeKey, objectKey string) (*Job, error) {
+	return q.enqueue(ctx, generationID, destinationID, policyRevision, policyID, action, dedupeKey, objectKey)
+}
+
+func (q Queue) enqueue(ctx context.Context, generationID, destinationID, policyRevision, policyID int64, action, dedupeKey, objectKey string) (*Job, error) {
+	now := time.Now().Unix()
+	var job Job
+	err := q.DB.InTx(ctx, func(tx *db.Tx) error {
+		var owner any
+		if policyID != 0 {
+			owner = policyID
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO slm_jobs
+			(dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run, object_key, policy_id,destination_prefix)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,COALESCE((SELECT prefix FROM slm_policy_destinations WHERE policy_id=? AND storage_id=?),''))
+			ON CONFLICT (dedupe_key) DO NOTHING`, dedupeKey, generationID, action, destinationID, policyRevision, StatePending, now, objectKey, owner, policyID, destinationID); err != nil {
+			return err
+		}
+		return scanJob(tx.QueryRow(ctx, `SELECT id, dedupe_key, generation_id, action, destination_id,
+			policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key, COALESCE(policy_id, 0), started_at
+			FROM slm_jobs WHERE dedupe_key = ?`, dedupeKey), &job)
+	})
+	if err == nil {
+		logJob(ctx, q.DB, job, "SLM job enqueued", "")
+	}
+	return &job, err
+}
