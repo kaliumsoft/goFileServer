@@ -175,13 +175,21 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 	var slmPlans []slm.StoredPlan
 	var slmStorages []slmStorageRow
 	var slmSourceStorages []slmStorageRow
-	slmDrains := map[int64]slm.TierDrain{}
+	slmDrains, err := slm.ListTierDrains(ctx, h.Files.DB)
+	if err != nil {
+		slog.ErrorContext(ctx, "list tier drains", "err", err)
+	}
+	pendingCount := 0
+	for _, drain := range slmDrains {
+		if drain.State != "done" {
+			pendingCount++
+		}
+	}
 	slmSourceMigrations := map[int64]slm.SourceMigration{}
 	slmNames := make(map[int64]string)
 	if adminTab(r) == "slm" {
 		slmPolicies, _ = slm.ListAllPolicies(ctx, h.Files.DB)
 		slmPlans, _ = slm.ListPlans(ctx, h.Files.DB)
-		slmDrains, _ = slm.ListTierDrains(ctx, h.Files.DB)
 		slmSourceMigrations, _ = slm.ListTierSourceMigrations(ctx, h.Files.DB)
 		if rows, err := h.Files.DB.Query(ctx, `SELECT s.id, s.kind, s.config, COALESCE((SELECT MIN(m.mount_point) FROM mounts m WHERE m.storage_id=s.id), ''), s.slm_only FROM storages s ORDER BY s.id`); err == nil {
 			defer rows.Close()
@@ -265,7 +273,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		}
 		rows = append(rows, row)
 	}
-	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "SLMSourceStorages": slmSourceStorages, "SLMNames": slmNames, "SLMDrains": slmDrains, "SLMSourceMigrations": slmSourceMigrations, "Quarantined": quarantined, "Pending": pending, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
+	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "SLMSourceStorages": slmSourceStorages, "SLMNames": slmNames, "SLMDrains": slmDrains, "SLMSourceMigrations": slmSourceMigrations, "Quarantined": quarantined, "Pending": pending, "PendingCount": pendingCount + len(pending), "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
 }
 
 func pathID(r *http.Request) (int64, error) {

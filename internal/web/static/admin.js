@@ -102,8 +102,15 @@ document.querySelectorAll(".slm-source-migration").forEach(function (form) {
       states.forEach(function (el) {
         const drain = drains[el.dataset.policyId];
         if (!drain) return;
+        const badge = document.querySelector("[data-pending-count]");
+        if (badge && drain.State === "done" && el.dataset.drainState !== "done") {
+          badge.textContent = Number(badge.textContent) - 1;
+          badge.hidden = badge.textContent === "0";
+        }
+        const progress = el.parentElement.querySelector("progress");
+        if (progress) progress.value = drain.MovedObjects;
         el.dataset.drainState = drain.State;
-        el.textContent = "Last drain: " + drain.State + " · " + drain.MovedObjects + " of " + drain.TotalObjects + " objects moved · " + drain.RemainingBytes + " bytes remaining.";
+        el.textContent = drain.State + " · " + drain.MovedObjects + " of " + drain.TotalObjects + " objects moved · " + drain.RemainingBytes + " bytes remaining.";
         const error = el.parentElement.querySelector("[data-drain-error]");
         const retry = el.parentElement.querySelector("[data-drain-retry]");
         error.textContent = drain.LastError;

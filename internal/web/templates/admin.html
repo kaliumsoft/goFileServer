@@ -19,7 +19,7 @@
   <a href="{{.BasePath}}/admin?tab=quarantine"{{if eq .Tab "quarantine"}} aria-current="page"{{end}}>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5Zm0 6v4m0 4h.1"/></svg>Quarantine</a>
   <a href="{{.BasePath}}/admin?tab=pending"{{if eq .Tab "pending"}} aria-current="page"{{end}}>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="17" rx="2"/><path d="M9 2h6v4H9ZM8 13l3 3 5-6"/></svg>Pending tasks{{if .Pending}} <span class="badge badge-pending">{{len .Pending}}</span>{{end}}</a>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="17" rx="2"/><path d="M9 2h6v4H9ZM8 13l3 3 5-6"/></svg>Pending tasks{{if .PendingCount}} <span data-pending-count class="badge badge-pending">{{.PendingCount}}</span>{{end}}</a>
   <a href="{{.BasePath}}/admin?tab=perf"{{if eq .Tab "perf"}} aria-current="page"{{end}}>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Performance</a>
 </nav>
@@ -32,12 +32,13 @@
 {{if eq .Tab "pending"}}
 <section aria-label="Pending tasks" id="pending">
 <h2>Pending tasks</h2>
+{{template "tier-drains" .}}
 {{if .Pending}}<h3>Homes of deleted accounts</h3>
 <p class="muted">These accounts are gone but their home folders remain. To look at the files or keep them, add the folder on the <a href="{{.BasePath}}/admin?tab=mounts">Mounts</a> tab first. Removing a home does not touch its mirror copies.</p>
 <div class="table-wrap"><table class="data-table" aria-label="Homes of deleted accounts"><thead><tr><th>Folder</th><th>Files in the index</th><th>On disk</th><th>Controls</th></tr></thead><tbody>
 {{range .Pending}}<tr><td data-label="Folder"><code>{{.Root}}</code> <small>(storage {{.StorageID}})</small></td><td data-label="Files in the index">{{.Files}} ({{.SizeText}})</td><td data-label="On disk">{{if .Shared}}Folder in use by another account or mount{{else if .OnDisk}}Has files{{else}}Empty or missing{{end}}</td><td data-label="Controls"><form method="post" action="{{$.BasePath}}/admin/pending/homes/{{.StorageID}}/delete" data-confirm="{{if .Shared}}Remove the old records of {{.Root}}? The folder is in use and its files stay.{{else if .OnDisk}}Permanently delete {{.Root}} with all its files, trash and older versions? This cannot be undone.{{else}}Remove the records of {{.Root}}? Its folder is empty or missing. If its disk is only unmounted, cancel and mount it first.{{end}}"><button class="danger" type="submit">{{if and .OnDisk (not .Shared)}}Delete files{{else}}Remove records{{end}}</button></form></td></tr>
 {{end}}</tbody></table></div>
-{{else}}<div class="slm-empty"><strong>Nothing to do</strong></div>{{end}}
+{{else if not .PendingCount}}<div class="slm-empty"><strong>Nothing to do</strong></div>{{end}}
 </section>
 {{end}}
 {{if eq .Tab "quarantine"}}
@@ -55,6 +56,7 @@
 {{if eq .Tab "slm"}}
 <section aria-label="Storage lifecycle management">
 <h2>Storage lifecycle</h2>
+{{template "tier-drains" .}}
 <p class="slm-callout" role="note" id="slm-storage-note"><strong>Choose independent storage.</strong> Different mounts or prefixes can share the same disk or bucket. Check that a single failure cannot take out the source and all its copies. SLM does not verify failure domains.</p>
 <details class="add slm-new" {{if not .SLMPolicies}}open{{end}}><summary>New policy</summary>
 <form class="slm-policy-form" method="post" action="{{.BasePath}}/api/admin/slm/policies">
@@ -122,7 +124,6 @@
 </tbody></table></div>{{else}}<div class="slm-empty"><strong>No policies yet</strong><span class="muted">Create one above to define what should be mirrored or tiered.</span></div>{{end}}
 {{range .SLMPolicies}}{{$p := .}}{{if and (eq .Action "tier") (eq .SourceScope "storage") (not .PathPrefix) (not .Glob)}}
 <details class="add slm-drain"><summary>Drain tier policy #{{.ID}}</summary>
-{{with index $.SLMDrains $p.ID}}<p data-drain-info data-drains-url="{{$.BasePath}}/api/admin/slm/drains" data-policy-id="{{.PolicyID}}" data-drain-state="{{.State}}">Last drain: {{.State}} · {{.MovedObjects}} of {{.TotalObjects}} objects moved · {{.RemainingBytes}} bytes remaining.</p><p class="error" data-drain-error>{{.LastError}}</p><form data-drain-retry method="post" action="{{$.BasePath}}/api/admin/slm/policies/{{$p.ID}}/drains/{{.ID}}/retry"{{if ne .State "blocked"}} hidden{{end}}><button type="submit">Retry drain</button></form>{{end}}
 <form class="slm-drain-form" method="post" action="{{$.BasePath}}/api/admin/slm/policies/{{$p.ID}}/drains" data-preview-url="{{$.BasePath}}/api/admin/slm/policies/{{$p.ID}}/drains/preview">
 <label>Destination to drain<select name="source_storage_id" required><option value="">Choose a tier</option>{{range $p.Destinations}}<option value="{{.StorageID}}">{{with index $.SLMNames .StorageID}}{{.}}{{else}}Storage {{.StorageID}}{{end}}</option>{{end}}</select></label>
 <label>Move files to<select name="target_storage_id" required><option value="">Choose previous or next tier</option><option value="0">Source storage</option>{{range $p.Destinations}}<option value="{{.StorageID}}">{{with index $.SLMNames .StorageID}}{{.}}{{else}}Storage {{.StorageID}}{{end}}</option>{{end}}</select></label>
@@ -404,5 +405,15 @@
 </form>{{end}}
 </div>
 </div>
-{{if or (eq .Tab "mounts") (eq .Tab "slm") (eq .Tab "perf")}}<script src="{{.BasePath}}/static/admin.js" defer></script>{{end}}
+{{if or (eq .Tab "mounts") (eq .Tab "slm") (eq .Tab "perf") (eq .Tab "pending")}}<script src="{{.BasePath}}/static/admin.js" defer></script>{{end}}
 {{template "foot" .}}
+
+{{define "tier-drains"}}
+{{range .SLMDrains}}{{if or (eq $.Tab "slm") (ne .State "done")}}
+<section aria-label="Tier drain for policy #{{.PolicyID}}">
+<h3>Tier drain · Policy #{{.PolicyID}}</h3>
+{{if .TotalObjects}}<progress aria-label="Objects moved for policy #{{.PolicyID}}" value="{{.MovedObjects}}" max="{{.TotalObjects}}"></progress>{{end}}
+<p role="status" data-drain-info data-drains-url="{{$.BasePath}}/api/admin/slm/drains" data-policy-id="{{.PolicyID}}" data-drain-state="{{.State}}">{{.State}} · {{.MovedObjects}} of {{.TotalObjects}} objects moved · {{.RemainingBytes}} bytes remaining.</p><p class="error" data-drain-error>{{.LastError}}</p><form data-drain-retry method="post" action="{{$.BasePath}}/api/admin/slm/policies/{{.PolicyID}}/drains/{{.ID}}/retry"{{if ne .State "blocked"}} hidden{{end}}><button type="submit">Retry drain</button></form>
+</section>
+{{end}}{{end}}
+{{end}}

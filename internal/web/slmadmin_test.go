@@ -250,6 +250,21 @@ func TestSLMAdminTierDrainPreviewStartAndRetry(t *testing.T) {
 	if w := post(revision); w.Code != http.StatusSeeOther {
 		t.Fatalf("start: %d %s", w.Code, w.Body)
 	}
+	if _, err := e.files.DB.Exec(t.Context(), "UPDATE slm_tier_drains SET total_objects=10, moved_objects=2 WHERE policy_id=?", policyID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tab := range []string{"slm", "pending"} {
+		page := e.request("GET", "/admin?tab="+tab, nil, true).Body.String()
+		visible, _, _ := strings.Cut(page, "Drain tier policy #")
+		for _, want := range []string{`data-drain-state="running"`, `value="2" max="10"`, "2 of 10 objects moved", "data-pending-count"} {
+			if !strings.Contains(visible, want) {
+				t.Errorf("%s missing %q above drain form", tab, want)
+			}
+		}
+		if !strings.Contains(page, "/static/admin.js") || strings.Contains(page, "Nothing to do") {
+			t.Fatalf("missing visible drain progress on %s", tab)
+		}
+	}
 	var drainID int64
 	if err := e.files.DB.QueryRow(t.Context(), `SELECT id FROM slm_tier_drains WHERE policy_id=?`, policyID).Scan(&drainID); err != nil {
 		t.Fatal(err)
