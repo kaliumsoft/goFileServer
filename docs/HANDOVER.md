@@ -15,6 +15,7 @@ Branch `devel/v1.1.0` has a large round committed on 2026-12-23 after `2544909`,
 
 ## Current state
 
+- 2026-12-24. Edit policy uses the same secondary button as Drain and retains its native disclosure behavior. Chromium showed the saved policy controls at 375 px. VM build 0abaf09 passed the login check before this change. Full suites before the label and button changes passed 779 SQLite tests (32 skipped) and 627 PostgreSQL tests (25 skipped).
 - 2026-12-24. Mobile file actions use two columns and full-width search fields. Narrow admin navigation stacks below 351 px. Buttons have pressed and disabled states. Tier creation and editing now say “Days before move to this destination” for each destination. Chromium checked rendered files, administration and new policy templates. The edit form was checked in source.
 
 - 2026-12-24. Delete is a separate red button at the bottom right of the policy controls. Chromium verified placement at 390 and 1440 pixels. VM build 647b842 resumed drain #1. The back-to-back worker passed 779 SQLite tests (32 skipped) and 627 PostgreSQL tests (25 skipped). After moving Delete, all 86 web tests passed again on each database. Parallel drain copies await approval.

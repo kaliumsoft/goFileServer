@@ -106,7 +106,7 @@
 <p class="field-hint" data-drain-status aria-live="polite"></p>
 <div data-drain-confirm hidden><p data-drain-summary></p><input type="hidden" name="confirm" value="drain"><input type="hidden" name="policy_revision"><button type="submit">Confirm drain</button></div>
 </form></details>{{end}}
-<details><summary>Edit policy</summary><form method="post" action="{{$.BasePath}}/api/admin/slm/policies/{{.ID}}"><select name="action"><option value="mirror"{{if eq .Action "mirror"}} selected{{end}}>Mirror</option><option value="tier"{{if eq .Action "tier"}} selected{{end}}>Tier</option><option value="retire"{{if eq .Action "retire"}} selected{{end}}>Retire</option></select>
+<details><summary class="button secondary" aria-label="Edit policy #{{.ID}}">Edit policy</summary><form method="post" action="{{$.BasePath}}/api/admin/slm/policies/{{.ID}}"><select name="action"><option value="mirror"{{if eq .Action "mirror"}} selected{{end}}>Mirror</option><option value="tier"{{if eq .Action "tier"}} selected{{end}}>Tier</option><option value="retire"{{if eq .Action "retire"}} selected{{end}}>Retire</option></select>
 <select name="source_scope"><option value="any"{{if eq .SourceScope "any"}} selected{{end}}>Any storage</option><option value="home"{{if eq .SourceScope "home"}} selected{{end}}>Home storage</option><option value="storage"{{if eq .SourceScope "storage"}} selected{{end}}>Storage</option></select>
 <select name="storage_id"><option value="">Choose a source storage</option>{{range $.SLMSourceStorages}}<option value="{{.ID}}"{{if eq .ID $current.StorageID}} selected{{end}}>{{.Label}}</option>{{end}}</select>
 <div class="slm-targets">{{range .Destinations}}{{$dest := .StorageID}}<fieldset class="slm-target"><legend>Destination</legend>
