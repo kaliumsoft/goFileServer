@@ -63,7 +63,15 @@ func (s *S3) AbortMultipart(ctx context.Context, p, uploadID string) error {
 	if err != nil {
 		return err
 	}
-	return s.core.AbortMultipartUpload(ctx, s.bucket, k, uploadID)
+	err = s.core.AbortMultipartUpload(ctx, s.bucket, k, uploadID)
+	// The bucket may have dropped the upload already, and then nothing is left to abort.
+	if s3Err(err) != fs.ErrNotExist {
+		return err
+	}
+	if err := s.missing(ctx, p); err != fs.ErrNotExist {
+		return err
+	}
+	return nil
 }
 
 type s3Config struct {
