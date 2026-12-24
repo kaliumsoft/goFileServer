@@ -139,6 +139,7 @@ type root struct {
 	permissions     int
 	entry           *files.Entry
 	key             string
+	fileID          int64 // the shared file (0 = mount)
 }
 
 type mountWarningKey struct{}
@@ -178,12 +179,13 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 	if err != nil {
 		return nil, err
 	}
+	// All rows are read before the next query, so no second connection is needed while these are open.
 	var out []root
-	seen := map[string]bool{}
+	var names []string
+	var shareFiles []int64
 	for rows.Next() {
 		var r root
-		var fileID int64
-		if err := rows.Scan(&r.key, &r.point, &r.sid, &r.physical, &r.owner, &r.permissions, &fileID); err != nil {
+		if err := rows.Scan(&r.key, &r.point, &r.sid, &r.physical, &r.owner, &r.permissions, &r.fileID); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -191,16 +193,32 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 		if r.point == "" || !validPath(r.point) || hidden(r.point) {
 			continue
 		}
-		// An incoming share must never hide the recipient's own file or another root: rename it "name (2)", "name (3)"...
-		base := r.point
-		for i := 2; seen[r.point] || s.ownEntryExists(ctx, u, r.point); i++ {
-			r.point = base + " (" + strconv.Itoa(i) + ")"
+		names = append(names, r.point)
+		if r.fileID != 0 {
+			shareFiles = append(shareFiles, r.fileID)
 		}
-		seen[r.point] = true
 		out = append(out, r)
 	}
 	err = rows.Err()
 	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	own, err := s.ownEntries(ctx, u, names)
+	if err != nil {
+		return nil, err
+	}
+	// An incoming share must never hide the recipient's own file or another root: rename it "name (2)", "name (3)"...
+	seen := map[string]bool{}
+	for i := range out {
+		r := &out[i]
+		base := r.point
+		for n := 2; seen[r.point] || own[r.point] || (r.point != base && s.ownEntryExists(ctx, u, r.point)); n++ {
+			r.point = base + " (" + strconv.Itoa(n) + ")"
+		}
+		seen[r.point] = true
+	}
+	shared, err := s.Files.ByIDs(ctx, shareFiles)
 	if err != nil {
 		return nil, err
 	}
@@ -217,9 +235,15 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 				continue
 			}
 		}
-		e, err := s.Files.Get(ctx, r.sid, r.physical)
-		if errors.Is(err, files.ErrNotExist) {
-			continue // shared file vanished from disk; the share stays until its owner removes it
+		var e *files.Entry
+		var err error
+		if r.fileID != 0 {
+			// A shared file in the trash keeps its row, under the hidden folder.
+			if e = shared[r.fileID]; e == nil || hidden(e.Path) {
+				continue // the share stays until its owner removes it
+			}
+		} else if e, err = s.Files.Get(ctx, r.sid, r.physical); errors.Is(err, files.ErrNotExist) {
+			continue
 		}
 		if err != nil {
 			if add, ok := ctx.Value(mountWarningKey{}).(func(MountWarning)); ok && strings.HasPrefix(r.key, "m") {
@@ -233,6 +257,47 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 	}
 	sort.SliceStable(kept, func(i, j int) bool { return strings.Count(kept[i].point, "/") > strings.Count(kept[j].point, "/") })
 	return kept, nil
+}
+
+// ownEntries tells which of names the user's home already has at its top level, with one query for all of them.
+func (s *Service) ownEntries(ctx context.Context, u *users.User, names []string) (map[string]bool, error) {
+	own := map[string]bool{}
+	if len(names) == 0 {
+		return own, nil
+	}
+	args := []any{u.HomeStorageID}
+	for _, name := range names {
+		args = append(args, name)
+	}
+	rows, err := s.Files.DB.Query(ctx, `SELECT path FROM filecache WHERE storage_id = ? AND path IN (?`+strings.Repeat(", ?", len(names)-1)+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		own[p] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	be, err := s.Files.Backend(ctx, u.HomeStorageID)
+	if err != nil {
+		return own, nil // a home that cannot be opened has no entries beyond the indexed ones
+	}
+	// A file dropped in from outside has no row. Raw, because files moved to a tier always have one and its view costs queries.
+	raw := files.Raw(be)
+	for _, name := range names {
+		if !own[name] {
+			_, err := raw.Stat(ctx, name)
+			own[name] = err == nil
+		}
+	}
+	return own, nil
 }
 
 // ownEntryExists reports whether the user's home already has an entry at top-level name.
@@ -253,6 +318,7 @@ func (s *Service) statWithRoots(ctx context.Context, u *users.User, p string, ro
 	}
 	sid, physical, owner, permissions := u.HomeStorageID, p, u.ID, All
 	mountRoot, shareID := false, int64(0)
+	var e *files.Entry
 	for _, r := range roots {
 		if beneath(p, r.point) {
 			sid, owner, permissions = r.sid, r.owner, r.permissions
@@ -262,6 +328,9 @@ func (s *Service) statWithRoots(ctx context.Context, u *users.User, p string, ro
 				physical = path.Join(physical, rel)
 			}
 			mountRoot = p == r.point
+			if mountRoot && r.fileID != 0 {
+				e = r.entry // roots just read it; reading it again would cost a listing one query per share
+			}
 			if id, ok := strings.CutPrefix(r.key, "s"); ok {
 				shareID, _ = strconv.ParseInt(id, 10, 64)
 			}
@@ -271,9 +340,11 @@ func (s *Service) statWithRoots(ctx context.Context, u *users.User, p string, ro
 	if hidden(physical) || permissions&Read == 0 {
 		return nil, files.ErrNotExist
 	}
-	e, err := s.Files.Get(ctx, sid, physical)
-	if err != nil {
-		return nil, err
+	if e == nil {
+		var err error
+		if e, err = s.Files.Get(ctx, sid, physical); err != nil {
+			return nil, err
+		}
 	}
 	copy := *e
 	if p != "" {
