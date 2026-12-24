@@ -820,12 +820,12 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 		for _, name := range gone {
 			p := path.Join(dir.Path, name)
 			// The listing ran before the lock: a file saved since is on disk now, and its row must stay.
-			if _, err := be.Stat(ctx, p); err == nil {
-				continue
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				return err
+			info, statErr := be.Stat(ctx, p)
+			if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+				return statErr
 			}
-			if c, err := row(ctx, tx, dir.StorageID, p); err == nil {
+			// A file that became a folder, or the reverse, is a new item: its old row goes.
+			if c, err := row(ctx, tx, dir.StorageID, p); err == nil && (statErr != nil || c.IsDir != info.IsDir) {
 				delta -= c.Size
 				if err := deleteTree(ctx, tx, dir.StorageID, p); err != nil {
 					return err
