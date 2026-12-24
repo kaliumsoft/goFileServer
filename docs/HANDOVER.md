@@ -9,6 +9,8 @@ Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git
 
 ## Current state
 
+- 2026-12-24: A delete or restore whose rename fails on a local disk no longer leaves a journal row, because nothing has moved (S3 keeps the row, as before). A leftover row whose two paths are both missing is dropped with a warning, but only when `.ncc/trash` exists on the storage and neither the index nor the trash knows the file or either path. Else the row stays and the start still logs "lost both paths". Before, such a row was reported at every start for good.
+
 - 2026-12-24: For release 1.0.1, users create app passwords on their account page (Account > App passwords). The admin page only lists and revokes them; `ncclone user apppassword` stays.
 
 - 2026-12-23: The repository moved to `kaliumsoft/goFileServer`. Images from 1.0.0 on are published as `ghcr.io/kaliumsoft/gofileserver`. Images up to 0.0.13 stay under `ghcr.io/mbartsch/gofileserver`.

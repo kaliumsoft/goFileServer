@@ -156,7 +156,7 @@ func (s *Service) recoverOperation(ctx context.Context, o operation) error {
 		moved, err := backendTree(ctx, be, o.DstPath)
 		if errors.Is(err, fs.ErrNotExist) {
 			if !srcExists {
-				return fmt.Errorf("lost both paths: %w", err)
+				return s.forgetGone(ctx, be, o, fmt.Errorf("lost both paths: %w", err))
 			}
 			return s.forgetOperation(ctx, o)
 		}
@@ -169,6 +169,37 @@ func (s *Service) recoverOperation(ctx context.Context, o operation) error {
 		return s.recoverRestore(ctx, be, o, moved, srcExists)
 	}
 	return fmt.Errorf("unknown operation %q", o.Kind)
+}
+
+// forgetGone drops a trash or restore row whose two paths are both missing, but only when nothing can bring the item
+// back: the storage is there, and neither the index nor the trash knows the file or the paths. Else it
+// returns lost and the row stays, as the bytes may be on a disk that is not mounted or the index still promises them.
+func (s *Service) forgetGone(ctx context.Context, be storage.Backend, o operation, lost error) error {
+	// The trash folder is made before every trash, so without it the disk is not the one that was used.
+	if i, err := be.Stat(ctx, storage.Internal+"/trash"); err != nil || !i.IsDir {
+		return lost
+	}
+	if _, err := be.Stat(ctx, o.DstPath); !errors.Is(err, fs.ErrNotExist) {
+		return lost // only something below it is missing
+	}
+	var known bool
+	if err := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM filecache WHERE id = ? OR (storage_id = ? AND path IN (?, ?)))
+		OR EXISTS(SELECT 1 FROM trash WHERE root_file_id = ? OR blob_path IN (?, ?))`,
+		o.FileID, o.DstSID, o.SrcPath, o.DstPath, o.FileID, o.SrcPath, o.DstPath).Scan(&known); err != nil {
+		return errors.Join(lost, err)
+	}
+	if known {
+		return lost
+	}
+	if err := s.forgetOperation(ctx, o); err != nil {
+		return errors.Join(lost, err)
+	}
+	p := o.SrcPath // the path the user knows
+	if o.Kind == "restore" {
+		p = o.DstPath
+	}
+	slog.Warn("interrupted delete or restore: the item is gone and nothing refers to it, the journal entry is dropped", "operation", o.ID, "storage", o.DstSID, "path", p)
+	return nil
 }
 
 // recoverTrash finishes a trash whose bytes, moved, are in the trash folder. A local rename is one step, so a source
