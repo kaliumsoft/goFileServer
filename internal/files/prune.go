@@ -12,12 +12,16 @@ import (
 
 var pruneBatch, pruneRounds = 500, 20
 
+// droppedKeep leaves time to rescue the bytes of dropped versions by hand after a disk problem.
+const droppedKeep = 30 * 24 * time.Hour
+
 // Prune permanently removes expired history. Nonpositive ages disable that class of retention. One failing item does
 // not stop the others; the errors are returned together (see pruneEach).
 func (s *Service) Prune(ctx context.Context, versionAge, trashAge time.Duration) error {
 	var errs []error
 	if versionAge > 0 {
 		errs = append(errs, s.pruneEach(ctx, s.expiredVersions(time.Now().Add(-versionAge).Unix())))
+		errs = append(errs, s.pruneEach(ctx, s.expiredDropped(time.Now().Add(-max(versionAge, droppedKeep)).Unix())))
 	}
 	if trashAge > 0 {
 		errs = append(errs, s.pruneEach(ctx, s.expiredTrash(time.Now().Add(-trashAge).Unix())))
@@ -92,6 +96,47 @@ func (s *Service) expiredVersions(before int64) func(context.Context, int64) ([]
 		}
 		return out, rows.Err()
 	}
+}
+
+func (s *Service) expiredDropped(before int64) func(context.Context, int64) ([]pruneItem, error) {
+	return func(ctx context.Context, after int64) ([]pruneItem, error) {
+		rows, err := s.DB.Query(ctx, `SELECT id, storage_id, blob_path FROM dropped_versions WHERE dropped_at < ? AND id > ? ORDER BY id LIMIT ?`, before, after, pruneBatch)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []pruneItem
+		for rows.Next() {
+			var id, sid int64
+			var blob string
+			if err := rows.Scan(&id, &sid, &blob); err != nil {
+				return nil, err
+			}
+			out = append(out, pruneItem{id, func() error {
+				return s.underLock(ctx, sid, func() error { return s.removeDropped(ctx, id, sid, blob) })
+			}})
+		}
+		return out, rows.Err()
+	}
+}
+
+func (s *Service) removeDropped(ctx context.Context, id, sid int64, blob string) error {
+	// A file moved over another one takes over its blobs: those are in use and only the record goes.
+	var used bool
+	if err := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM versions WHERE storage_id = ? AND blob_path = ?)`, sid, blob).Scan(&used); err != nil {
+		return err
+	}
+	if !used {
+		be, err := s.Backend(ctx, sid)
+		if err != nil {
+			return err
+		}
+		if err := be.Remove(ctx, blob); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	_, err := s.DB.Exec(ctx, `DELETE FROM dropped_versions WHERE id = ?`, id)
+	return err
 }
 
 func (s *Service) expiredTrash(before int64) func(context.Context, int64) ([]pruneItem, error) {
