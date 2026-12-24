@@ -15,7 +15,7 @@ Branch `devel/v1.1.0` has a large round committed on 2026-12-23 after `2544909`,
 
 ## Current state
 
-- 2026-12-24. Delete is a separate red button at the bottom right of the policy controls. Chromium verified placement at 390 and 1440 pixels.
+- 2026-12-24. Delete is a separate red button at the bottom right of the policy controls. Chromium verified placement at 390 and 1440 pixels. VM build 647b842 resumed drain #1. The back-to-back worker passed 779 SQLite tests (32 skipped) and 627 PostgreSQL tests (25 skipped). After moving Delete, all 86 web tests passed again on each database. Parallel drain copies await approval.
 
 - 2026-12-24. Running and blocked drains count toward Pending tasks. Pending tasks and Storage lifecycle show progress above the forms and refresh running drains every five seconds. Chromium verified a simulated running-to-blocked update and retry visibility. The Drain button in each eligible policy opens route preview and confirmation. Between scheduled reconciliation passes the worker processes drain objects back-to-back, polling once per second when idle. Focused SQLite and PostgreSQL tests passed. Chromium verified the policy controls and Pending tasks refresh on locally rendered pages. VM schema 47 verified on 2e98faf.
 
