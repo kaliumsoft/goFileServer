@@ -607,6 +607,85 @@ func TestAccountAppPasswords(t *testing.T) {
 	}
 }
 
+func TestAccountCreatesOwnAppPassword(t *testing.T) {
+	e := browserServer(t, "")
+	ctx := context.Background()
+	other, err := e.users.Create(ctx, "mallory", "", "", "mallory-password", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	field := regexp.MustCompile(`id="new-app-password" value="([0-9a-f]{72})"`)
+	// Ids of another user in the request are ignored.
+	otherID := strconv.FormatInt(other.ID, 10)
+	w := e.request("POST", "/account/apppasswords", form("name", "  laptop  ", "id", otherID, "user_id", otherID, "username", "mallory"), true)
+	m := field.FindStringSubmatch(w.Body.String())
+	if w.Code != http.StatusOK || m == nil {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	tok := m[1]
+	if w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("Cache-Control: %q", w.Header().Get("Cache-Control"))
+	}
+	if strings.Count(w.Body.String(), tok) != 1 || !strings.Contains(w.Body.String(), `id="new-app-user" value="alice"`) ||
+		!strings.Contains(w.Body.String(), "<td>laptop</td>") {
+		t.Fatalf("created page: %s", w.Body)
+	}
+	if u, ok := e.users.CheckAppPassword(ctx, "alice", tok); !ok || u.ID != e.user.ID {
+		t.Fatal("shown token does not sign in as its creator")
+	}
+	if _, ok := e.users.CheckAppPassword(ctx, "mallory", tok); ok {
+		t.Fatal("token signs in as another user")
+	}
+	page := e.request("GET", "/account?tab=apps", nil, true).Body.String()
+	if !strings.Contains(page, "<td>laptop</td>") || strings.Contains(page, tok) || field.MatchString(page) {
+		t.Fatalf("later GET: %s", page)
+	}
+
+	// An empty name gets the default; a long one is cut to 200 bytes on a character boundary.
+	for _, name := range []string{"  ", "a" + strings.Repeat("é", 150)} {
+		if w := e.request("POST", "/account/apppasswords", form("name", name), true); w.Code != http.StatusOK {
+			t.Fatalf("create %q: %d", name, w.Code)
+		}
+	}
+	all, err := e.users.AppPasswords(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, a := range all {
+		if a.UserID != e.user.ID {
+			t.Fatalf("app password made for user %d", a.UserID)
+		}
+		names[a.Name] = true
+	}
+	if len(all) != 3 || !names["gofileserver-sync"] || !names["a"+strings.Repeat("é", 99)] {
+		t.Fatalf("names: %v", names)
+	}
+
+	if w := e.request("POST", "/account/apppasswords", form(), false); w.Code != http.StatusForbidden {
+		t.Fatalf("no session: %d", w.Code)
+	}
+	r := httptest.NewRequest("POST", "http://example.test/account/apppasswords", form())
+	r.AddCookie(e.cookie)
+	r.Header.Set("Origin", "http://evil.test")
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	foreign := httptest.NewRecorder()
+	e.h.ServeHTTP(foreign, r)
+	if foreign.Code != http.StatusForbidden {
+		t.Fatalf("foreign origin: %d", foreign.Code)
+	}
+	// The admin route that made one for any user is gone, also for administrators.
+	if _, err := e.files.DB.Exec(ctx, `UPDATE users SET is_admin = TRUE WHERE id = ?`, e.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if w := e.request("POST", "/admin/users/"+otherID+"/apppassword", form(), true); w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("old admin route: %d", w.Code)
+	}
+	if all, _ := e.users.AppPasswords(ctx); len(all) != 3 {
+		t.Fatalf("refused requests created app passwords: %d", len(all))
+	}
+}
+
 func TestSharePermissionsEditAndRecipients(t *testing.T) {
 	e := browserServer(t, "")
 	ctx := context.Background()

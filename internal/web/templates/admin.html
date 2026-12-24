@@ -185,11 +185,7 @@
 {{if .AppPasswords}}    <table class="data-table"><caption>App passwords of {{.Username}}</caption><thead><tr><th>Name</th><th>Last used</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>
 {{range .AppPasswords}}      <tr><td>{{.Name}}</td><td>{{if .LastUsed}}{{unixDate .LastUsed}}{{else}}never{{end}}</td><td class="row-actions"><form method="post" action="{{$.BasePath}}/admin/apppasswords/{{.ID}}/revoke"><button class="quiet" type="submit">Revoke</button></form></td></tr>
 {{end}}    </tbody></table>
-{{end}}    <form method="post" action="{{$.BasePath}}/admin/users/{{.ID}}/apppassword" class="app-password">
-      <div class="field"><label for="app{{.ID}}">App password name</label><input id="app{{.ID}}" name="name" value="gofileserver-sync" maxlength="200"></div>
-      <button class="secondary" type="submit">Create app password</button>
-    </form>
-    <form method="post" action="{{$.BasePath}}/admin/users/{{.ID}}/delete" class="danger-zone" data-confirm="Delete user {{.Username}}? The account will be removed. Its files stay on the server until you remove them under Pending tasks.">
+{{end}}    <form method="post" action="{{$.BasePath}}/admin/users/{{.ID}}/delete" class="danger-zone" data-confirm="Delete user {{.Username}}? The account will be removed. Its files stay on the server until you remove them under Pending tasks.">
       <button class="danger" type="submit">Delete {{.Username}}</button>
       <span class="muted">Its files stay on the server until you remove them under Pending tasks.</span>
     </form>

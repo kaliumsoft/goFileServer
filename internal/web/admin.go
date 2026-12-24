@@ -27,7 +27,6 @@ func (h *Handler) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/users", h.adminDo(h.userCreate))
 	mux.HandleFunc("POST /admin/users/{id}", h.adminDo(h.userUpdate))
 	mux.HandleFunc("POST /admin/users/{id}/delete", h.adminDo(h.userDelete))
-	mux.HandleFunc("POST /admin/users/{id}/apppassword", h.userAppPassword)
 	mux.HandleFunc("POST /admin/apppasswords/{id}/revoke", h.adminDo(h.appPasswordRevoke))
 	mux.HandleFunc("POST /admin/groups", h.adminDo(h.groupCreate))
 	mux.HandleFunc("POST /admin/groups/{id}", h.adminDo(h.groupRename))
@@ -397,31 +396,6 @@ func (h *Handler) mountDelete(r *http.Request) error {
 		return err
 	}
 	return h.FS.DeleteMount(r.Context(), id)
-}
-
-// userAppPassword makes an app password for a user and shows it once, on the admin page.
-func (h *Handler) userAppPassword(w http.ResponseWriter, r *http.Request) {
-	me := h.session(r)
-	if me == nil || !me.User.IsAdmin || !h.Auth.SameOrigin(r) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	id, err := pathID(r)
-	if err != nil {
-		h.renderAdmin(w, r, me, err.Error(), http.StatusBadRequest)
-		return
-	}
-	label := strings.TrimSpace(r.FormValue("name"))
-	if label == "" {
-		label = "gofileserver-sync"
-	}
-	label = label[:min(len(label), 200)]
-	tok, err := h.Auth.Users.NewAppPassword(r.Context(), id, label)
-	if err != nil {
-		h.renderAdmin(w, r, me, err.Error(), http.StatusBadRequest)
-		return
-	}
-	h.renderAdmin(w, r, me, "New app password "+label+": "+tok+" (shown once; copy it now)", http.StatusOK)
 }
 
 func (h *Handler) userDelete(r *http.Request) error {
