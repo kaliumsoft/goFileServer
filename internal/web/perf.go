@@ -303,6 +303,24 @@ func (h *Handler) perfFragment(w http.ResponseWriter, r *http.Request) {
 	render(w, http.StatusOK, "perf", d)
 }
 
+func (h *Handler) ackJobErrorHandler(w http.ResponseWriter, r *http.Request) {
+	id := h.session(r)
+	if id == nil || !id.User.IsAdmin || !h.Auth.SameOrigin(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if err := h.ackJobError(r); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	d, err := h.perfStats(r.Context())
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+		return
+	}
+	render(w, http.StatusOK, "perf-errors", d)
+}
+
 // A retry can report the same message in the same second.
 func failureFingerprint(id, fence, attempts, finished int64, message string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%d:%d:%s", id, fence, attempts, finished, message))))

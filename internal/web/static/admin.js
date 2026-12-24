@@ -561,6 +561,40 @@ document.querySelectorAll("form.slm-purge").forEach(function (form) {
   }, 5000);
 })();
 
+// Acknowledge one Performance error without navigating away from the list.
+(function () {
+  document.addEventListener("submit", function (event) {
+    const form = event.target.closest("form[data-ack-perf-error]");
+    if (!form) return;
+    event.preventDefault();
+    const button = form.querySelector("button[type=submit]");
+    if (!button || button.disabled) return;
+    const label = button.textContent;
+    button.disabled = true;
+    button.textContent = "Acknowledging…";
+    fetch(form.action, {
+      method: "POST",
+      body: new URLSearchParams(new FormData(form)),
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" }
+    }).then(function (response) {
+      if (response.status === 403) { window.location.reload(); return null; }
+      if (!response.ok) return response.text().then(function (message) { throw new Error(message); });
+      return response.text();
+    }).then(function (html) {
+      if (!html) return;
+      const current = document.querySelector("[data-perf-errors]");
+      const refreshed = new DOMParser().parseFromString(html, "text/html").querySelector("[data-perf-errors]");
+      if (current && refreshed) current.replaceWith(refreshed);
+      else if (current) current.remove();
+      else if (refreshed) document.querySelector("#perf")?.append(refreshed);
+    }).catch(function () {
+      button.disabled = false;
+      button.textContent = label;
+    });
+  });
+})();
+
 // Progress and status of running policy jobs, and of "Rescan all mounts", reload while the page is visible.
 // Only those spans are replaced, so open error lists and row controls stay as they are.
 (function () {

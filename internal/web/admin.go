@@ -20,7 +20,7 @@ import (
 func (h *Handler) registerAdmin(mux *http.ServeMux) {
 	startPerfSampler()
 	mux.HandleFunc("GET /admin/perf", h.perfFragment)
-	mux.HandleFunc("POST /admin/perf/jobs/{id}/ack", h.adminDo(h.ackJobError))
+	mux.HandleFunc("POST /admin/perf/jobs/{id}/ack", h.ackJobErrorHandler)
 	mux.HandleFunc("POST /admin/storages/{id}/accept-empty", h.adminDo(h.storageAcceptEmpty))
 	mux.HandleFunc("POST /admin/pending/homes/{id}/delete", h.adminDo(h.leftoverDelete))
 	mux.HandleFunc("GET /admin", h.adminPage)

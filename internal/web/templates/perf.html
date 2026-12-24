@@ -23,20 +23,7 @@
 {{if .Active}}<div class="table-wrap slm-table"><table class="data-table"><thead><tr><th>Job</th><th>File</th><th>Size</th><th>Storage</th><th>Attempt</th></tr></thead><tbody>
 {{range .Active}}<tr><td data-label="Job">{{.ID}} {{.Action}}{{if .StartedAt}}<small>Started {{.StartedAt}}</small>{{end}}</td><td data-label="File">{{.Path}}</td><td data-label="Size">{{.Size}}</td><td data-label="Storage">{{.Destination}}</td><td data-label="Attempt">{{.Attempts}}</td></tr>{{end}}
 </tbody></table></div>{{else}}<p class="muted">{{if or .Rescan .Transfers}}No mirror or tier jobs are running.{{else}}No jobs are running.{{end}}</p>{{end}}
-{{if .Errors}}<h3>Latest errors</h3>
-<ul class="perf-errors">{{range .Errors}}<li>
-  <strong>Job {{.ID}}</strong> · destination {{.Destination}}{{if .StartedAt}} · started {{.StartedAt}}{{end}}{{if .ErrorAt}} · error at {{.ErrorAt}}{{end}}
-  <p>{{.Path}}: {{.Error}}</p>
-  <form method="post" action="{{$.BasePath}}/admin/perf/jobs/{{.ID}}/ack">
-    <input type="hidden" name="failure" value="{{.Fingerprint}}">
-    <button class="secondary small" type="submit" aria-label="Acknowledge job {{.ID}} error for all admins">Acknowledge</button>
-    <small>Hides this error for all admins. Job history stays intact.</small>
-  </form>
-  {{if .EmptyStorage}}<form method="post" action="{{$.BasePath}}/admin/storages/{{.EmptyStorage}}/accept-empty" data-confirm="Accept storage {{.EmptyStorage}} as intentionally empty? The server may remove database entries for files missing from this storage.">
-    <small>Confirm that the correct disk is mounted and its contents were intentionally removed. Otherwise mount the original disk first.</small>
-    <button class="secondary" type="submit">Accept empty storage {{.EmptyStorage}}</button>
-  </form>{{end}}
-</li>{{end}}</ul>{{end}}
+{{template "perf-errors" .}}
 {{if .RequestErrors}}<h3>Recent request errors</h3>
 <ul class="perf-errors">{{range .RequestErrors}}<li>
   <strong>{{.At.Format "2006-01-02 15:04:05 MST"}}</strong>
@@ -49,6 +36,20 @@
 <h3>Server</h3>
 <p>Goroutines {{.Goroutines}} · database connections {{.DBInUse}} in use of {{.DBOpen}} open</p>
 {{end}}
+{{define "perf-errors"}}{{if .Errors}}<h3>Latest errors</h3>
+<ul class="perf-errors" data-perf-errors>{{range .Errors}}<li>
+  <strong>Job {{.ID}}</strong> · destination {{.Destination}}{{if .StartedAt}} · started {{.StartedAt}}{{end}}{{if .ErrorAt}} · error at {{.ErrorAt}}{{end}}
+  <p>{{.Path}}: {{.Error}}</p>
+  <form method="post" action="{{$.BasePath}}/admin/perf/jobs/{{.ID}}/ack" data-ack-perf-error>
+    <input type="hidden" name="failure" value="{{.Fingerprint}}">
+    <button class="secondary small" type="submit" aria-label="Acknowledge job {{.ID}} error for all admins">Acknowledge</button>
+    <small>Hides this error for all admins. Job history stays intact.</small>
+  </form>
+  {{if .EmptyStorage}}<form method="post" action="{{$.BasePath}}/admin/storages/{{.EmptyStorage}}/accept-empty" data-confirm="Accept storage {{.EmptyStorage}} as intentionally empty? The server may remove database entries for files missing from this storage.">
+    <small>Confirm that the correct disk is mounted and its contents were intentionally removed. Otherwise mount the original disk first.</small>
+    <button class="secondary" type="submit">Accept empty storage {{.EmptyStorage}}</button>
+  </form>{{end}}
+</li>{{end}}</ul>{{end}}{{end}}
 {{define "perf-graph"}}<figure class="perf-card"><figcaption><strong>{{.Title}}</strong></figcaption>
 <svg viewBox="0 0 300 60" preserveAspectRatio="none" role="img" aria-label="Last 5 minutes"><polyline points="{{.Points}}" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>
 <p>Now {{.Now}} · 5 min average {{.Average}} · peak {{.Peak}}</p></figure>{{end}}

@@ -3,6 +3,7 @@ package web
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -72,21 +73,39 @@ func TestPerformanceTab(t *testing.T) {
 
 	const path = "/cloud/admin/perf"
 	page := func() string { return e.request("GET", path, nil, true).Body.String() }
-	m := regexp.MustCompile(`(?s)action="(/cloud/admin/perf/jobs/[0-9]+/ack)">\s*<input type="hidden" name="failure" value="([a-f0-9]+)"`).FindStringSubmatch(page())
+	find := func(html, errorText string) []string {
+		re := regexp.MustCompile(`(?s)<li>.*?` + regexp.QuoteMeta(errorText) + `.*?<form method="post" action="(/cloud/admin/perf/jobs/[0-9]+/ack)"[^>]*>\s*<input type="hidden" name="failure" value="([a-f0-9]+)"`)
+		return re.FindStringSubmatch(html)
+	}
+	m := find(page(), "disk full")
 	if m == nil {
 		t.Fatal("missing acknowledgement form")
 	}
-	post := func() int { return e.request("POST", m[1], strings.NewReader("failure="+m[2]), true).Code }
-	if code := post(); code != http.StatusSeeOther {
-		t.Fatalf("acknowledge: %d", code)
+	ack := func(form []string) *httptest.ResponseRecorder {
+		return e.request("POST", form[1], strings.NewReader("failure="+form[2]), true)
 	}
-	if body := page(); strings.Contains(body, "storage 93:") || !strings.Contains(body, "disk full") || !strings.Contains(body, "storage 92:") {
-		t.Fatalf("wrong errors after acknowledgement: %s", body)
+	first := ack(m)
+	if first.Code != http.StatusOK {
+		t.Fatalf("acknowledge: %d", first.Code)
+	}
+	if strings.Contains(first.Body.String(), "disk full") {
+		t.Fatalf("acknowledged error remained in response: %s", first.Body.String())
+	}
+	if body := first.Body.String(); strings.Contains(body, "disk full") || !strings.Contains(body, "storage 93:") {
+		t.Fatalf("wrong in-place fragment after acknowledgement: %s", body)
+	}
+	m = find(first.Body.String(), "storage 93:")
+	if m == nil {
+		t.Fatal("missing next acknowledgement form")
+	}
+	second := ack(m)
+	if second.Code != http.StatusOK || strings.Contains(second.Body.String(), "storage 93:") || strings.Contains(second.Body.String(), "disk full") {
+		t.Fatalf("acknowledge next error: %d %s", second.Code, second.Body.String())
 	}
 	if _, err := e.files.DB.Exec(t.Context(), `UPDATE slm_jobs SET attempts=attempts+1 WHERE dedupe_key='p'`); err != nil {
 		t.Fatal(err)
 	}
-	if post() != http.StatusBadRequest || !strings.Contains(page(), "storage 93:") {
+	if ack(m).Code != http.StatusBadRequest || !strings.Contains(page(), "storage 93:") {
 		t.Fatal("stale acknowledgement hid retry or changed history")
 	}
 }
