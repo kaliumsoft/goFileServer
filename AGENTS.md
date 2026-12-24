@@ -29,6 +29,7 @@
 - CI runs no Docker test: run `scripts/test-docker.sh` before tagging a release.
 - One shared `vfs.Service` (path locks in `vfs/locks.go` only work as a singleton). User-facing file operations go through `vfs`, never `files`.
 - Admin tier policy source storage uses a populated selector, never a manually typed storage ID.
+- Tier policy create and edit forms label each destination’s delay “Days before move to this destination”.
 - Tier and mirror copies preserve source-relative paths under source-label folders; legacy flat tier keys use `slm migrate-tier-layout`.
 - Update `docs/HANDOVER.md` after every finished item, decision and gap, before moving on. When a count or status changes, update every place that repeats it.
 

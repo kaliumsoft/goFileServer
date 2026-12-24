@@ -22,7 +22,7 @@
   {{range .Crumbs}}<li>{{if .Current}}<span aria-current="page">{{.Name}}</span>{{else}}<a href="{{.URL}}">{{.Name}}</a>{{end}}</li>{{end}}
 </ol></nav>
 <section class="toolbar" aria-label="File actions">
-  <div><h1>Your files</h1><p class="muted">A little more space for what matters.</p></div>
+  <h1>Your files</h1>
   <div class="toolbar-actions">
     <form method="get" action="{{.BasePath}}/search" role="search"><input id="search-all" type="search" name="q" placeholder="Search all files" aria-label="Search all files" autocomplete="off"></form>
     <input id="filter" type="search" value="{{.Query}}" placeholder="Filter this folder" aria-label="Filter files in this folder" autocomplete="off">

@@ -1,7 +1,7 @@
 # Handover — ncclone
 
 Read this first. Then read `docs/DESIGN.md` (architecture) and `README.md` (how to run).
-Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git show 136e455:docs/HANDOVER.md`.
+Last updated: 2026-12-24. The long change log through 2026-12-19 is in git: `git show 136e455:docs/HANDOVER.md`.
 
 ## Resume here · 2026-12-23, 18:00 UTC
 
@@ -14,6 +14,8 @@ Branch `devel/v1.1.0` has a large round committed on 2026-12-23 after `2544909`,
 5. PostgreSQL runs need `-timeout 40m`: `internal/slm` can pass Go's limit of 10 minutes on a busy machine.
 
 ## Current state
+
+- 2026-12-24. Mobile file actions use two columns and full-width search fields. Narrow admin navigation stacks below 351 px. Buttons have pressed and disabled states. Tier creation and editing now say “Days before move to this destination” for each destination. Chromium checked rendered files, administration and new policy templates. The edit form was checked in source.
 
 - 2026-12-24. Delete is a separate red button at the bottom right of the policy controls. Chromium verified placement at 390 and 1440 pixels. VM build 647b842 resumed drain #1. The back-to-back worker passed 779 SQLite tests (32 skipped) and 627 PostgreSQL tests (25 skipped). After moving Delete, all 86 web tests passed again on each database. Parallel drain copies await approval.
 
