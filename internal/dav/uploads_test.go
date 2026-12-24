@@ -256,3 +256,20 @@ func TestRcloneChunkRanges(t *testing.T) {
 		})
 	}
 }
+
+// Clients overwrite by default: the folder they replace must be recoverable.
+func TestMoveOntoFolderKeepsItInTrash(t *testing.T) {
+	h, u := uploadHandler(t)
+	const base = "/remote.php/dav/files/alice/"
+	uploadRequest(t, h, u, "MKCOL", base+"Photos", "", http.StatusCreated)
+	uploadRequest(t, h, u, "PUT", base+"Photos/1.raw", "raw", http.StatusCreated)
+	uploadRequest(t, h, u, "PUT", base+"new", "x", http.StatusCreated)
+	uploadRequest(t, h, u, "MOVE", base+"new", "", http.StatusNoContent, "Destination", base+"Photos")
+	items, err := h.FS.TrashItems(context.Background(), u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ViewPath != "Photos" || !items[0].IsDir {
+		t.Fatalf("trash holds %+v, want the folder Photos", items)
+	}
+}
