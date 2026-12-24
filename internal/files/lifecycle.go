@@ -148,6 +148,13 @@ func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst st
 			return e, created, err
 		}
 	}
+	// A move deletes its source, and names and sizes do not show a same-size edit: its row's ETag does.
+	var indexed *Entry
+	if move {
+		if indexed, err = row(ctx, s.DB, src.StorageID, src.Path); err != nil {
+			return nil, false, err
+		}
+	}
 	o := operation{ID: randHex(16), Kind: "copy", FileID: src.ID, SrcSID: src.StorageID, SrcPath: src.Path,
 		DstSID: dstSID, DstPath: dst, Details: operationDetails{Old: old, Fingerprint: fingerprint(t)}}
 	if move {
@@ -194,7 +201,7 @@ func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst st
 			return nil, false, errors.Join(err, aerr, s.rollbackOp(context.WithoutCancel(ctx), o, false))
 		}
 		if err == nil {
-			err = s.unchangedSince(ctx, srcBE, src, dstSID, dst, old, o.Details.Fingerprint)
+			err = s.unchangedSince(ctx, srcBE, src, indexed, dstSID, dst, old, o.Details.Fingerprint)
 		}
 	}
 	if err != nil {
@@ -221,7 +228,7 @@ func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst st
 }
 
 // unchangedSince checks, once the lock is back, that neither the source nor the destination was touched during the copy.
-func (s *Service) unchangedSince(ctx context.Context, srcBE storage.Backend, src *Entry, dstSID int64, dst string, old *Entry, fp string) error {
+func (s *Service) unchangedSince(ctx context.Context, srcBE storage.Backend, src, indexed *Entry, dstSID int64, dst string, old *Entry, fp string) error {
 	cur, err := s.Get(ctx, dstSID, dst)
 	if err != nil && !errors.Is(err, ErrNotExist) {
 		return err
@@ -233,7 +240,15 @@ func (s *Service) unchangedSince(ctx context.Context, srcBE storage.Backend, src
 	if err != nil {
 		return err
 	}
-	if fingerprint(t) != fp {
+	changed := fingerprint(t) != fp
+	if indexed != nil {
+		now, err := row(ctx, s.DB, src.StorageID, src.Path)
+		if err != nil && !errors.Is(err, ErrNotExist) {
+			return err
+		}
+		changed = changed || now == nil || now.ID != indexed.ID || now.ETag != indexed.ETag
+	}
+	if changed {
 		return &Reason{ErrInvalid, "the source changed during the copy; try again"}
 	}
 	return nil
