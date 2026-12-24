@@ -859,11 +859,37 @@ func (s *Service) transfer(ctx context.Context, u *users.User, src, dst string, 
 	}
 	// What a recipient takes out of a share stays in the owner's trash, with its older versions, as when they delete it.
 	takeOut := move && n.ShareID != 0 && n.Entry.StorageID != par.Entry.StorageID
+	target := physicalChild(par, dst)
+	// The files layer erases a replaced folder, or a file that a folder replaces, so it goes to the trash first.
+	var replaced *files.TrashEntry
+	if old != nil && (old.Entry.IsDir || n.Entry.IsDir) {
+		// files.transfer refuses this too, but only after the trash would have taken the source along.
+		from := n.Entry.Path
+		if n.Entry.StorageID == par.Entry.StorageID && (from == "" || target == from || strings.HasPrefix(target, from+"/") || strings.HasPrefix(from, target+"/")) {
+			return nil, false, &files.Reason{Err: files.ErrInvalid, Text: "an item cannot be moved or copied onto itself or into its own subfolder"}
+		}
+		contains, err := s.hasRoots(ctx, u, dst)
+		if err != nil {
+			return nil, false, err
+		}
+		if contains {
+			return nil, false, forbid("the folder at the destination contains a mount, group folder or share root, which cannot be replaced")
+		}
+		if replaced, err = s.Files.Trash(ctx, old.Entry, u.ID, dst); err != nil {
+			return nil, false, err
+		}
+		overwrite = false
+	}
 	var created bool
 	if move && !takeOut {
-		_, created, err = s.Files.MoveTo(ctx, n.Entry, par.Entry.StorageID, physicalChild(par, dst), overwrite)
+		_, created, err = s.Files.MoveTo(ctx, n.Entry, par.Entry.StorageID, target, overwrite)
 	} else {
-		_, created, err = s.Files.CopyTo(ctx, n.Entry, par.Entry.StorageID, physicalChild(par, dst), overwrite)
+		_, created, err = s.Files.CopyTo(ctx, n.Entry, par.Entry.StorageID, target, overwrite)
+	}
+	if err != nil && replaced != nil {
+		// If the path is taken again meanwhile, the item stays in the trash.
+		_, restoreErr := s.Files.RestoreItem(context.WithoutCancel(ctx), u.ID, replaced)
+		err = errors.Join(err, restoreErr)
 	}
 	if err == nil && takeOut {
 		_, err = s.Files.Trash(ctx, n.Entry, u.ID, src)
@@ -872,7 +898,7 @@ func (s *Service) transfer(ctx context.Context, u *users.User, src, dst string, 
 		return nil, false, err
 	}
 	got, err := s.stat(ctx, u, dst)
-	return got, created, err
+	return got, created && replaced == nil, err
 }
 
 type backgroundKey struct{}
