@@ -865,3 +865,33 @@ func TestTierCopyOvertaken(t *testing.T) {
 		})
 	}
 }
+
+func TestTierDrainFinishesBeforeNextReconciliation(t *testing.T) {
+	f, want, views := tierMoves["drain to the source"].begin(t)
+	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.w.runTierDrains(ctx, nil)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	for {
+		drains, err := ListTierDrains(ctx, f.d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		drain := drains[f.p.ID]
+		if drain.State == "done" {
+			f.emptied(t)
+			f.same(t, "after the drain", want, views)
+			return
+		}
+		if drain.State == "blocked" || ctx.Err() != nil {
+			t.Fatalf("drain did not finish: %+v", drain)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

@@ -16,7 +16,7 @@ func (w Worker) reconcile(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	pass := 0
-	for {
+	for ctx.Err() == nil {
 		pass++
 		policies, err := liveMirrors(ctx, w.Queue.DB)
 		if err != nil {
@@ -54,10 +54,32 @@ func (w Worker) reconcile(ctx context.Context) {
 		if err := w.tier(ctx); err != nil && ctx.Err() == nil {
 			slog.WarnContext(ctx, "tier pass", "err", err)
 		}
+		w.runTierDrains(ctx, ticker.C)
+	}
+}
+
+// Keep drain moves serialized with tier reconciliation. Yield between objects
+// for the next scheduled pass, and poll only when idle or waiting for a job.
+func (w Worker) runTierDrains(ctx context.Context, nextPass <-chan time.Time) {
+	for ctx.Err() == nil {
+		select {
+		case <-nextPass:
+			return
+		default:
+		}
+		more, err := w.progressTierDrain(ctx)
+		if err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "tier drain", "err", err)
+		}
+		if more {
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-nextPass:
+			return
+		case <-time.After(time.Second):
 		}
 	}
 }

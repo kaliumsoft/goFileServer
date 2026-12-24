@@ -190,24 +190,25 @@ func loadTierDrain(ctx context.Context, d *db.DB, policyID int64) (*TierDrain, e
 	return &v, nil
 }
 
-func (w Worker) progressTierDrain(ctx context.Context) error {
+// progressTierDrain reports whether another step can run immediately.
+func (w Worker) progressTierDrain(ctx context.Context) (bool, error) {
 	d := w.Queue.DB
 	var drain TierDrain
 	var pid, revision, cursor int64
 	err := d.QueryRow(ctx, `SELECT id,policy_id,source_storage_id,target_storage_id,target_prefix,policy_revision,cursor_copy_id FROM slm_tier_drains WHERE state='running' ORDER BY id LIMIT 1`).
 		Scan(&drain.ID, &pid, &drain.SourceStorageID, &drain.TargetStorageID, &drain.TargetPrefix, &revision, &cursor)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	p, err := LoadPolicy(ctx, d, pid)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if p.Revision != revision {
-		return w.blockTierDrain(ctx, drain.ID, errors.New("policy changed during drain"))
+		return false, w.blockTierDrain(ctx, drain.ID, errors.New("policy changed during drain"))
 	}
 	var item struct {
 		id, generation, size, deleted int64
@@ -219,17 +220,17 @@ func (w Worker) progressTierDrain(ctx context.Context) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		var running, remain int
 		if err := d.QueryRow(ctx, `SELECT COUNT(*) FROM slm_jobs WHERE policy_id=? AND action='tier' AND destination_id=? AND state='running'`, pid, drain.SourceStorageID).Scan(&running); err != nil {
-			return err
+			return false, err
 		}
 		if running > 0 {
-			return nil
+			return false, nil
 		}
 		if err := d.QueryRow(ctx, `SELECT COUNT(*) FROM slm_copies c WHERE c.storage_id=? AND c.role='tier' AND c.state IN ('verified','deleting') AND EXISTS(SELECT 1 FROM slm_jobs j WHERE j.generation_id=c.generation_id AND j.action='tier' AND j.policy_id=?)`, drain.SourceStorageID, pid).Scan(&remain); err != nil {
-			return err
+			return false, err
 		}
 		if remain > 0 {
 			_, err := d.Exec(ctx, `UPDATE slm_tier_drains SET cursor_copy_id=0,updated_at=? WHERE id=?`, time.Now().Unix(), drain.ID)
-			return err
+			return false, err
 		}
 		err = w.finishTierDrain(ctx, drain.ID, p, drain.SourceStorageID)
 	} else if err == nil && item.state == "deleting" { // moved before, but the old object could not be deleted
@@ -238,9 +239,9 @@ func (w Worker) progressTierDrain(ctx context.Context) error {
 		err = w.moveTierDrainObject(ctx, drain, p, item.id, item.generation, item.key, item.size, item.deleted, item.hash)
 	}
 	if err != nil {
-		return w.blockTierDrain(ctx, drain.ID, err)
+		return false, w.blockTierDrain(ctx, drain.ID, err)
 	}
-	return nil
+	return true, nil
 }
 
 func (w Worker) moveTierDrainObject(ctx context.Context, drain TierDrain, p Policy, copyID, generation int64, key string, size, deleted int64, hash string) error {

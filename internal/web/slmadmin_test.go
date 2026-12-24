@@ -255,7 +255,14 @@ func TestSLMAdminTierDrainPreviewStartAndRetry(t *testing.T) {
 	}
 	for _, tab := range []string{"slm", "pending"} {
 		page := e.request("GET", "/admin?tab="+tab, nil, true).Body.String()
-		visible, _, _ := strings.Cut(page, "Drain tier policy #")
+		visible, _, _ := strings.Cut(page, `<details class="slm-drain">`)
+		if tab == "slm" {
+			_, controls, _ := strings.Cut(page, `class="slm-controls"`)
+			controls, _, _ = strings.Cut(controls, "</td>")
+			if !strings.Contains(controls, ">Drain</summary>") || !strings.Contains(controls, base+"/drains/preview") {
+				t.Fatal("drain setup missing from policy controls")
+			}
+		}
 		for _, want := range []string{`data-drain-state="running"`, `value="2" max="10"`, "2 of 10 objects moved", "data-pending-count"} {
 			if !strings.Contains(visible, want) {
 				t.Errorf("%s missing %q above drain form", tab, want)

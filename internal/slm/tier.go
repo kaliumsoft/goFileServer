@@ -42,7 +42,9 @@ const liveTier = `p.action = 'tier' AND p.enabled AND NOT p.deleting AND p.appro
 func (w Worker) tier(ctx context.Context) error {
 	d := w.Queue.DB
 	// A blocked migration or drain must not stop the other policies.
-	errs := []error{w.progressTierSourceMigration(ctx), w.progressTierDrain(ctx)}
+	migrationErr := w.progressTierSourceMigration(ctx)
+	_, drainErr := w.progressTierDrain(ctx)
+	errs := []error{migrationErr, drainErr}
 	// Access is recorded as long as a tier policy has ever been approved: a pause must not leave a gap in the history.
 	var approved bool
 	if err := d.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM slm_policies WHERE action = 'tier' AND approved_revision IS NOT NULL)`).Scan(&approved); err != nil {
