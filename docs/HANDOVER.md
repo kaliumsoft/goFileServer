@@ -21,7 +21,7 @@ Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git
 
 - 2026-12-21: Verification passed gofmt, vet, SQLite (393 passed) and PostgreSQL 17 (400 passed, 11 skipped). The initial disposable PostgreSQL instance hit its connection ceiling. The full rerun used 300 connections. Both containers were stopped.
 
-- 2026-12-21: File PROPFIND requests at Depth 1 share two slots through the end of response streaming. Waiting requests can cancel. There is no 100,000-child cutoff because a sync client needs the full listing. A single listing still retains all child metadata.
+- 2026-12-21: File PROPFIND requests at Depth 1 share eight slots (two before 1.0.4) through the end of response streaming. Waiting requests can cancel. There is no 100,000-child cutoff because a sync client needs the full listing. A single listing still retains all child metadata.
 
 - 2026-12-21: Interrupted renames compare destination bytes with recorded SHA-256 values, including descendants. A mismatch keeps the journal for retry. Files without a digest still use the tree check. Normal renames do not read file contents.
 - 2026-12-21: Upload spooling stops after one byte beyond a declared size even with unlimited quota. Unknown lengths still use the available quota.
