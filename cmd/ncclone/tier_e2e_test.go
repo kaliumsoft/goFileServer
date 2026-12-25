@@ -111,7 +111,7 @@ func TestTierThroughWebDAV(t *testing.T) {
 	if err := os.Rename(filepath.Join(dir, "tier"), off); err != nil {
 		t.Fatal(err)
 	}
-	if res := e.do("GET", davRoot+"/cold.txt", nil); res.StatusCode < 500 {
+	if res := e.do("GET", davRoot+"/cold.txt", nil); res.StatusCode != http.StatusLocked {
 		t.Fatalf("GET without the tier storage: %d", res.StatusCode)
 	}
 	os.RemoveAll(filepath.Join(dir, "tier"))
