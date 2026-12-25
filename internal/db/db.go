@@ -73,6 +73,8 @@ func Open(driver, dsn string) (*DB, error) {
 		}
 		return nil, err
 	}
+	// Go keeps only 2 idle; no SetMaxOpenConns, as vfs.roots queries while holding a connection and could wait forever.
+	raw.SetMaxIdleConns(16)
 	return &DB{DB: raw, PG: driver == "postgres"}, nil
 }
 

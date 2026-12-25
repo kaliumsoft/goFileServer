@@ -253,9 +253,10 @@ func permissions(n *vfs.Node, u *users.User) string {
 	return b.String()
 }
 
-// Each listing retains its children until the XML stream finishes. Queue excess requests
-// instead of truncating a sync client's view of a large folder.
-var listingSlots = make(chan struct{}, 2)
+// Each listing retains its children until the XML stream finishes, so at most 8 run at once: memory
+// is bounded by eight listings of the largest folder. Queue excess requests instead of truncating a
+// sync client's view of a large folder.
+var listingSlots = make(chan struct{}, 8)
 
 func (h *Handler) propfind(w http.ResponseWriter, r *http.Request, u *users.User, t target) {
 	d, ok := depth(w, r)

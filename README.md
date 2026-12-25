@@ -77,7 +77,7 @@ For live test traces, copy the `OTEL_*` settings from `start.ps1` into the test 
 
 Forwarded requests over HTTP or HTTPS require a peer listed in `trusted_proxies` and a valid `X-Forwarded-For` chain. The server returns HTTP 400 for untrusted or malformed forwarding information. Configure the proxy to append the connecting address. A proxy that sends no forwarding headers appears as a single direct client.
 
-The server processes up to two Depth 1 file listings at once. Further requests wait. A listing includes the entire folder, even above 100,000 children.
+The server processes up to eight Depth 1 file listings at once. Further requests wait. A listing includes the entire folder, even above 100,000 children.
 
 WebDAV locks persist in `data_dir/dav-locks.json` until expiry or release. Keep this file private and writable by the single server instance. An invalid snapshot stops startup.
 
