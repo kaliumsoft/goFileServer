@@ -228,9 +228,16 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 			}
 		}
 	}
-	var quarantined []slm.QuarantinedCopy
+	var quarantine slm.QuarantinePage
+	quarantinePager := map[string]any{}
 	if adminTab(r) == "quarantine" {
-		quarantined, _ = slm.ListQuarantined(ctx, h.Files.DB)
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		size, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
+		quarantine, _ = slm.ListQuarantined(ctx, h.Files.DB, page, size)
+		quarantinePager["Total"] = quarantine.Total
+		addPager(quarantinePager, quarantine.Page, quarantine.Pages, func(n int) string {
+			return h.basePath() + "/admin?tab=quarantine&page=" + strconv.Itoa(n) + "&page_size=" + strconv.Itoa(quarantine.Size)
+		})
 	}
 	leftovers, err := h.Files.LeftoverHomes(ctx)
 	if err != nil {
@@ -275,7 +282,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		}
 		rows = append(rows, row)
 	}
-	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "SLMSourceStorages": slmSourceStorages, "SLMNames": slmNames, "SLMDrains": slmDrains, "SLMSourceMigrations": slmSourceMigrations, "Quarantined": quarantined, "Pending": pending, "PendingCount": pendingCount + len(pending), "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
+	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "SLMSourceStorages": slmSourceStorages, "SLMNames": slmNames, "SLMDrains": slmDrains, "SLMSourceMigrations": slmSourceMigrations, "Quarantine": quarantine, "QuarantinePager": quarantinePager, "Pending": pending, "PendingCount": pendingCount + len(pending), "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
 }
 
 func pathID(r *http.Request) (int64, error) {

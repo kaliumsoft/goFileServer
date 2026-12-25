@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,6 +62,10 @@ func TestStatusAndCapabilitiesNeedNoLogin(t *testing.T) {
 	Status(w, httptest.NewRequest("GET", "/status.php", nil))
 	if w.Code != 200 {
 		t.Fatalf("status.php: %d", w.Code)
+	}
+	// Nextcloud and ownCloud clients check this product name.
+	if !strings.Contains(w.Body.String(), `"productname":"Nextcloud"`) {
+		t.Fatalf("status.php product name: %s", w.Body)
 	}
 	h := &Handler{}
 	w = httptest.NewRecorder()

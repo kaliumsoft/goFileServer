@@ -143,6 +143,15 @@ func (t *tiered) List(ctx context.Context, dir string) ([]storage.Info, error) {
 	return out, nil
 }
 
+// ErrTierUnavailable marks a moved file whose tier copy cannot be read now. A later recheck or a returning storage
+// can clear it, so callers report it as temporary.
+var ErrTierUnavailable = errors.New("tier copy unavailable")
+
+// tierUnavailable matches ErrTierUnavailable without adding to the message.
+type tierUnavailable struct{ error }
+
+func (tierUnavailable) Is(target error) bool { return target == ErrTierUnavailable }
+
 // Open reads a moved file from its tier storage. Its errors never match fs.ErrNotExist for a file that has a row:
 // callers would read that as "the file was deleted".
 func (t *tiered) Open(ctx context.Context, p string) (io.ReadSeekCloser, error) {
@@ -161,14 +170,14 @@ func (t *tiered) Open(ctx context.Context, p string) (io.ReadSeekCloser, error) 
 		return nil, qerr
 	}
 	if state != "verified" {
-		return nil, fmt.Errorf("the tier copy of %q on storage %d is %s", p, sid, state)
+		return nil, tierUnavailable{fmt.Errorf("the tier copy of %q on storage %d is %s", p, sid, state)}
 	}
 	b, err := t.s.Backend(ctx, sid)
 	if err == nil {
 		f, err = b.Open(ctx, key)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("the tier copy of %q on storage %d is not available: %v", p, sid, err)
+		return nil, tierUnavailable{fmt.Errorf("the tier copy of %q on storage %d is not available: %v", p, sid, err)}
 	}
 	n, err := f.Seek(0, io.SeekEnd)
 	if err == nil && n != size {
@@ -179,7 +188,7 @@ func (t *tiered) Open(ctx context.Context, p string) (io.ReadSeekCloser, error) 
 	}
 	if err != nil {
 		f.Close()
-		return nil, fmt.Errorf("the tier copy of %q on storage %d is not usable: %v", p, sid, err)
+		return nil, tierUnavailable{fmt.Errorf("the tier copy of %q on storage %d is not usable: %v", p, sid, err)}
 	}
 	return f, nil
 }

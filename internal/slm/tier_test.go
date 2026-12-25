@@ -1325,7 +1325,8 @@ func TestTierCheckQuarantinesAndRecovers(t *testing.T) {
 	if check("bad") == nil {
 		t.Fatal("a damaged tier copy was served")
 	}
-	list, err := ListQuarantined(f.ctx, f.d)
+	page, err := ListQuarantined(f.ctx, f.d, 0, 0)
+	list := page.Rows
 	if err != nil || len(list) != 1 || !list[0].Tier || !strings.Contains(list[0].Reason, "checksum") {
 		t.Fatalf("quarantine list %+v, %v", list, err)
 	}

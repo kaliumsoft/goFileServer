@@ -619,3 +619,120 @@ document.querySelectorAll("form.slm-purge").forEach(function (form) {
     }).catch(function () {}).then(function () { loading = false; });
   }, 5000);
 })();
+
+(function () {
+  const bar = document.querySelector("#tier-bar");
+  if (!bar) return;
+  const list = document.querySelector("#tier-page");
+  const count = document.querySelector("#tier-count");
+  const buttons = Array.from(bar.querySelectorAll("[data-tier-action]"));
+  // Both outlive the page shown: the selected copy ids, and why the last action failed for one.
+  const selected = new Set();
+  const failures = new Map();
+  let busy = false;
+  let loads = 0;
+  const picks = function () { return Array.from(list.querySelectorAll(".tier-pick")); };
+  const result = function (pick) { return pick.closest("tr").querySelector("[data-tier-result]"); };
+  function refresh() {
+    const all = list.querySelector("#tier-select-all");
+    const open = picks().filter(function (p) { return !p.disabled; });
+    const n = open.filter(function (p) { return p.checked; }).length;
+    all.checked = n > 0 && n === open.length;
+    all.indeterminate = n > 0 && n < open.length;
+    all.disabled = busy || open.length === 0;
+    all.title = open.length === 0 ? "There is no tier copy on this page to select." : "Selects the tier copies on this page only.";
+    buttons.forEach(function (b) {
+      b.disabled = busy || selected.size === 0;
+      b.title = busy ? "Wait for the running action." : selected.size === 0 ? "Select a tier copy first." : "";
+    });
+    if (!busy) count.textContent = selected.size + " selected";
+  }
+  function paint() {
+    picks().forEach(function (p) {
+      const id = Number(p.value);
+      p.checked = selected.has(id);
+      if (failures.has(id)) result(p).textContent = failures.get(id);
+    });
+    refresh();
+  }
+  // Another page replaces the list only, so the selection stays.
+  function show(url) {
+    const load = ++loads;
+    fetch(url, { credentials: "same-origin" }).then(function (response) {
+      if (!response.ok) throw new Error();
+      return response.text();
+    }).then(function (html) {
+      if (load !== loads) return;
+      const fresh = new DOMParser().parseFromString(html, "text/html");
+      const next = fresh.querySelector("#tier-page");
+      // Nothing quarantined any more, or signed out.
+      if (!next) { window.location.assign(url); return; }
+      list.replaceChildren(...next.childNodes);
+      document.querySelector("#tier-range").textContent = fresh.querySelector("#tier-range").textContent;
+      window.history.replaceState(null, "", url);
+      paint();
+      const current = list.querySelector('.pager [aria-current="page"]');
+      if (current) { current.tabIndex = -1; current.focus(); }
+    }).catch(function () {
+      if (load === loads) count.textContent = "Could not load the page. " + selected.size + " still selected.";
+    });
+  }
+  list.addEventListener("click", function (event) {
+    const link = event.target.closest(".pager a");
+    if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    show(link.href);
+  });
+  list.addEventListener("change", function (event) {
+    const box = event.target;
+    const changed = box.id === "tier-select-all" ? picks().filter(function (p) { return !p.disabled; }) : box.matches(".tier-pick") ? [box] : [];
+    changed.forEach(function (p) {
+      p.checked = box.checked;
+      if (box.checked) selected.add(Number(p.value)); else selected.delete(Number(p.value));
+    });
+    refresh();
+  });
+  // One request takes a limited number of ids; small batches also show progress.
+  async function run(action) {
+    const ids = Array.from(selected);
+    if (action === "discard" && !window.confirm("Discard the tier copy of " + ids.length + " selected file(s), including those on other pages? The copy will be removed and this cannot be undone. A file that is no longer on its source storage is then lost, also for synced devices.")) return;
+    busy = true;
+    refresh();
+    let failed = 0;
+    try {
+      for (let i = 0; i < ids.length; i += 50) {
+        count.textContent = (action === "restore" ? "Restoring " : "Discarding ") + ids.length + " file(s), " + i + " finished…";
+        const response = await fetch(bar.dataset.url + action, {
+          method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(ids.slice(i, i + 50))
+        });
+        if (!response.ok) throw new Error(await response.text());
+        (await response.json()).forEach(function (r) {
+          const pick = picks().find(function (p) { return Number(p.value) === r.id; });
+          if (r.ok) {
+            selected.delete(r.id);
+            failures.delete(r.id);
+          } else {
+            failures.set(r.id, r.error);
+            failed++;
+          }
+          if (!pick) return;
+          result(pick).textContent = r.ok ? (action === "restore" ? "Restored." : "Discarded.") : r.error;
+          if (r.ok) { pick.checked = false; pick.disabled = true; pick.title = "Done: reload to update the list."; }
+        });
+      }
+      if (!failed) { window.location.reload(); return; }
+      busy = false;
+      refresh();
+      count.textContent = failed + " of " + ids.length + " failed and stay selected: see the rows.";
+    } catch (error) {
+      busy = false;
+      refresh();
+      count.textContent = error.message || "The request failed. Reload to see the current list.";
+    }
+  }
+  buttons.forEach(function (button) {
+    button.addEventListener("click", function () { run(button.dataset.tierAction); });
+  });
+  paint();
+})();

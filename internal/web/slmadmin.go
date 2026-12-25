@@ -1,10 +1,12 @@
 package web
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"ncclone/internal/auth"
 	"ncclone/internal/db"
 	"ncclone/internal/files"
+	"ncclone/internal/logs"
 	"ncclone/internal/slm"
 )
 
@@ -64,6 +67,38 @@ func (h *Handler) registerSLMAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/admin/slm/plans/{id}/delete", h.slmPlanDeleteAPI)
 	mux.HandleFunc("POST /api/admin/slm/quarantine/repair", h.slmQuarantineRepairAPI)
 	mux.HandleFunc("POST /api/admin/slm/quarantine/{id}/discard", h.slmQuarantineDiscardAPI)
+	mux.HandleFunc("POST /api/admin/slm/quarantine/tier/restore", h.slmQuarantineTierAPI(slm.Worker.RestoreTierCopy))
+	mux.HandleFunc("POST /api/admin/slm/quarantine/tier/discard", h.slmQuarantineTierAPI(slm.Worker.DiscardTierCopy))
+}
+
+// slmQuarantineTierAPI runs act on every listed quarantined tier copy and answers with a result per row.
+func (h *Handler) slmQuarantineTierAPI(act func(slm.Worker, context.Context, int64) error) http.HandlerFunc {
+	type result struct {
+		ID    int64  `json:"id"`
+		OK    bool   `json:"ok"`
+		Error string `json:"error,omitempty"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := h.slmAdmin(w, r, true); !ok {
+			return
+		}
+		var ids []int64
+		// 500 is the most one request takes. admin.js sends a larger selection in several requests.
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&ids); err != nil || len(ids) == 0 || len(ids) > 500 {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		worker := slm.Worker{Queue: slm.Queue{DB: h.Files.DB}, Files: h.Files}
+		out := make([]result, len(ids))
+		for i, id := range ids {
+			out[i] = result{ID: id, OK: true}
+			if err := act(worker, r.Context(), id); err != nil {
+				slog.WarnContext(r.Context(), "quarantined tier copy action failed", append(logs.Actor(r.Context()), "copy", id, "path", r.URL.Path, "err", err)...)
+				out[i].OK, out[i].Error = false, err.Error()
+			}
+		}
+		writeJSON(w, out)
+	}
 }
 
 func (h *Handler) slmTierSourceMigrationsAPI(w http.ResponseWriter, r *http.Request) {

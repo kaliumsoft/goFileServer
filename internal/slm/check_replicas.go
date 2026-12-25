@@ -11,6 +11,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"time"
+
+	"ncclone/internal/logs"
 )
 
 // checkReplicas runs the background mirror check every CheckInterval. Each verified replica is read back in full
@@ -116,12 +118,25 @@ func (w Worker) sampleReplica(ctx context.Context, after int64) (int64, error) {
 }
 
 // quarantine takes a bad copy out of use. A tier copy that is still bad only gets its check time.
+// A tier copy that was good until now is restored once from its source, if that still has the bytes.
 func (w Worker) quarantine(ctx context.Context, id, sid int64, key, reason string) error {
+	var newTier bool
+	if err := w.Queue.DB.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM slm_copies WHERE id=? AND role='tier' AND state='verified')", id).Scan(&newTier); err != nil {
+		return err
+	}
 	res, err := w.Queue.DB.Exec(ctx, "UPDATE slm_copies SET state='quarantined', quarantine_reason=?, checked_at=? WHERE id=? AND object_key=? AND state IN ('verified','quarantined')", reason, time.Now().Unix(), id, key)
 	if err != nil {
 		return err
 	}
 	n, _ := res.RowsAffected()
 	slog.WarnContext(ctx, "mirror replica quarantined", "copy", id, "storage", sid, "object", key, "reason", reason, "rows", n)
+	if newTier && n == 1 {
+		// A failure is not the check's: the copy stays listed for the admin.
+		if err := w.RestoreTierCopy(ctx, id); err != nil {
+			slog.WarnContext(ctx, "quarantined tier copy not restored", append(logs.Actor(ctx), "copy", id, "storage", sid, "object", key, "err", err)...)
+		} else {
+			slog.InfoContext(ctx, "quarantined tier copy restored from its source", append(logs.Actor(ctx), "copy", id, "storage", sid, "object", key)...)
+		}
+	}
 	return nil
 }

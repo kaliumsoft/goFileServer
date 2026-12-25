@@ -3,6 +3,7 @@ package files
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -162,8 +163,18 @@ func TestTierUnavailableIsNotMissing(t *testing.T) {
 			if err := breakIt(s); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Open(ctx, sid, "a.txt"); err == nil || errors.Is(err, fs.ErrNotExist) {
+			_, err := s.Open(ctx, sid, "a.txt")
+			if !errors.Is(err, ErrTierUnavailable) || errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("open: %v", err)
+			}
+			if name == "quarantined" {
+				var dst int64
+				if err := s.DB.QueryRow(ctx, `SELECT storage_id FROM slm_copies WHERE role='tier'`).Scan(&dst); err != nil {
+					t.Fatal(err)
+				}
+				if want := fmt.Sprintf(`the tier copy of "a.txt" on storage %d is quarantined`, dst); err.Error() != want {
+					t.Fatalf("open: %q, want %q", err, want)
+				}
 			}
 			if _, err := s.Rescan(ctx, sid); err != nil {
 				t.Fatal(err)

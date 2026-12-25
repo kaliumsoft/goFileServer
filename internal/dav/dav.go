@@ -165,8 +165,10 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		code = http.StatusForbidden
 	case errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, vfs.ErrChecksum):
 		code = http.StatusBadRequest
+	case errors.Is(err, files.ErrTierUnavailable):
+		code = http.StatusLocked // one file only: clients take a 5xx as a whole-server outage
 	}
-	if code == http.StatusInternalServerError {
+	if code == http.StatusInternalServerError || errors.Is(err, files.ErrTierUnavailable) {
 		slog.Log(r.Context(), telemetry.RequestErrorLevel(r.Context(), err), "dav", "method", r.Method, "err", err)
 	}
 	msg := http.StatusText(code)

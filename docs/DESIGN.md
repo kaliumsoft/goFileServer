@@ -20,6 +20,7 @@ No calendar, contacts, talk, office, apps, notifications, activity.
 - Login Flow v2: `POST /index.php/login/v2`, browser page `/index.php/login/v2/flow/{token}`, `POST /index.php/login/v2/poll`
 - Client then uses HTTP Basic with `loginName:appPassword` on everything below
 - OCS: `/ocs/v{1,2}.php/cloud/capabilities`, `/ocs/v{1,2}.php/cloud/user`, `DELETE /ocs/v2.php/core/apppassword`, share API `/ocs/v2.php/apps/files_sharing/api/v1/shares`
+- Our own sync client only: `GET /api/sync/v1/version` returns the server's real version as plain JSON to a signed-in user. `status.php` and capabilities keep the imitated Nextcloud version
 - File search in the Nextcloud apps: `/ocs/v2.php/search/providers` and `/ocs/v2.php/search/providers/files/search?term=…&limit=…&cursor=…`. It compares names only and skips SLM-only volumes. `vfs.Search` serves it and the web page `/search`
 - WebDAV: `/remote.php/dav/files/{user}/…` (+ legacy `/remote.php/webdav/…`)
 - Chunked upload v2: `/remote.php/dav/uploads/{user}/{transfer}/…`
