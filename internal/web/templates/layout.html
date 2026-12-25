@@ -4,7 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.}}</title>
-<style>{{css}}</style>
+<style>{{css}}</style>{{end}}
+{{/* head-end follows head: it gets the page data, because the icon URLs need BasePath. */}}
+{{define "head-end"}}
+<link rel="icon" type="image/png" sizes="32x32" href="{{.BasePath}}/static/favicon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="{{.BasePath}}/static/apple-touch-icon.png">
 </head>
 <body>{{end}}
 {{define "foot"}}</main>

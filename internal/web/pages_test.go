@@ -1108,6 +1108,31 @@ func TestStaticScriptsAreServed(t *testing.T) {
 	}
 }
 
+// The browser loads the icons before anyone signs in, also behind a path prefix.
+func TestIconsAreServedWithoutSignIn(t *testing.T) {
+	e := browserServer(t, "/cloud")
+	page := e.request("GET", "/cloud/login", nil, false).Body.String()
+	for _, name := range []string{"favicon.png", "apple-touch-icon.png"} {
+		if !strings.Contains(page, `href="/cloud/static/`+name+`"`) {
+			t.Errorf("login page does not link %s", name)
+		}
+		w := e.request("GET", "/cloud/static/"+name, nil, false)
+		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/png" || !strings.HasPrefix(w.Body.String(), "\x89PNG") {
+			t.Errorf("%s: %d %q", name, w.Code, w.Header().Get("Content-Type"))
+		}
+	}
+	entries, err := tmplFS.ReadDir("templates")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range entries {
+		b, _ := tmplFS.ReadFile("templates/" + f.Name())
+		if f.Name() != "layout.html" && strings.Contains(string(b), `{{template "head" `) != strings.Contains(string(b), `{{template "head-end" .}}`) {
+			t.Errorf("%s: head without head-end", f.Name())
+		}
+	}
+}
+
 func TestZipSafeName(t *testing.T) {
 	for n, want := range map[string]bool{"a.txt": true, "dir": true, "": false, ".": false, "..": false, `..\x`: false, `a\b`: false} {
 		if zipSafeName(n) != want {

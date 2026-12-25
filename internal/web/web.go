@@ -78,10 +78,14 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /index.php/login/v2/poll", h.flowPoll)
 	mux.HandleFunc("GET /index.php/login/v2/flow/{token}", h.flowPage)
 	mux.HandleFunc("POST /index.php/login/v2/grant", h.flowGrant)
-	for _, name := range []string{"files.js", "admin.js", "shares.js", "notify.js", "confirm.js"} {
+	for _, name := range []string{"files.js", "admin.js", "shares.js", "notify.js", "confirm.js", "favicon.png", "apple-touch-icon.png"} {
 		body, _ := tmplFS.ReadFile("static/" + name)
+		contentType := "text/javascript; charset=utf-8"
+		if path.Ext(name) == ".png" {
+			contentType = "image/png"
+		}
 		mux.HandleFunc("GET /static/"+name, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			w.Header().Set("Content-Type", contentType)
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Write(body)
 		})
