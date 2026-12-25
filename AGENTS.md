@@ -33,6 +33,11 @@
 - Tier and mirror copies preserve source-relative paths under source-label folders; legacy flat tier keys use `slm migrate-tier-layout`.
 - Update `docs/HANDOVER.md` after every finished item, decision and gap, before moving on. When a count or status changes, update every place that repeats it.
 
+## Compatibility
+
+- Nextcloud and ownCloud client/server compatibility is a must. Native features are additions: they never change what `/remote.php/`, `/ocs/` and `/status.php` answer to those clients.
+- Never answer 5xx for a problem with one file. Clients take it as an outage of the whole server.
+
 ## Agents and tokens
 - The main agent leads and owns planning, hard decisions, integration, and review. For work spanning several files, use read-only `Explore` to map relevant files and constraints. Wait for the owner's “implement it” before assigning the agreed plan to `executor`; name exact files and tests, limit its scope, and repeat the `rtk` rule.
 - Vague brief or a change shorter than the brief: do it inline. Agents start cold.
