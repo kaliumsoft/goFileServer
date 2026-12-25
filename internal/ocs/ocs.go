@@ -23,6 +23,8 @@ type Handler struct {
 	FS    *vfs.Service
 	// BaseURL builds public link URLs.
 	BaseURL string
+	// Build is the real version of this server, for our own client. Nextcloud clients see only Version above.
+	Build string
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -70,6 +72,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.capabilities(w, r)
 	case "/cloud/user":
 		h.Auth.Require(http.HandlerFunc(h.user)).ServeHTTP(w, r)
+	case "/apps/gofileserver/version":
+		h.Auth.Require(http.HandlerFunc(h.version)).ServeHTTP(w, r)
 	case "/core/apppassword":
 		h.Auth.Require(http.HandlerFunc(h.revoke)).ServeHTTP(w, r)
 	case "/apps/files_sharing/api/v1/sharees":
@@ -119,6 +123,15 @@ func (h *Handler) user(w http.ResponseWriter, r *http.Request) {
 		"email": u.Email, "enabled": true, "groups": []string{},
 		"quota": map[string]any{"free": -3, "used": used, "total": -3, "relative": 0, "quota": -3},
 	})
+}
+
+// version tells a signed-in user what really runs here; strangers must not learn it.
+func (h *Handler) version(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		reply(w, r, http.StatusMethodNotAllowed, nil)
+		return
+	}
+	reply(w, r, 200, map[string]any{"product": "goFileServer", "version": h.Build})
 }
 
 // revoke is called by the client when the account is removed.
