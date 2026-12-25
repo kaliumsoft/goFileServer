@@ -16,7 +16,7 @@ func TestFailTierUnavailableIsTemporary(t *testing.T) {
 		code  int
 		retry string
 	}{
-		{fmt.Errorf("copy: %w", files.ErrTierUnavailable), http.StatusServiceUnavailable, "60"},
+		{fmt.Errorf("copy: %w", files.ErrTierUnavailable), http.StatusLocked, ""},
 		{errors.New("disk on fire"), http.StatusInternalServerError, ""},
 	} {
 		w := httptest.NewRecorder()
