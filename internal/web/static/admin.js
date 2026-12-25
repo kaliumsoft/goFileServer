@@ -619,3 +619,64 @@ document.querySelectorAll("form.slm-purge").forEach(function (form) {
     }).catch(function () {}).then(function () { loading = false; });
   }, 5000);
 })();
+
+(function () {
+  const bar = document.querySelector("#tier-bar");
+  if (!bar) return;
+  const all = document.querySelector("#tier-select-all");
+  const count = document.querySelector("#tier-count");
+  const picks = Array.from(document.querySelectorAll(".tier-pick"));
+  const buttons = Array.from(bar.querySelectorAll("[data-tier-action]"));
+  let busy = false;
+  const picked = function () { return picks.filter(function (p) { return p.checked && !p.disabled; }); };
+  function refresh() {
+    const n = picked().length;
+    const open = picks.filter(function (p) { return !p.disabled; }).length;
+    all.checked = n > 0 && n === open;
+    all.indeterminate = n > 0 && n < open;
+    all.disabled = busy || open === 0;
+    all.title = open === 0 ? "There is no tier copy to select." : "";
+    buttons.forEach(function (b) {
+      b.disabled = busy || n === 0;
+      b.title = busy ? "Wait for the running action." : n === 0 ? "Select a tier copy first." : "";
+    });
+    if (!busy) count.textContent = n + " selected";
+  }
+  all.addEventListener("change", function () {
+    picks.forEach(function (p) { if (!p.disabled) p.checked = all.checked; });
+    refresh();
+  });
+  picks.forEach(function (p) { p.addEventListener("change", refresh); });
+  buttons.forEach(function (button) {
+    button.addEventListener("click", function () {
+      const rows = picked();
+      const action = button.dataset.tierAction;
+      if (action === "discard" && !window.confirm("Discard the tier copy of " + rows.length + " selected file(s)? The copy will be removed and this cannot be undone. A file that is no longer on its source storage is then lost, also for synced devices.")) return;
+      busy = true;
+      refresh();
+      count.textContent = (action === "restore" ? "Restoring " : "Discarding ") + rows.length + " file(s)…";
+      fetch(bar.dataset.url + action, {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(rows.map(function (p) { return Number(p.value); }))
+      }).then(function (response) {
+        if (!response.ok) return response.text().then(function (message) { throw new Error(message); });
+        return response.json();
+      }).then(function (results) {
+        if (results.every(function (r) { return r.ok; })) { window.location.reload(); return; }
+        results.forEach(function (r) {
+          const pick = rows.find(function (p) { return Number(p.value) === r.id; });
+          pick.closest("tr").querySelector("[data-tier-result]").textContent = r.ok ? (action === "restore" ? "Restored." : "Discarded.") : r.error;
+          if (r.ok) { pick.checked = false; pick.disabled = true; pick.title = "Done: reload to update the list."; }
+        });
+        const failed = results.filter(function (r) { return !r.ok; }).length;
+        busy = false;
+        refresh();
+        count.textContent = failed + " of " + results.length + " failed: see the rows.";
+      }).catch(function (error) {
+        busy = false;
+        refresh();
+        count.textContent = error.message || "The request failed. Reload to see the current list.";
+      });
+    });
+  });
+})();
