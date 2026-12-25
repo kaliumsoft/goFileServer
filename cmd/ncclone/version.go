@@ -1,6 +1,10 @@
 package main
 
-import "runtime/debug"
+import (
+	"encoding/json"
+	"net/http"
+	"runtime/debug"
+)
 
 // version and commit are set at link time (Dockerfile and Release workflow). A plain go build from a checkout
 // has no link-time values, so commit falls back to the VCS revision Go records in the binary.
@@ -25,4 +29,14 @@ func buildInfo() (string, string) {
 		commit = "unknown"
 	}
 	return version, commit
+}
+
+// versionHandler tells our own sync client what really runs here. Nextcloud clients see only ocs.Version.
+// The caller must require sign-in: strangers must not learn the version.
+func versionHandler(v string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		json.NewEncoder(w).Encode(map[string]string{"product": "goFileServer", "version": v})
+	}
 }

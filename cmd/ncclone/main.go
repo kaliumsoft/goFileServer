@@ -267,9 +267,10 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status.php", ocs.Status)
 	v, c := buildInfo()
-	o := &ocs.Handler{Auth: a, Files: fs, FS: vfsvc, BaseURL: cfg.BaseURL, Build: v}
+	o := &ocs.Handler{Auth: a, Files: fs, FS: vfsvc, BaseURL: cfg.BaseURL}
 	mux.Handle("/ocs/v1.php/", o)
 	mux.Handle("/ocs/v2.php/", o)
+	mux.Handle("GET /api/sync/v1/version", a.Require(versionHandler(v)))
 	dh := a.Require(&dav.Handler{Files: fs, FS: vfsvc, BasePath: basePath, UploadDir: cfg.UploadTempDir(),
 		MaxChunk: cfg.Uploads.MaxChunkMB << 20, MaxStaged: cfg.Uploads.MaxStagedMB << 20})
 	mux.Handle("/remote.php/dav/", dh)

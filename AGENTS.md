@@ -36,6 +36,7 @@
 ## Compatibility
 
 - Nextcloud and ownCloud client/server compatibility is a must. Native features are additions: they never change what `/remote.php/`, `/ocs/` and `/status.php` answer to those clients.
+- goFileServer's own endpoints live under `/api/`, without `.php`. The `.php` addresses exist only for Nextcloud/ownCloud clients.
 - Never answer 5xx for a problem with one file. Clients take it as an outage of the whole server.
 
 ## Agents and tokens
