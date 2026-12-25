@@ -260,7 +260,8 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	vfsvc.NoActivity = !cfg.ActivityOn()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status.php", ocs.Status)
-	o := &ocs.Handler{Auth: a, Files: fs, FS: vfsvc, BaseURL: cfg.BaseURL}
+	v, _ := buildInfo()
+	o := &ocs.Handler{Auth: a, Files: fs, FS: vfsvc, BaseURL: cfg.BaseURL, Build: v}
 	mux.Handle("/ocs/v1.php/", o)
 	mux.Handle("/ocs/v2.php/", o)
 	dh := a.Require(&dav.Handler{Files: fs, FS: vfsvc, BasePath: basePath, UploadDir: cfg.UploadTempDir(),

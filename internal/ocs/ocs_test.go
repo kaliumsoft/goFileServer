@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,6 +115,62 @@ func TestShareesRequiresExactUsernameAndSharesSearchLimit(t *testing.T) {
 	}
 	check("BOBBY", 1)
 	check("bobby", 0)
+}
+
+// The real version is for signed-in users only, and must not leak into what Nextcloud clients read.
+func TestServerVersionNeedsLogin(t *testing.T) {
+	const build = "v9.8.7-secret"
+	ctx := t.Context()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := files.New(ctx, d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(fs.Close)
+	us := &users.Service{DB: d, Files: fs}
+	if _, err := us.Create(ctx, "alice", "", "", "test-password-123", false); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{Auth: &auth.Auth{Users: us, KV: kv.New(d)}, Files: fs, Build: build}
+	get := func(method, path string, signedIn bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, nil)
+		if signedIn {
+			r.SetBasicAuth("alice", "test-password-123")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	const route = "/apps/gofileserver/version"
+
+	for _, v := range []string{"/ocs/v1.php", "/ocs/v2.php"} {
+		if w := get("GET", v+route, false); w.Code != 401 || strings.Contains(w.Body.String(), build) {
+			t.Fatalf("%s without sign-in: %d %s", v, w.Code, w.Body)
+		}
+		w := get("GET", v+route, true)
+		want := 200.0
+		if v == "/ocs/v1.php" {
+			want = 100
+		}
+		if code, meta := envelope(t, w); code != 200 || meta["statuscode"] != want ||
+			!strings.Contains(w.Body.String(), `"data":{"product":"goFileServer","version":"`+build+`"}`) {
+			t.Fatalf("%s signed in: %d %s", v, code, w.Body)
+		}
+	}
+	w := get("POST", "/ocs/v2.php"+route, true)
+	if code, _ := envelope(t, w); code != 405 || strings.Contains(w.Body.String(), build) {
+		t.Fatalf("POST: %d %s", code, w.Body)
+	}
+	status := httptest.NewRecorder()
+	Status(status, httptest.NewRequest("GET", "/status.php", nil))
+	for _, w := range []*httptest.ResponseRecorder{status, get("GET", "/ocs/v2.php/cloud/capabilities", false), get("GET", "/ocs/v2.php/cloud/capabilities", true)} {
+		if w.Code != 200 || strings.Contains(w.Body.String(), build) {
+			t.Fatalf("public answer: %d %s", w.Code, w.Body)
+		}
+	}
 }
 
 func TestExpireDate(t *testing.T) {

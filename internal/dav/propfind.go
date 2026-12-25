@@ -102,9 +102,12 @@ func (h *Handler) props(e *files.Entry, u *users.User, perms, quota string) []pr
 			p(nsDAV, "quota-available-bytes", quota),
 		)
 	}
-	cs := ""
-	if e.Checksum != "" {
-		cs = "<oc:checksum>" + escape(e.Checksum) + "</oc:checksum>"
+	sum, cs := e.Checksum, ""
+	if sum == "" && e.SHA256 != "" { // one type only: Nextcloud clients take a changed type for changed content
+		sum = "SHA256:" + e.SHA256
+	}
+	if sum != "" {
+		cs = "<oc:checksum>" + escape(sum) + "</oc:checksum>"
 	}
 	return append(out,
 		p(nsDAV, "resourcetype", ""),

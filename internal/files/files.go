@@ -60,6 +60,7 @@ type Entry struct {
 	Size, MTime             int64 // Size is recursive for folders
 	StorageMTime            int64 // backend mtime last seen, for external change detection
 	ETag, Checksum          string
+	SHA256                  string // hex, of the content; "" when not computed
 }
 
 type Service struct {
@@ -336,13 +337,13 @@ func (s *Service) CreateLocal(ctx context.Context, tx *db.Tx, root string) (int6
 	return sid, err
 }
 
-const cols = `id, storage_id, COALESCE(parent_id, 0), path, name, is_dir, size, mtime, storage_mtime, etag, checksum`
+const cols = `id, storage_id, COALESCE(parent_id, 0), path, name, is_dir, size, mtime, storage_mtime, etag, checksum, sha256`
 
 type scanner interface{ Scan(...any) error }
 
 func scanEntry(r scanner) (*Entry, error) {
 	e := &Entry{}
-	err := r.Scan(&e.ID, &e.StorageID, &e.ParentID, &e.Path, &e.Name, &e.IsDir, &e.Size, &e.MTime, &e.StorageMTime, &e.ETag, &e.Checksum)
+	err := r.Scan(&e.ID, &e.StorageID, &e.ParentID, &e.Path, &e.Name, &e.IsDir, &e.Size, &e.MTime, &e.StorageMTime, &e.ETag, &e.Checksum, &e.SHA256)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotExist
 	}

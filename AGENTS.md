@@ -30,6 +30,11 @@ Edit the public project website in [`site/gofileserver/` in `kaliumsoft/.github`
 - One shared `vfs.Service` (path locks in `vfs/locks.go` only work as a singleton). User-facing file operations go through `vfs`, never `files`.
 - Update `docs/HANDOVER.md` after every finished item, decision and gap, before moving on. When a count or status changes, update every place that repeats it.
 
+## Compatibility
+
+- Nextcloud and ownCloud client/server compatibility is a must. Native features are additions: they never change what `/remote.php/`, `/ocs/` and `/status.php` answer to those clients.
+- Never answer 5xx for a problem with one file. Clients take it as an outage of the whole server.
+
 ## Agents and tokens
 - Precise, self-contained coding tasks go to `executor` (`model: sonnet`, low effort). Name exact files and tests, and say the agent may touch no other file, and repeat the `rtk` rule.
 - Vague brief or a change shorter than the brief: do it inline. Agents start cold.
