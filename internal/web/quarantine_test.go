@@ -1,10 +1,14 @@
 package web
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"ncclone/internal/logs"
 )
 
 func TestQuarantineTierActions(t *testing.T) {
@@ -26,6 +30,8 @@ func TestQuarantineTierActions(t *testing.T) {
 			r.Header.Set("Origin", origin)
 		}
 		r.AddCookie(e.cookie)
+		ctx, _ := logs.WithRequest(r.Context(), "192.0.2.7") // as the access log does around the handler
+		r = r.WithContext(ctx)
 		w := httptest.NewRecorder()
 		e.h.ServeHTTP(w, r)
 		return w
@@ -45,8 +51,17 @@ func TestQuarantineTierActions(t *testing.T) {
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want {
 		t.Fatalf("restore: %d %s", w.Code, w.Body.String())
 	}
+	var lines bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&lines, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
 	if w := do("POST", discard, "http://example.test", "[901,900]"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `{"id":900,"ok":true}`) {
 		t.Fatalf("discard: %d %s", w.Code, w.Body.String())
+	}
+	for _, msg := range []string{"quarantined tier copy discarded", "quarantined tier copy action failed"} {
+		if want := `msg="` + msg + `" ip=192.0.2.7 user=` + e.user.Username + " "; !strings.Contains(lines.String(), want) {
+			t.Errorf("log has no %s: %s", want, lines.String())
+		}
 	}
 	var left int
 	if err := e.files.DB.QueryRow(t.Context(), `SELECT COUNT(*) FROM slm_copies WHERE id=901 AND state='quarantined'`).Scan(&left); err != nil || left != 1 {

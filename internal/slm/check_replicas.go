@@ -11,6 +11,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"time"
+
+	"ncclone/internal/logs"
 )
 
 // checkReplicas runs the background mirror check every CheckInterval. Each verified replica is read back in full
@@ -131,9 +133,9 @@ func (w Worker) quarantine(ctx context.Context, id, sid int64, key, reason strin
 	if newTier && n == 1 {
 		// A failure is not the check's: the copy stays listed for the admin.
 		if err := w.RestoreTierCopy(ctx, id); err != nil {
-			slog.WarnContext(ctx, "quarantined tier copy not restored", "copy", id, "storage", sid, "object", key, "err", err)
+			slog.WarnContext(ctx, "quarantined tier copy not restored", append(logs.Actor(ctx), "copy", id, "storage", sid, "object", key, "err", err)...)
 		} else {
-			slog.InfoContext(ctx, "quarantined tier copy restored from its source", "copy", id, "storage", sid, "object", key)
+			slog.InfoContext(ctx, "quarantined tier copy restored from its source", append(logs.Actor(ctx), "copy", id, "storage", sid, "object", key)...)
 		}
 	}
 	return nil

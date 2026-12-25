@@ -81,6 +81,14 @@ func AuthEvent(ctx context.Context, level slog.Level, msg, user string, args ...
 	Log(ctx, Auth, level, msg, append(a, args...)...)
 }
 
+// Actor is the fields that say who did something: the client address and user of the request, or "system" without one.
+func Actor(ctx context.Context) []any {
+	if r := FromContext(ctx); r != nil {
+		return []any{"ip", r.IP, "user", Clip(r.User)}
+	}
+	return []any{"user", "system"}
+}
+
 // TypeOf returns the type of a line logged with ctx at level.
 func TypeOf(ctx context.Context, level slog.Level) string {
 	if t, ok := ctx.Value(typeKey{}).(string); ok {

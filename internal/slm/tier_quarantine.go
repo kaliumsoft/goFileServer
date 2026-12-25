@@ -12,6 +12,7 @@ import (
 
 	"ncclone/internal/db"
 	"ncclone/internal/files"
+	"ncclone/internal/logs"
 	"ncclone/internal/storage"
 )
 
@@ -114,7 +115,7 @@ func (w Worker) RestoreTierCopy(ctx context.Context, id int64) error {
 	}
 	defer func() {
 		if err := dst.Remove(context.WithoutCancel(ctx), path.Dir(staged)); err != nil {
-			slog.WarnContext(ctx, "tier restore staging folder left", "storage", c.sid, "path", path.Dir(staged), "err", err)
+			slog.WarnContext(ctx, "tier restore staging folder left", append(logs.Actor(ctx), "storage", c.sid, "path", path.Dir(staged), "err", err)...)
 		}
 	}()
 	unlock, err := w.lockStorage(ctx, c.sourceSID)
@@ -196,9 +197,9 @@ func (w Worker) DiscardTierCopy(ctx context.Context, id int64) error {
 	}); err != nil {
 		return err
 	}
-	slog.InfoContext(ctx, "quarantined tier copy discarded", "copy", id, "storage", c.sid, "object", c.key)
+	slog.InfoContext(ctx, "quarantined tier copy discarded", append(logs.Actor(ctx), "copy", id, "storage", c.sid, "object", c.key)...)
 	if err := w.dropTierObject(context.WithoutCancel(ctx), id, c.sid, c.key); err != nil {
-		slog.WarnContext(ctx, "discarded tier object not removed yet", "storage", c.sid, "object", c.key, "err", err)
+		slog.WarnContext(ctx, "discarded tier object not removed yet", append(logs.Actor(ctx), "storage", c.sid, "object", c.key, "err", err)...)
 	}
 	return nil
 }

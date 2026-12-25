@@ -1,9 +1,12 @@
 package slm
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -153,11 +156,18 @@ func TestQuarantineRestoresTierCopyItself(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.exec(t, `UPDATE slm_copies SET checked_at = 0`)
+			var lines bytes.Buffer
+			old := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&lines, nil)))
+			t.Cleanup(func() { slog.SetDefault(old) })
 			if err := f.w.checkDue(f.ctx); err != nil {
 				t.Fatal(err)
 			}
 			if s := f.state(t, id); s != want {
 				t.Fatalf("state %s, want %s", s, want)
+			}
+			if !strings.Contains(lines.String(), ` user=system copy=`) {
+				t.Errorf("no system actor: %s", lines.String())
 			}
 			body := map[string]string{"verified": "one", "quarantined": "bad"}[want]
 			if got, err := os.ReadFile(object); err != nil || string(got) != body {

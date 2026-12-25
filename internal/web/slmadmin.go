@@ -14,6 +14,7 @@ import (
 	"ncclone/internal/auth"
 	"ncclone/internal/db"
 	"ncclone/internal/files"
+	"ncclone/internal/logs"
 	"ncclone/internal/slm"
 )
 
@@ -92,7 +93,7 @@ func (h *Handler) slmQuarantineTierAPI(act func(slm.Worker, context.Context, int
 		for i, id := range ids {
 			out[i] = result{ID: id, OK: true}
 			if err := act(worker, r.Context(), id); err != nil {
-				slog.WarnContext(r.Context(), "quarantined tier copy action failed", "copy", id, "path", r.URL.Path, "err", err)
+				slog.WarnContext(r.Context(), "quarantined tier copy action failed", append(logs.Actor(r.Context()), "copy", id, "path", r.URL.Path, "err", err)...)
 				out[i].OK, out[i].Error = false, err.Error()
 			}
 		}
