@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -176,8 +179,13 @@ func TestRecoverTrashKeepsOutsideFile(t *testing.T) {
 func TestRecoverContinuesAfterFailure(t *testing.T) {
 	ctx := context.Background()
 	s, sid, uid := lifecycleService(t)
-	gone := operation{ID: "gone", Kind: "trash", SrcSID: sid, SrcPath: "x", DstSID: sid, DstPath: ".ncc/trash/gone", ActorID: uid}
-	if err := s.beginOperation(ctx, &gone); err != nil {
+	x := putText(t, s, sid, "x", "lost") // indexed, so its operation must be kept
+	be, err := s.Backend(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := operation{ID: "gone", Kind: "trash", FileID: x.ID, SrcSID: sid, SrcPath: "x", DstSID: sid, DstPath: ".ncc/trash/gone", ActorID: uid}
+	if err := errors.Join(be.Remove(ctx, "x"), s.beginOperation(ctx, &gone)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.DB.Exec(ctx, `UPDATE file_operations SET created_at = 1`); err != nil {
@@ -362,5 +370,225 @@ func TestRecoverUnfinishedRemoteRename(t *testing.T) {
 				t.Fatalf("trash: %+v, %v", items, err)
 			}
 		})
+	}
+}
+
+// failRename cannot rename. Like remote it is not a *storage.Local.
+type failRename struct{ storage.Backend }
+
+func (failRename) Rename(context.Context, string, string) error { return errBackend }
+
+func TestFailedLocalTrashLeavesNoOperation(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder that refuses a rename")
+	}
+	ctx := context.Background()
+	s, sid, uid := lifecycleService(t)
+	if _, err := s.Mkdir(ctx, sid, "d"); err != nil {
+		t.Fatal(err)
+	}
+	e := putText(t, s, sid, "d/a.txt", "one")
+	dir := filepath.Join(s.DataDir, "home/test/d")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o750) })
+	if _, err := s.Trash(ctx, e, uid, "d/a.txt"); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("got %v", err)
+	}
+	if n := pendingOperations(t, s); n != 0 {
+		t.Fatalf("%d operations left", n)
+	}
+	if got := readText(t, s, sid, "d/a.txt"); got != "one" {
+		t.Fatalf("file is %q", got)
+	}
+}
+
+func TestFailedLocalRestoreLeavesNoOperation(t *testing.T) {
+	ctx := context.Background()
+	s, sid, uid := lifecycleService(t)
+	if _, err := s.Mkdir(ctx, sid, "d"); err != nil {
+		t.Fatal(err)
+	}
+	item, err := s.Trash(ctx, putText(t, s, sid, "d/a.txt", "one"), uid, "d/a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(s.DataDir, "home/test/d")); err != nil { // the rename has no folder to go to
+		t.Fatal(err)
+	}
+	if _, err := s.RestoreTrash(ctx, uid, item.ID); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("got %v", err)
+	}
+	if n := pendingOperations(t, s); n != 0 {
+		t.Fatalf("%d operations left", n)
+	}
+	if got := readText(t, s, sid, item.BlobPath); got != "one" {
+		t.Fatalf("trash holds %q", got)
+	}
+}
+
+func TestFailedRemoteRenameKeepsOperation(t *testing.T) {
+	ctx := context.Background()
+	s, sid, uid := lifecycleService(t)
+	e := putText(t, s, sid, "a.txt", "one")
+	item, err := s.Trash(ctx, putText(t, s, sid, "b.txt", "two"), uid, "b.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	be, err := s.Backend(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.backends[sid] = failRename{be}
+	if _, err := s.Trash(ctx, e, uid, "a.txt"); !errors.Is(err, errBackend) {
+		t.Fatalf("trash: %v", err)
+	}
+	if _, err := s.RestoreTrash(ctx, uid, item.ID); !errors.Is(err, errBackend) {
+		t.Fatalf("restore: %v", err)
+	}
+	if n := pendingOperations(t, s); n != 2 {
+		t.Fatalf("%d operations, want both", n)
+	}
+}
+
+func TestForgetUnmovedKeepsOperationInDoubt(t *testing.T) {
+	ctx := context.Background()
+	s, sid, uid := lifecycleService(t)
+	putText(t, s, sid, "a.txt", "one")
+	putText(t, s, sid, "b.txt", "two")
+	be, err := s.Backend(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, paths := range [][2]string{{"gone", "free"}, {"a.txt", "b.txt"}, {"a.txt", "b.txt/below"}} {
+		o := operation{Kind: "trash", SrcSID: sid, SrcPath: paths[0], DstSID: sid, DstPath: paths[1], ActorID: uid}
+		if err := s.beginOperation(ctx, &o); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.forgetUnmoved(ctx, be, o, errBackend); err != errBackend {
+			t.Fatalf("%v: got %v", paths, err)
+		}
+		if n := pendingOperations(t, s); n != i+1 {
+			t.Fatalf("%v: %d operations", paths, n)
+		}
+	}
+}
+
+// journal records an operation that never ran.
+func journal(t *testing.T, s *Service, o operation) {
+	t.Helper()
+	if err := s.beginOperation(context.Background(), &o); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecoverOperationWithBothPathsMissing(t *testing.T) {
+	ctx := context.Background()
+	must := func(t *testing.T, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, kind := range []string{"trash", "restore"} {
+		for _, tc := range []struct {
+			name string
+			// left changes what remains of the item after its bytes are gone and its index rows are dropped.
+			indexed, noTrashDir bool
+			left                func(t *testing.T, s *Service, o operation)
+			forgotten           bool
+		}{
+			{name: "gone", forgotten: true},
+			{name: "indexed", indexed: true},
+			{name: "no trash folder", noTrashDir: true},
+			{name: "file id in use elsewhere", left: func(t *testing.T, s *Service, o operation) {
+				other := putText(t, s, o.SrcSID, "other.txt", "x")
+				_, err := s.DB.Exec(ctx, `UPDATE filecache SET id = ? WHERE id = ?`, o.FileID, other.ID)
+				must(t, err)
+			}},
+			{name: "another file at the path", left: func(t *testing.T, s *Service, o operation) {
+				p := o.SrcPath
+				if o.Kind == "restore" {
+					p = o.DstPath
+				}
+				// An explicit ID: SQLite would reuse the deleted one, and then the file ID alone would keep the row.
+				_, err := s.DB.Exec(ctx, `INSERT INTO filecache (id, storage_id, path, name, is_dir, size, mtime, storage_mtime, etag)
+					VALUES (?, ?, ?, ?, FALSE, 1, 1, 1, 'x')`, o.FileID+1000, o.SrcSID, p, p)
+				must(t, err)
+			}},
+		} {
+			t.Run(kind+" "+tc.name, func(t *testing.T) {
+				s, sid, uid := lifecycleService(t)
+				e := putText(t, s, sid, "a.txt", "one")
+				be, err := s.Backend(ctx, sid)
+				must(t, err)
+				must(t, ensureDir(ctx, be, ".ncc/trash"))
+				o := operation{ID: randHex(16), Kind: kind, FileID: e.ID, SrcSID: sid, SrcPath: "a.txt", DstSID: sid, ActorID: uid}
+				o.DstPath = ".ncc/trash/" + o.ID
+				gone := "a.txt"
+				var item *TrashEntry
+				if kind == "restore" {
+					item, err = s.Trash(ctx, e, uid, "a.txt")
+					must(t, err)
+					o.SrcPath, o.DstPath, o.Details.TrashID = item.BlobPath, item.OriginalPath, item.ID
+					gone = item.BlobPath
+				}
+				journal(t, s, o)
+				switch {
+				case tc.indexed:
+					must(t, be.Remove(ctx, gone))
+				case kind == "restore":
+					must(t, s.PurgeTrash(ctx, *item))
+				default:
+					must(t, be.Remove(ctx, gone))
+					listRoot(t, s, sid)
+				}
+				if tc.noTrashDir {
+					must(t, be.Remove(ctx, ".ncc/trash"))
+				}
+				if tc.left != nil {
+					tc.left(t, s, o)
+				}
+				err = s.Recover(ctx)
+				n := pendingOperations(t, s)
+				if tc.forgotten {
+					if err != nil || n != 0 {
+						t.Fatalf("%d operations, %v", n, err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "lost both paths") || n != 1 {
+					t.Fatalf("%d operations, %v", n, err)
+				}
+			})
+		}
+	}
+}
+
+func TestForgetGoneKeepsOperationForTierRecord(t *testing.T) {
+	ctx := context.Background()
+	s, sid, uid := lifecycleService(t)
+	e := moveToTier(t, s, sid, tierDest(t, s), "a.txt", "one")
+	be, err := s.Backend(ctx, sid)
+	mustDo(t, err)
+	mustDo(t, ensureDir(ctx, be, ".ncc/trash"))
+	// Only the tier row is left: no index row, and no bytes on the disk. Raw hides the row from the path checks.
+	_, err = s.DB.Exec(ctx, `DELETE FROM filecache WHERE id = ?`, e.ID)
+	mustDo(t, err)
+	o := operation{Kind: "trash", FileID: e.ID, SrcSID: sid, SrcPath: "a.txt", DstSID: sid, DstPath: ".ncc/trash/x", ActorID: uid}
+	mustDo(t, s.beginOperation(ctx, &o))
+	lost := errors.New("lost")
+	if err := s.forgetGone(ctx, Raw(be), o, lost); err != lost || pendingOperations(t, s) != 1 {
+		t.Fatalf("%d operations, %v", pendingOperations(t, s), err)
+	}
+	// Seen through the tier view, the file is not missing.
+	if _, err := be.Stat(ctx, "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	// Tier rows under the trash folder must not make a disk without it look like the right one.
+	_, err = s.DB.Exec(ctx, `UPDATE slm_tiered SET path = '.ncc/trash/y', dir = '.ncc/trash'`)
+	mustDo(t, err)
+	mustDo(t, Raw(be).Remove(ctx, ".ncc/trash"))
+	if err := s.forgetGone(ctx, be, o, lost); err != lost || pendingOperations(t, s) != 1 {
+		t.Fatalf("without a trash folder: %d operations, %v", pendingOperations(t, s), err)
 	}
 }

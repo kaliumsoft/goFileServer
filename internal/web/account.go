@@ -23,6 +23,7 @@ func (h *Handler) registerAccount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /account/profile", h.accountProfile)
 	mux.HandleFunc("POST /account/sessions/{id}/revoke", h.sessionRevoke)
 	mux.HandleFunc("POST /account/sessions/revoke-others", h.sessionRevokeOthers)
+	mux.HandleFunc("POST /account/apppasswords", h.accountAppPassword)
 	mux.HandleFunc("POST /account/apppasswords/{id}/revoke", h.accountRevoke)
 }
 
@@ -35,12 +36,15 @@ func (h *Handler) accountPage(w http.ResponseWriter, r *http.Request) {
 	h.renderAccount(w, r, id, "", false, http.StatusOK)
 }
 
-func (h *Handler) renderAccount(w http.ResponseWriter, r *http.Request, id *auth.Identity, msg string, ok bool, code int) {
+func (h *Handler) renderAccount(w http.ResponseWriter, r *http.Request, id *auth.Identity, msg string, ok bool, code int, newToken ...string) {
 	tab := r.URL.Query().Get("tab")
 	if r.Method == http.MethodPost {
 		tab = "profile"
-		if r.Pattern == "POST /account/password" {
+		switch r.Pattern {
+		case "POST /account/password":
 			tab = "password"
+		case "POST /account/apppasswords":
+			tab = "apps"
 		}
 	}
 	if tab != "apps" && tab != "sessions" && tab != "password" {
@@ -71,6 +75,9 @@ func (h *Handler) renderAccount(w http.ResponseWriter, r *http.Request, id *auth
 			}
 		}
 		data["AppPasswords"] = apps
+		if len(newToken) > 0 {
+			data["NewToken"] = newToken[0]
+		}
 	} else if tab == "sessions" {
 		type sessionRow struct {
 			ID                 int64
@@ -125,6 +132,33 @@ func (h *Handler) accountPassword(w http.ResponseWriter, r *http.Request) {
 		}
 		h.renderAccount(w, r, id, "Password changed. Other browsers and desktop clients were signed out.", true, http.StatusOK)
 	}
+}
+
+// accountAppPassword makes an app password for the signed-in user and shows it once, in the response itself.
+func (h *Handler) accountAppPassword(w http.ResponseWriter, r *http.Request) {
+	id := h.session(r)
+	if id == nil || !h.Auth.SameOrigin(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	name := strings.TrimSpace(r.FormValue("name"))
+	name = strings.ToValidUTF8(name[:min(len(name), 200)], "") // drops a character the cut split
+	if name == "" {
+		name = "gofileserver-sync"
+	}
+	pw, err := h.Auth.Users.NewAppPassword(r.Context(), id.User.ID, name)
+	if err != nil {
+		http.Error(w, "could not create app password", http.StatusInternalServerError)
+		return
+	}
+	// A revoke that ran meanwhile deleted this session; the new app password must not outlive it.
+	if !h.Auth.SessionLive(r) {
+		h.Auth.Users.DeleteAppPassword(r.Context(), pw)
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	h.renderAccount(w, r, id, "App password created.", true, http.StatusOK, pw)
 }
 
 // accountRevoke removes one of the signed-in user's own app passwords (other users' ids are treated as missing).
