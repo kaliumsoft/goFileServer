@@ -72,7 +72,7 @@ func TestRestoreTierCopyFromSource(t *testing.T) {
 			if got, err := os.ReadFile(object); err != nil || string(got) != "one" {
 				t.Fatalf("object %q, %v", got, err)
 			}
-			if list, err := ListQuarantined(f.ctx, f.d); err != nil || len(list) != 0 || f.state(t, id) != "verified" {
+			if list, err := ListQuarantined(f.ctx, f.d, 0, 0); err != nil || len(list.Rows) != 0 || f.state(t, id) != "verified" {
 				t.Fatalf("still quarantined: %+v %v", list, err)
 			}
 			if err := f.w.RestoreTierCopy(f.ctx, id); !errors.Is(err, errNotQuarantinedTier) {
@@ -137,7 +137,8 @@ func TestDiscardTierCopyOnlyTheSelectedOne(t *testing.T) {
 	if f.count(t, `SELECT COUNT(*) FROM slm_copies WHERE id=?`, a) != 0 || f.count(t, `SELECT COUNT(*) FROM slm_tiered WHERE path='a.txt'`) != 0 {
 		t.Fatal("tier record of a.txt left")
 	}
-	list, err := ListQuarantined(f.ctx, f.d)
+	page, err := ListQuarantined(f.ctx, f.d, 0, 0)
+	list := page.Rows
 	if err != nil || len(list) != 1 || list[0].ID != b || f.count(t, `SELECT COUNT(*) FROM slm_tiered WHERE path='b.txt'`) != 1 {
 		t.Fatalf("after discard: %+v, %v", list, err)
 	}

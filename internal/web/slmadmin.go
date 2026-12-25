@@ -83,7 +83,7 @@ func (h *Handler) slmQuarantineTierAPI(act func(slm.Worker, context.Context, int
 			return
 		}
 		var ids []int64
-		// 500 is the most the quarantine list shows.
+		// 500 is the most one request takes. admin.js sends a larger selection in several requests.
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&ids); err != nil || len(ids) == 0 || len(ids) > 500 {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
