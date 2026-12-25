@@ -165,8 +165,11 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		code = http.StatusForbidden
 	case errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, vfs.ErrChecksum):
 		code = http.StatusBadRequest
+	case errors.Is(err, files.ErrTierUnavailable):
+		code = http.StatusServiceUnavailable
+		w.Header().Set("Retry-After", "60")
 	}
-	if code == http.StatusInternalServerError {
+	if code == http.StatusInternalServerError || code == http.StatusServiceUnavailable {
 		slog.Log(r.Context(), telemetry.RequestErrorLevel(r.Context(), err), "dav", "method", r.Method, "err", err)
 	}
 	msg := http.StatusText(code)
