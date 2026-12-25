@@ -266,7 +266,8 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	vfsvc.NoActivity = !cfg.ActivityOn()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status.php", ocs.Status)
-	o := &ocs.Handler{Auth: a, Files: fs, FS: vfsvc, BaseURL: cfg.BaseURL}
+	v, c := buildInfo()
+	o := &ocs.Handler{Auth: a, Files: fs, FS: vfsvc, BaseURL: cfg.BaseURL, Build: v}
 	mux.Handle("/ocs/v1.php/", o)
 	mux.Handle("/ocs/v2.php/", o)
 	dh := a.Require(&dav.Handler{Files: fs, FS: vfsvc, BasePath: basePath, UploadDir: cfg.UploadTempDir(),
@@ -277,7 +278,6 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	// Clients probe these to discover the DAV root.
 	mux.Handle("/.well-known/caldav", http.RedirectHandler(cfg.BaseURL+"/remote.php/dav/", http.StatusMovedPermanently))
 	mux.Handle("/.well-known/carddav", http.RedirectHandler(cfg.BaseURL+"/remote.php/dav/", http.StatusMovedPermanently))
-	v, c := buildInfo()
 	(&web.Handler{Auth: a, KV: store, Files: fs, FS: vfsvc, OIDC: cfg.OIDC, BaseURL: cfg.BaseURL, Version: v, Commit: c, BuildDate: buildDate,
 		ThumbRetryAfter: time.Duration(cfg.Thumbnails.RetryAfterHours) * time.Hour, ThumbGiveUpAfter: time.Duration(cfg.Thumbnails.GiveUpAfterHours) * time.Hour}).Register(mux)
 
