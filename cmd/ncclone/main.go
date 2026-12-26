@@ -170,7 +170,7 @@ func run(cfgPath string) (err error) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				(slm.Worker{Queue: slm.Queue{DB: d}, Files: ap.files, CheckInterval: cfg.SLM.CheckInterval, RecheckAfter: cfg.SLM.RecheckAfter}).Run(ctx, ap.files.InstanceID)
+				(slm.Worker{Queue: slm.Queue{DB: d}, Files: ap.files, Parallel: int(cfg.SLM.Parallel), CheckInterval: cfg.SLM.CheckInterval, RecheckAfter: cfg.SLM.RecheckAfter}).Run(ctx, ap.files.InstanceID)
 			}()
 			defer func() { <-done }()
 		}

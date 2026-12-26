@@ -185,7 +185,7 @@ func TestMirrorReuseNeverRemovesTheFile(t *testing.T) {
 				t.Fatal(job, err)
 			}
 			batch := w.newCopyBatch(f.ctx)
-			if err := w.stage(f.ctx, job, batch); err != nil {
+			if err := w.stage(f.ctx, &held{job: job, ctx: batch.ctx, release: func() {}}, batch); err != nil {
 				t.Fatal(err)
 			}
 			c.change(t, f, job)
