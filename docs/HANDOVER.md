@@ -43,6 +43,7 @@ Fixes from the 1.1 line are now in 1.0. The numbers are the pull requests of 1.1
 - Items can be selected while files are being copied into the open folder.
 - Each password link has its own cookie, so unlocking a second link does not lock the first.
 - A thumbnail build goes on when the first visitor leaves. It ends after 2 minutes.
+- A mirror copy that serves a file in place of the main copy is no longer read in full on every request when it is too large for the read cache and checking is expensive, see Decisions. The database connection is also no longer held while a copy is checked.
 
 The user form, the delete dialog, the filter, an upload during a background job and two password links were checked in headless Chromium on 2026-12-26, the first three also at phone width.
 
@@ -123,7 +124,7 @@ From reading the code:
 - 14. Fixed (for 1.0.5): a thumbnail build no longer ends when the first request disconnects; it has its own limit of 2 minutes.
 - 15. Fixed on `feature/server-logging`. Routine mirror jobs log at DEBUG. When filtered, they skip the source-path query. Retries with an error log at WARN.
 - 16. `Browse` loads all children of a folder before paging.
-- Log a warning before the zip abort. Large mirror replicas are read in full on every request.
+- Log a warning before the zip abort. Mirror replicas too large for the read cache are read in full on every request only on a local disk at normal speed (since 2026-12-26, see Decisions).
 
 ### Decide or verify before internet exposure
 - Re-run a security review, `govulncheck` and a secrets scan.
@@ -144,6 +145,7 @@ From reading the code:
 - Repairs of quarantined copies run once per check pass, not in the worker loop. Admin tab "Quarantine" lists bad copies with reason and good copies left; actions: requeue repairs, discard copy (state `discarded`, bytes kept). Restoring a source from a mirror is not built: it overwrites the main disk and needs a separate yes.
 - Browser sessions are checked in the `sessions` table only (14-day age check); the `kv` session entry is gone.
 - 2026-12-26, owner: a mirror copy that cannot be queued after a saved upload does not fail the upload. It is logged and retried, because an error made the client upload again and add a version.
+- 2026-12-26, owner: a mirror copy too large for the read cache that passed a full check is trusted for 10 minutes (not extended by use) while its size and date stay, if it is not on a local disk or the check read slower than 50 MB/s. A local disk at normal speed is checked on every request. Risk: damage within that time that leaves size and date unchanged is served. The list is in memory (`internal/files/replicatrust.go`). The measured time includes hashing, so a slow or busy machine can count a healthy local disk as slow.
 - Still open, needs owner yes: config `slm.grace_days` and the "Retirement grace days" field do nothing today (source retirement deleted).
 
 - No lock in `files.Put`: `vfs` serializes writes to one path, and a transaction held during an upload exhausted the PostgreSQL connections.
