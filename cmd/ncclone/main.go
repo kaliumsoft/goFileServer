@@ -285,7 +285,7 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	// Clients probe these to discover the DAV root.
 	mux.Handle("/.well-known/caldav", http.RedirectHandler(cfg.BaseURL+"/remote.php/dav/", http.StatusMovedPermanently))
 	mux.Handle("/.well-known/carddav", http.RedirectHandler(cfg.BaseURL+"/remote.php/dav/", http.StatusMovedPermanently))
-	(&web.Handler{Auth: a, KV: store, Files: fs, FS: vfsvc, OIDC: cfg.OIDC, BaseURL: cfg.BaseURL, Version: v, Commit: c, BuildDate: buildDate,
+	(&web.Handler{Auth: a, KV: store, Files: fs, FS: vfsvc, SLMWorker: cfg.SLM.Worker, OIDC: cfg.OIDC, BaseURL: cfg.BaseURL, Version: v, Commit: c, BuildDate: buildDate,
 		ThumbRetryAfter: time.Duration(cfg.Thumbnails.RetryAfterHours) * time.Hour, ThumbGiveUpAfter: time.Duration(cfg.Thumbnails.GiveUpAfterHours) * time.Hour}).Register(mux)
 
 	a2 := &app{handler: limitBodies(a.SessionGate(telemetry.WithRoute(mux))), kv: store, files: fs, clientAddr: a.ClientAddr, basePath: basePath}
