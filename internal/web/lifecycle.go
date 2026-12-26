@@ -43,6 +43,11 @@ func (h *Handler) trashPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not list trash", http.StatusInternalServerError)
 		return
 	}
+	total := len(items)
+	pages := max(1, (total+pageSize-1)/pageSize)
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = min(max(page, 1), pages)
+	items = items[(page-1)*pageSize : min(page*pageSize, total)]
 	type row struct {
 		ID                         int64
 		Name, Where, Size, Deleted string
@@ -52,7 +57,24 @@ func (h *Handler) trashPage(w http.ResponseWriter, r *http.Request) {
 	for _, t := range items {
 		rows = append(rows, row{ID: t.ID, Name: path.Base(t.ViewPath), Where: t.ViewPath, Size: sizeText(t.Size), Deleted: when(t.DeletedAt), IsDir: t.IsDir, NoPurge: t.NoPurge})
 	}
-	h.render(w, http.StatusOK, "trash.html", map[string]any{"Active": "trash", "User": id.User, "Items": rows, "Message": r.URL.Query().Get("m")})
+	data := map[string]any{"Active": "trash", "User": id.User, "Items": rows, "Message": r.URL.Query().Get("m"), "Total": total, "Page": page}
+	addPager(data, page, pages, func(n int) string { return h.trashURL(n, "") })
+	h.render(w, http.StatusOK, "trash.html", data)
+}
+
+// trashURL is the trash page at the given page, with an optional message.
+func (h *Handler) trashURL(page int, msg string) string {
+	q := url.Values{}
+	if msg != "" {
+		q.Set("m", msg)
+	}
+	if page > 1 {
+		q.Set("page", strconv.Itoa(page))
+	}
+	if len(q) == 0 {
+		return h.basePath() + "/trash"
+	}
+	return h.basePath() + "/trash?" + q.Encode()
 }
 
 // failed logs err and returns what the user may read about it (see reason).
@@ -75,7 +97,8 @@ func (h *Handler) trashRestore(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		msg = failed(r.Context(), "Could not restore", err)
 	}
-	http.Redirect(w, r, h.basePath()+"/trash?"+url.Values{"m": {msg}}.Encode(), http.StatusSeeOther)
+	page, _ := strconv.Atoi(r.FormValue("page")) // anything but a positive number gives page 1
+	http.Redirect(w, r, h.trashURL(page, msg), http.StatusSeeOther)
 }
 
 func (h *Handler) trashPurge(w http.ResponseWriter, r *http.Request) {
@@ -92,7 +115,8 @@ func (h *Handler) trashPurge(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		msg = failed(r.Context(), "Could not delete", err)
 	}
-	http.Redirect(w, r, h.basePath()+"/trash?"+url.Values{"m": {msg}}.Encode(), http.StatusSeeOther)
+	page, _ := strconv.Atoi(r.FormValue("page")) // anything but a positive number gives page 1
+	http.Redirect(w, r, h.trashURL(page, msg), http.StatusSeeOther)
 }
 
 func (h *Handler) trashEmpty(w http.ResponseWriter, r *http.Request) {

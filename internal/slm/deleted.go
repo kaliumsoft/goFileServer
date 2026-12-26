@@ -33,22 +33,43 @@ type sourceFile struct {
 func (w Worker) follower(ctx context.Context, signal <-chan struct{}) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
-	for {
-		purge := false
-		select {
-		case <-ctx.Done():
-			return
-		case <-signal:
-		case <-ticker.C:
-			purge = true
-		}
+	paced(ctx, signal, ticker.C, func() {
+		// shortcut: the query reads every mirrored copy, follow only the changed files when a run takes seconds
 		if err := w.followSources(ctx); err != nil && ctx.Err() == nil {
 			slog.WarnContext(ctx, "mirror follow sources", "err", err)
 		}
-		if purge {
-			if err := w.purgeDeleted(ctx); err != nil && ctx.Err() == nil {
-				slog.WarnContext(ctx, "mirror purge deleted", "err", err)
-			}
+	}, func() {
+		if err := w.purgeDeleted(ctx); err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "mirror purge deleted", "err", err)
+		}
+	})
+}
+
+// followPause is how long signals wait after a run that took d, so a backlog of changes cannot keep a core busy.
+func followPause(d time.Duration) time.Duration { return min(10*d, time.Minute) }
+
+// paced calls follow on every signal and tick, and purge on every tick. During a pause the signal is not read,
+// so the channel keeps it for the run after the pause.
+func paced(ctx context.Context, signal <-chan struct{}, tick <-chan time.Time, follow, purge func()) {
+	next := signal
+	var resume <-chan time.Time
+	for {
+		ticked := false
+		select {
+		case <-ctx.Done():
+			return
+		case <-resume:
+			next, resume = signal, nil
+			continue
+		case <-next:
+		case <-tick:
+			ticked = true
+		}
+		start := time.Now()
+		follow()
+		next, resume = nil, time.After(followPause(time.Since(start)))
+		if ticked {
+			purge()
 		}
 	}
 }

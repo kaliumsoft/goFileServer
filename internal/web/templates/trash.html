@@ -8,16 +8,18 @@
 {{if .Message}}<p class="notice" role="status">{{.Message}}</p>{{end}}
 <section class="file-panel" aria-label="Deleted items">
 {{if .Items}}
+{{template "pager" .}}
 <table class="file-table">
   <thead><tr><th scope="col">Name</th><th scope="col">Was in</th><th scope="col" class="size">Size</th><th scope="col" class="modified">Deleted · UTC</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
   <tbody>{{range .Items}}
     <tr><td>{{.Name}}{{if .IsDir}}/{{end}}</td><td class="file-meta">{{.Where}}</td><td class="file-meta size">{{.Size}}</td><td class="file-meta modified">{{.Deleted}}</td>
       <td><div class="row-actions">
-        <form method="post" action="{{$.BasePath}}/trash/{{.ID}}/restore"><button class="quiet" type="submit" aria-label="Restore {{.Name}}">Restore</button></form>
-        <form method="post" action="{{$.BasePath}}/trash/{{.ID}}/purge" data-confirm="Permanently delete this item?"><button class="quiet" type="submit" aria-label="Delete {{.Name}} permanently"{{if .NoPurge}} disabled title="It came from someone else's folder: only its owner can delete it permanently."{{end}}>Delete permanently</button></form>
+        <form method="post" action="{{$.BasePath}}/trash/{{.ID}}/restore"><input type="hidden" name="page" value="{{$.Page}}"><button class="quiet" type="submit" aria-label="Restore {{.Name}}">Restore</button></form>
+        <form method="post" action="{{$.BasePath}}/trash/{{.ID}}/purge" data-confirm="Permanently delete this item?"><input type="hidden" name="page" value="{{$.Page}}"><button class="quiet" type="submit" aria-label="Delete {{.Name}} permanently"{{if .NoPurge}} disabled title="It came from someone else's folder: only its owner can delete it permanently."{{end}}>Delete permanently</button></form>
       </div></td></tr>{{end}}
   </tbody>
 </table>
+{{template "pager" .}}
 {{else}}<div class="empty-state"><h2>The trash is empty</h2></div>{{end}}
 </section>
 {{template "foot" .}}

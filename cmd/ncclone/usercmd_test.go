@@ -43,7 +43,7 @@ func TestUserCmd(t *testing.T) {
 	if _, err := run("second-password-2", "passwd", "admin"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := us.CheckPassword(ctx, "admin", "second-password-2"); !ok {
+	if _, ok, _ := us.CheckPassword(ctx, "admin", "second-password-2"); !ok {
 		t.Fatal("reset password does not log in")
 	}
 	if _, err := run("short", "passwd", "admin"); err == nil {

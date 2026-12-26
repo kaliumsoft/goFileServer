@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -380,9 +381,12 @@ func (s *Service) Stat(ctx context.Context, u *users.User, p string) (*Node, err
 	return s.stat(ctx, u, p)
 }
 
-func (s *Service) children(ctx context.Context, u *users.User, p string, cached bool) (*Node, []*Node, error) {
-	roots, err := s.roots(ctx, u)
-	if err != nil {
+func (s *Service) children(ctx context.Context, u *users.User, p string, cached bool, locked *lockedRoots) (*Node, []*Node, error) {
+	var roots []root
+	var err error
+	if locked != nil {
+		roots = locked.roots
+	} else if roots, err = s.roots(ctx, u); err != nil {
 		return nil, nil, err
 	}
 	n, err := s.statWithRoots(ctx, u, p, roots)
@@ -456,7 +460,13 @@ func (s *Service) children(ctx context.Context, u *users.User, p string, cached 
 		sort.Slice(out, func(i, j int) bool { return out[i].Entry.Name < out[j].Entry.Name })
 	}
 	// Reconciliation changed metadata; return the refreshed parent and root ETags.
-	fresh, err := s.stat(ctx, u, p)
+	// The locked roots still do when none is at or below p: then no root ETag goes into the result.
+	var fresh *Node
+	if locked != nil && !slices.ContainsFunc(roots, func(r root) bool { return beneath(r.point, p) }) {
+		fresh, err = s.statWithRoots(ctx, u, p, roots)
+	} else {
+		fresh, err = s.stat(ctx, u, p)
+	}
 	if cached && err == nil && fresh.Entry.ID != n.Entry.ID {
 		return nil, nil, errBusy
 	}
@@ -473,7 +483,7 @@ func (s *Service) Browse(ctx context.Context, u *users.User, p string) (*Node, [
 }
 
 func (s *Service) listChildren(ctx context.Context, u *users.User, p string, wait bool) (*Node, []*Node, error) {
-	unlock, err := s.acquirePaths(ctx, u, wait, p)
+	unlock, locked, err := s.acquirePaths(ctx, u, wait, p)
 	cached := err == errLockBusy
 	if !cached {
 		if err != nil {
@@ -485,7 +495,12 @@ func (s *Service) listChildren(ctx context.Context, u *users.User, p string, wai
 	if err != nil {
 		return nil, nil, err
 	}
-	return s.children(ctx, u, p, cached)
+	// The roots depend on these fields: look them up again if one changed while waiting for the lock.
+	if locked != nil && (u.ID != locked.user.ID || u.Username != locked.user.Username ||
+		u.HomeStorageID != locked.user.HomeStorageID || u.IsAdmin != locked.user.IsAdmin) {
+		locked = nil
+	}
+	return s.children(ctx, u, p, cached, locked)
 }
 
 // Refresh reconciles one folder with its backend (not its children's view state) and returns it with fresh ETags.

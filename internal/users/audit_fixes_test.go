@@ -30,16 +30,16 @@ func TestChangePasswordRevokesAppPasswords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.CheckAppPassword(ctx, "carol", app); !ok {
+	if _, ok, _ := s.CheckAppPassword(ctx, "carol", app); !ok {
 		t.Fatal("new app password rejected")
 	}
 	if err := s.ChangePassword(ctx, u.ID, "another-password-456"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.CheckAppPassword(ctx, "carol", app); ok {
+	if _, ok, _ := s.CheckAppPassword(ctx, "carol", app); ok {
 		t.Fatal("app password survived the account password change")
 	}
-	if _, ok := s.CheckPassword(ctx, "carol", "another-password-456"); !ok {
+	if _, ok, _ := s.CheckPassword(ctx, "carol", "another-password-456"); !ok {
 		t.Fatal("new account password rejected")
 	}
 }
@@ -58,7 +58,7 @@ func TestResetPasswordRevokesSessionsAndAppPasswords(t *testing.T) {
 	if err := s.ResetPassword(ctx, u.ID, "fresh-password-789"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.CheckAppPassword(ctx, "erin", app); ok {
+	if _, ok, _ := s.CheckAppPassword(ctx, "erin", app); ok {
 		t.Fatal("app password survived the reset")
 	}
 	var n int

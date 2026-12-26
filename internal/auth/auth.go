@@ -271,11 +271,16 @@ func (a *Auth) Authenticate(r *http.Request) (id *Identity, err error) {
 	if name, pass, ok := r.BasicAuth(); ok {
 		// App passwords are 288-bit random tokens, so they cannot be guessed and need no throttle. Checking them
 		// first means a client with a revoked password, or a fixed new one, is not blocked by old failures.
-		if u, ok := a.Users.CheckAppPassword(ctx, name, pass); ok {
+		start := time.Now()
+		u, ok, err := a.Users.CheckAppPassword(ctx, name, pass)
+		if err != nil {
+			return nil, a.checkFailed(r, "sign-in", start, err)
+		}
+		if ok {
 			return &Identity{User: u, AppPassword: pass}, nil
 		}
 		// Held from the throttle check to the failure record, so this address's attempts run one at a time.
-		start := time.Now()
+		start = time.Now()
 		mu := KeyLock(a.ClientIP(r))
 		mu.Lock()
 		defer mu.Unlock()
@@ -289,7 +294,11 @@ func (a *Auth) Authenticate(r *http.Request) (id *Identity, err error) {
 			logs.AuthEvent(ctx, slog.LevelWarn, "sign-in blocked after too many failures", name)
 			return nil, ErrThrottled
 		}
-		if u, ok := a.Users.CheckPassword(ctx, name, pass); ok {
+		u, ok, err = a.Users.CheckPassword(ctx, name, pass)
+		if err != nil {
+			return nil, a.checkFailed(r, "sign-in", start, err)
+		}
+		if ok {
 			a.KV.Delete(ctx, UserKey(a.ClientIP(r), name))
 			return &Identity{User: u}, nil
 		}

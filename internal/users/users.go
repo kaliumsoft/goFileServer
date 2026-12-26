@@ -273,21 +273,25 @@ func (s *Service) rememberPassword(key string, u *User) {
 }
 
 // CheckPassword verifies an account password. Disabled and password-less users never match.
-func (s *Service) CheckPassword(ctx context.Context, username, password string) (*User, bool) {
+// The error is set only when the check could not be made: it says nothing about the password.
+func (s *Service) CheckPassword(ctx context.Context, username, password string) (*User, bool, error) {
 	key := pwCacheKey(username, password)
 	if u, ok := s.cachedPassword(ctx, key); ok {
-		return u, true
+		return u, true, nil
 	}
 	u, err := s.ByName(ctx, username)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, false, err
+	}
 	if err != nil || u.passwordHash == "" {
 		bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
-		return nil, false
+		return nil, false, nil
 	}
 	if bcrypt.CompareHashAndPassword([]byte(u.passwordHash), []byte(password)) != nil || u.Disabled {
-		return nil, false
+		return nil, false, nil
 	}
 	s.rememberPassword(key, u)
-	return u, true
+	return u, true, nil
 }
 
 // HashToken is the SHA-256 of a token, hex. Used for session and app-password lookups.
@@ -308,21 +312,31 @@ func (s *Service) NewAppPassword(ctx context.Context, userID int64, name string)
 }
 
 // CheckAppPassword returns the user owning token if the login name matches (case-insensitive like Nextcloud).
-func (s *Service) CheckAppPassword(ctx context.Context, username, token string) (*User, bool) {
+// The error is set only when the check could not be made: it says nothing about the token.
+func (s *Service) CheckAppPassword(ctx context.Context, username, token string) (*User, bool, error) {
 	var uid, apID, lastUsed int64
 	err := s.DB.QueryRow(ctx, `SELECT user_id, id, last_used FROM app_passwords WHERE token_hash = ?`, HashToken(token)).Scan(&uid, &apID, &lastUsed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
 	if err != nil {
-		return nil, false
+		return nil, false, err
 	}
 	u, err := s.ByID(ctx, uid)
-	if err != nil || u.Disabled || !strings.EqualFold(u.Username, username) {
-		return nil, false
+	if errors.Is(err, ErrNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if u.Disabled || !strings.EqualFold(u.Username, username) {
+		return nil, false, nil
 	}
 	// Every client request lands here; writing each time would queue them all behind SQLite's single writer.
 	if now := time.Now().Unix(); now-lastUsed >= 3600 {
 		s.DB.Exec(ctx, `UPDATE app_passwords SET last_used = ? WHERE id = ?`, now, apID)
 	}
-	return u, true
+	return u, true, nil
 }
 
 // RevokeAccess signs u out everywhere: every browser session and every app password. Used when an admin sets a new
