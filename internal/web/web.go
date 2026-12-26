@@ -57,6 +57,7 @@ type Handler struct {
 	thumbFlight                       singleflight.Group
 	jobs                              jobSet
 	rescan                            rescanState
+	SLMWorker                         bool // this server processes mirror and tier jobs
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {

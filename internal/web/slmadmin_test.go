@@ -542,3 +542,19 @@ func TestSLMAdminOldRetirePolicyHasNoEffectAndCanBeDeleted(t *testing.T) {
 		t.Fatalf("policies after purge = %+v, err = %v", policies, err)
 	}
 }
+
+func TestSLMAdminWorkerOffWarning(t *testing.T) {
+	e := browserServer(t, "")
+	if err := e.users.Update(t.Context(), e.user.ID, "Alice", "", true, false, -1); err != nil {
+		t.Fatal(err)
+	}
+	for _, on := range []bool{false, true} {
+		e.web.SLMWorker = on
+		body := e.request("GET", "/admin?tab=slm", nil, true).Body.String()
+		for _, part := range []string{"The mirror worker is off.", "worker: true"} {
+			if strings.Contains(body, part) == on {
+				t.Errorf("worker on=%v: %q present=%v", on, part, on)
+			}
+		}
+	}
+}
