@@ -9,6 +9,13 @@ slm:
   worker: false
   # Storage IDs receiving asynchronous verified mirrors; empty disables mirroring.
   mirror_storages: []
+  # Least time between two full read-backs of one mirror or tier copy: days (30d), a duration (24h) or never. Give one value
+  # for all storages (recheck_after: 30d) or one per storage kind. A kind left out, and 0, mean the default: 24h on
+  # local storages, 365d on others. never turns only the full read-back off.
+  # A quarantined tier copy is still read again after 24h at the latest.
+  # recheck_after:
+  #   s3: 365d
+  #   local: 30d
 data_dir: "./data"
 
 # Server logs. Each output accepts text or json and trace, debug, info, warn or error.
