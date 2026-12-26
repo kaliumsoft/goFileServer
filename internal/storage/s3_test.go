@@ -188,6 +188,46 @@ func TestS3MissingObjectIsNotExist(t *testing.T) {
 	}
 }
 
+// In a versioned bucket some services answer HEAD of a deleted object with 405 and say that it is a delete marker.
+func TestS3DeleteMarker405(t *testing.T) {
+	ctx := context.Background()
+	server := func(marker bool) *S3 {
+		return fakeS3(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodHead:
+				if marker {
+					w.Header().Set("x-amz-delete-marker", "true")
+				}
+				w.WriteHeader(http.StatusMethodNotAllowed)
+			case r.URL.Query().Get("prefix") == "dir/":
+				io.WriteString(w, `<ListBucketResult><Contents><Key>dir/a</Key></Contents></ListBucketResult>`)
+			default:
+				io.WriteString(w, `<ListBucketResult></ListBucketResult>`)
+			}
+		})
+	}
+	b := server(true)
+	if _, err := b.Stat(ctx, "gone"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Stat: %v", err)
+	}
+	if err := b.Remove(ctx, "gone"); err != nil {
+		t.Errorf("Remove: %v", err)
+	}
+	if err := b.Copy(ctx, "gone", "to"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Copy: %v", err)
+	}
+	if i, err := b.Stat(ctx, "dir"); err != nil || !i.IsDir {
+		t.Errorf("Stat of a folder: %+v %v", i, err)
+	}
+	b = server(false)
+	_, err := b.Stat(ctx, "gone")
+	for op, err := range map[string]error{"Stat": err, "Remove": b.Remove(ctx, "gone")} {
+		if err == nil || errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s without a delete marker: %v, want an error", op, err)
+		}
+	}
+}
+
 func TestListableName(t *testing.T) {
 	for n, want := range map[string]bool{"a.txt": true, "dir": true, "": false, ".": false, "..": false, "../x": false, "a/b": false} {
 		if listableName(n) != want {

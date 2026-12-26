@@ -157,6 +157,16 @@ func s3Err(err error) error {
 	return err
 }
 
+// statObject is StatObject with a deleted object reported as fs.ErrNotExist: in a versioned bucket some services
+// answer HEAD of a delete marker with 405, not 404.
+func (s *S3) statObject(ctx context.Context, k string) (minio.ObjectInfo, error) {
+	oi, err := s.c.StatObject(ctx, s.bucket, k, minio.StatObjectOptions{})
+	if err != nil && oi.IsDeleteMarker {
+		err = fs.ErrNotExist
+	}
+	return oi, err
+}
+
 func (s *S3) Close() error { return nil }
 
 func (s *S3) Stat(ctx context.Context, p string) (Info, error) {
@@ -167,7 +177,7 @@ func (s *S3) Stat(ctx context.Context, p string) (Info, error) {
 	if p == "" {
 		return Info{Name: ".", IsDir: true}, nil
 	}
-	oi, err := s.c.StatObject(ctx, s.bucket, k, minio.StatObjectOptions{})
+	oi, err := s.statObject(ctx, k)
 	if err == nil {
 		return Info{Name: path.Base(k), Size: oi.Size, MTime: oi.LastModified, ETag: strings.ToLower(strings.Trim(oi.ETag, `"`))}, nil
 	}
@@ -291,7 +301,7 @@ func (s *S3) keysUnder(ctx context.Context, p string) ([]string, error) {
 	}
 	var keys []string
 	if p != "" {
-		if _, err := s.c.StatObject(ctx, s.bucket, k, minio.StatObjectOptions{}); err == nil {
+		if _, err := s.statObject(ctx, k); err == nil {
 			keys = append(keys, k)
 		} else if s3Err(err) != fs.ErrNotExist {
 			return nil, err
@@ -355,7 +365,7 @@ func (s *S3) Copy(ctx context.Context, from, to string) error {
 		return fs.ErrNotExist
 	}
 	for _, k := range keys {
-		info, err := s.c.StatObject(ctx, s.bucket, k, minio.StatObjectOptions{})
+		info, err := s.statObject(ctx, k)
 		if err != nil {
 			return err
 		}

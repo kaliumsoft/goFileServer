@@ -7,6 +7,9 @@ slm:
   observe: false
   # Process queued verified-copy jobs; source deletion remains disabled.
   worker: false
+  # Mirror copies uploaded to object stores (S3) at once, 1 to 32; 0 or left out = 4. Each upload holds one 16 MiB
+  # part in memory.
+  parallel: 4
   # Storage IDs receiving asynchronous verified mirrors; empty disables mirroring.
   mirror_storages: []
   # Least time between two full read-backs of one mirror copy: days (30d), a duration (24h) or never. Give one value

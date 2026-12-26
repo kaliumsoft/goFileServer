@@ -12,13 +12,19 @@ Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git
 - 2026-12-26: a change to documentation only (`docs/` and root Markdown files) no longer runs the tests in CI. The required `test` check still reports success. `scripts/docs-only.sh` decides; releases and manual runs always test.
 - 2026-12-26, not released, not deployed: `ncclone -version` (or `--version`) prints the version, commit, build time (UTC), Go version and platform, without reading a configuration. Administrators see version, commit and build time at the foot of the web pages, as in 1.1. The Dockerfile and the release script set the build time.
 
-### Mirror copies are verified by ETag (not released, not deployed)
+### Parallel mirror uploads and lease renewal (not released, not deployed)
+
+Three defects of the mirror worker. On a slow line, a batch of 64 copies outlived the 10 minute lease of its jobs: the same files were uploaded again and again, and nothing was recorded. A copy to an object store is now committed as soon as it is uploaded and verified; local copies keep the shared batch. The lease of every claimed job is renewed until the job ends, and a job whose lease another owner took is cancelled without removing that owner's object. Uploads to object stores run in parallel, `slm.parallel` (1 to 32, default 4) at once; each holds one 16 MiB part in memory. Two copies of one source file, or to one object name, never run together, and all other jobs run alone. In a versioned bucket, some S3 services answer HEAD of a deleted object with 405; with the delete-marker header this now counts as not found. There is no database change. Tests: `internal/slm/parallel_test.go`, `TestS3DeleteMarker405`, `TestSLMParallel`.
+
+The final server-side copy on an object store still runs one at a time (`moveMu` in `publish`).
+
+### Mirror copies are verified by ETag (released in 1.0.9, in production since 2026-12-26)
 
 Mirror and tier jobs no longer download every object to verify it. The source is hashed with MD5 beside SHA-256, and the object's ETag (plain MD5, or the multipart form) proves the copy. If it does not match, the object is read back as before, because with KMS or customer keys an ETag proves nothing. On an object store, the object at the final name is now checked too after the server-side copy; a wrong one is removed and the job retries. The same applies before an existing file is reused. `slm_copies.method` is `etag-md5` when nothing was read back, else `sha256-readback`. Without `slm.recheck_after`, copies outside local storages are now read back every 365 days, not every 24 hours. `slm.recheck_after` now takes whole days (`30d`), durations as before, or `never`, as one value (`recheck_after: 30d`) or per storage kind (`recheck_after: {s3: 365d, local: 30d}`); an unknown kind stops startup. `never` stops only the full read-back. A bare number other than 0 is refused, as before. Restores still read a copy in full. There is no database change. Tests: `internal/slm/etag_test.go`, `TestRecheckFollowsStorageKind`, `TestSLMRecheckAfter`.
 
 A matching ETag does not prove that the stored bytes stay intact; the re-check does that. On a bucket whose ETags prove nothing, the server-side copy is checked by size only. `S3.Copy` now copies up to 5 GiB in one request, which keeps the ETag provable (test: `TestS3CopyRequests`); larger objects are copied in parts and read back once.
 
-### Warning when the mirror worker is off (not released, not deployed)
+### Warning when the mirror worker is off (released in 1.0.9, in production since 2026-12-26)
 
 Mirror and tier jobs are processed only with `slm.worker: true`, which is off by default. While it is off, the storage lifecycle page in Admin says that policies can be saved and approved but nothing is copied, and shows the setting to add before a restart. Test: `TestSLMAdminWorkerOffWarning`.
 

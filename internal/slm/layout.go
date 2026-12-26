@@ -278,7 +278,7 @@ func publish(ctx context.Context, d *db.DB, job *Job, dst storage.Backend, writt
 		if qerr := d.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM slm_copies WHERE storage_id=? AND object_key=?)", job.DestinationID, final).Scan(&used); qerr != nil {
 			return errors.Join(err, qerr)
 		}
-		if !used {
+		if !used && !takenOver(ctx, d, job) {
 			err = errors.Join(err, dst.Remove(ctx, final))
 		}
 	}

@@ -126,3 +126,24 @@ func TestSLMRecheckAfter(t *testing.T) {
 		}
 	}
 }
+
+func TestSLMParallel(t *testing.T) {
+	parse := func(body string) (*Config, error) {
+		p := filepath.Join(t.TempDir(), "c.yaml")
+		if err := os.WriteFile(p, []byte("base_url: https://x.test\n"+body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(p)
+	}
+	for body, want := range map[string]Parallel{"": 4, "slm:\n  worker: true\n": 4, "slm:\n  parallel:\n": 4, "slm:\n  parallel: 0\n": 4,
+		"slm:\n  parallel: 1\n": 1, "slm:\n  parallel: 32\n": 32} {
+		if c, err := parse(body); err != nil || c.SLM.Parallel != want {
+			t.Errorf("%q: %v, want %d", body, err, want)
+		}
+	}
+	for _, value := range []string{"-1", "33", "two", "1.5", "[2]"} {
+		if _, err := parse("slm:\n  parallel: " + value + "\n"); err == nil || !strings.Contains(err.Error(), "slm.parallel") {
+			t.Errorf("%s: %v", value, err)
+		}
+	}
+}
