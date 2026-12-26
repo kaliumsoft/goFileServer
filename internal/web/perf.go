@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ncclone/internal/db"
+	"ncclone/internal/slm"
 )
 
 const (
@@ -124,6 +125,7 @@ type perfData struct {
 	Goroutines, DBInUse, DBOpen    int
 	Uptime, Remaining              string
 	Pending, Running, Done, Failed int64
+	Superseded                     int64 // failed jobs that need no action, not counted in Failed
 	Rates                          []perfRate
 	Active, Errors                 []perfJob
 }
@@ -167,15 +169,15 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 		Goroutines: runtime.NumGoroutine(), DBInUse: pool.InUse, DBOpen: pool.OpenConnections,
 		Uptime: time.Since(perfStarted).Round(time.Second).String(),
 	}
-	rows, err := base.Query(ctx, `SELECT state, COUNT(*) FROM slm_jobs GROUP BY state`)
+	rows, err := base.Query(ctx, `SELECT state, COUNT(*), SUM(CASE WHEN last_error=? THEN 1 ELSE 0 END) FROM slm_jobs GROUP BY state`, slm.SupersededMessage)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var state string
-		var n int64
-		if err := rows.Scan(&state, &n); err != nil {
+		var n, superseded int64
+		if err := rows.Scan(&state, &n, &superseded); err != nil {
 			return nil, err
 		}
 		switch state {
@@ -186,7 +188,7 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 		case "done":
 			d.Done = n
 		case "failed":
-			d.Failed = n
+			d.Failed, d.Superseded = n-superseded, superseded
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -207,9 +209,9 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 			d.Remaining = time.Duration(float64(d.Pending+d.Running) / perSecond * float64(time.Second)).Round(time.Second).String()
 		}
 	}
-	list := func(where, order string, limit int) ([]perfJob, error) {
+	list := func(where, order string, limit int, args ...any) ([]perfJob, error) {
 		rows, err := base.Query(ctx, `SELECT j.id, j.action, j.destination_id, j.attempts, g.source_path, g.size, j.last_error
-			FROM slm_jobs j JOIN slm_generations g ON g.id=j.generation_id WHERE `+where+` ORDER BY `+order+` LIMIT ?`, limit)
+			FROM slm_jobs j JOIN slm_generations g ON g.id=j.generation_id WHERE `+where+` ORDER BY `+order+` LIMIT ?`, append(args, limit)...)
 		if err != nil {
 			return nil, err
 		}
@@ -229,7 +231,7 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 	if d.Active, err = list(`j.state='running'`, `j.id`, 20); err != nil {
 		return nil, err
 	}
-	if d.Errors, err = list(`j.state IN ('failed','pending') AND j.last_error<>''`, `j.finished_at DESC`, 10); err != nil {
+	if d.Errors, err = list(`j.state IN ('failed','pending') AND j.last_error<>'' AND j.last_error<>?`, `j.finished_at DESC`, 10, slm.SupersededMessage); err != nil {
 		return nil, err
 	}
 	return d, nil
