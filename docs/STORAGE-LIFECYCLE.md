@@ -29,7 +29,7 @@ Phases 9 and 10 describe observability and deferred capability priorities below;
 - Pinned paths are excluded from tier and retirement plans, and never move while pinned.
 - Minimum verified-copy constraints block unsafe tier and retirement decisions.
 - Reads fail closed when no primary or verified newest-generation replica exists.
-- Source files are deleted only by an approved tier policy, after the copy was read back and checked, and only if the file has not been read, changed or renamed since.
+- Source files are deleted only by an approved tier policy, after the copy was read back in full and checked (a matching ETag is not enough), and only if the file has not been read, changed or renamed since.
 - Cache promotion is explicit. Cache entries are keyed by generation and path.
 
 ## Tiering (experimental)
@@ -51,10 +51,10 @@ The apply pass is safe to rerun after interruption. It updates copy and job keys
 - Editing a policy stops new moves until a job of the new revision is run. Pausing or deleting it stops them too. Moved files stay readable. Before removing a destination with tier data, preview and drain it to an adjacent tier or, for the first destination, back to source. A whole-storage tier policy can migrate its source into the first tier while preserving the logical storage ID and future writes. Filtered source policies cannot migrate.
 - Files stay usable during a drain or a source migration, and changes that users make meanwhile are kept. A drain to the source holds the storage lock while it puts one file in place. A source migration copies, then verifies everything again without the lock. Its last pass holds the lock, lists the storage and copies only what changed, so writes to that storage wait until it ends.
 - A drain or migration that fails is blocked and shows the reason in Admin. Retry continues where it stopped, also after an edit of the policy that keeps the route. After an edit of the route, start a new one. A new source migration copies everything again, and what the earlier one copied stays on its target under `.ncc/source-migrations/` until you delete it.
-- A quarantined tier object blocks the drain once everything else is moved. Repair the object and wait for the next check, or delete its file for good and wait for the keep days, then retry.
+- A quarantined tier object blocks the drain once everything else is moved. Repair the object and wait for the next check (within 24 hours by default), or delete its file for good and wait for the keep days, then retry.
 - Table `slm_tiered` lists the moved files. `files.tiered` wraps every storage backend and shows them as if they were in place. A file on disk at the same path wins.
 - Copies in the same storage, versions and trash items share one tier object. The worker deletes it when nothing uses it and "Keep deleted files" days have passed.
-- Reads check the object's size, not its hash. The hourly replica check reads each tier copy back. A damaged one is quarantined and no longer served; after its object is repaired by hand, a later check puts it back in use.
+- Reads check the object's size, not its hash. The replica check reads each tier copy back once per `slm.recheck_after`: by default every 24 hours on a local storage and every 365 days elsewhere. A quarantined copy is read again after 24 hours at the latest, also with long times or `never`. A damaged one is quarantined and no longer served; after its object is repaired by hand, a later check puts it back in use.
 - A downgrade to a version without `slm_tiered` treats moved files as deleted. Do not run an older binary on a database that has moved files.
 
 ## Administration

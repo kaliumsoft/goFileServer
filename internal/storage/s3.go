@@ -169,7 +169,7 @@ func (s *S3) Stat(ctx context.Context, p string) (Info, error) {
 	}
 	oi, err := s.c.StatObject(ctx, s.bucket, k, minio.StatObjectOptions{})
 	if err == nil {
-		return Info{Name: path.Base(k), Size: oi.Size, MTime: oi.LastModified}, nil
+		return Info{Name: path.Base(k), Size: oi.Size, MTime: oi.LastModified, ETag: strings.ToLower(strings.Trim(oi.ETag, `"`))}, nil
 	}
 	if s3Err(err) != fs.ErrNotExist {
 		return Info{}, err
@@ -355,10 +355,19 @@ func (s *S3) Copy(ctx context.Context, from, to string) error {
 		return fs.ErrNotExist
 	}
 	for _, k := range keys {
-		// ComposeObject is CopyObject for objects up to 5 GiB and a multipart server-side copy above that.
-		info, err := s.c.ComposeObject(ctx,
-			minio.CopyDestOptions{Bucket: s.bucket, Object: tk + strings.TrimPrefix(k, fk)},
-			minio.CopySrcOptions{Bucket: s.bucket, Object: k})
+		info, err := s.c.StatObject(ctx, s.bucket, k, minio.StatObjectOptions{})
+		if err != nil {
+			return err
+		}
+		// ComposeObject copies in parts even when one request would do, which changes the ETag that proves the
+		// content. It is only for objects over the single-request limit.
+		dst := minio.CopyDestOptions{Bucket: s.bucket, Object: tk + strings.TrimPrefix(k, fk)}
+		src := minio.CopySrcOptions{Bucket: s.bucket, Object: k}
+		if info.Size <= 5<<30 {
+			_, err = s.c.CopyObject(ctx, dst, src)
+		} else {
+			_, err = s.c.ComposeObject(ctx, dst, src)
+		}
 		if err != nil {
 			return err
 		}
