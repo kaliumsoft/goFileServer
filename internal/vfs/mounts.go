@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"path"
 	"path/filepath"
 	"strings"
@@ -150,7 +151,8 @@ func (s *Service) UpdateMount(ctx context.Context, id int64, point, path, scopeK
 	if err != nil {
 		return err
 	}
-	return s.Files.DB.InTx(ctx, func(tx *db.Tx) error {
+	replaced := false
+	err = s.Files.DB.InTx(ctx, func(tx *db.Tx) error {
 		var sid int64
 		var kind, raw string
 		if err := tx.QueryRow(ctx, `SELECT st.id, st.kind, st.config FROM mounts m JOIN storages st ON st.id = m.storage_id WHERE m.id = ?`, id).Scan(&sid, &kind, &raw); err != nil {
@@ -200,6 +202,7 @@ func (s *Service) UpdateMount(ctx context.Context, id int64, point, path, scopeK
 		if old, _ := cfg[key].(string); old != path {
 			// A new path is a new storage: the old one's cached file rows would otherwise keep showing files that are no longer there.
 			// The old storage row stays, like after DeleteMount.
+			replaced = true
 			cfg[key] = path
 			b, _ := json.Marshal(cfg)
 			if err := tx.QueryRow(ctx, `INSERT INTO storages (kind, config, slm_only) VALUES (?, ?, ?) RETURNING id`, kind, string(b), slmOnly).Scan(&sid); err != nil {
@@ -211,6 +214,10 @@ func (s *Service) UpdateMount(ctx context.Context, id int64, point, path, scopeK
 		_, err := tx.Exec(ctx, `UPDATE mounts SET storage_id = ?, mount_point = ?, user_id = ?, group_id = ?, read_only = ?, subpath = ? WHERE id = ?`, sid, point, uid, gid, readOnly, subpath, id)
 		return err
 	})
+	if err == nil && replaced {
+		s.forgetKeysAfterChange(ctx)
+	}
+	return err
 }
 
 // UpdateS3Keys replaces the credentials of an S3 mount; an empty key keeps the stored one. They are tried on the bucket
@@ -379,7 +386,7 @@ func (s *Service) Mounts(ctx context.Context) ([]Mount, error) {
 	return out, rows.Err()
 }
 
-// DeleteMount unmounts; the files stay on disk and the storage row is kept so a re-mount keeps file ids.
+// DeleteMount unmounts; the files stay on disk and the storage row stays, without its S3 keys once nothing needs them.
 func (s *Service) DeleteMount(ctx context.Context, id int64) error {
 	unlock, lerr := s.lock(ctx, metaLock)
 	if lerr != nil {
@@ -393,7 +400,157 @@ func (s *Service) DeleteMount(ctx context.Context, id int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return files.ErrNotExist
 	}
+	s.forgetKeysAfterChange(ctx)
 	return nil
+}
+
+// forgetKeysAfterChange only logs a failure: the mount change is already saved, and the hourly prune tries again.
+func (s *Service) forgetKeysAfterChange(ctx context.Context) {
+	if err := s.forgetKeys(ctx); err != nil {
+		slog.Warn("forget S3 keys", "err", err)
+	}
+}
+
+// unneededS3 matches the S3 storages whose keys nothing uses any more. Mirror copies and tiered files must stay
+// reachable, and so must a version whose file is on another storage. An open multipart upload is aborted with the keys.
+const unneededS3 = `kind = 's3'
+	AND NOT EXISTS (SELECT 1 FROM mounts WHERE storage_id = storages.id)
+	AND NOT EXISTS (SELECT 1 FROM users WHERE home_storage_id = storages.id)
+	AND NOT EXISTS (SELECT 1 FROM group_folders WHERE storage_id = storages.id)
+	AND NOT EXISTS (SELECT 1 FROM slm_policies WHERE storage_id = storages.id OR destination_storage_id = storages.id)
+	AND NOT EXISTS (SELECT 1 FROM slm_policy_destinations WHERE storage_id = storages.id)
+	AND NOT EXISTS (SELECT 1 FROM slm_copies WHERE storage_id = storages.id)
+	AND NOT EXISTS (SELECT 1 FROM slm_jobs WHERE destination_id = storages.id AND state IN ('pending', 'running'))
+	AND NOT EXISTS (SELECT 1 FROM slm_job_uploads u JOIN slm_jobs j ON j.id = u.job_id WHERE j.destination_id = storages.id)
+	AND NOT EXISTS (SELECT 1 FROM slm_tiered WHERE storage_id = storages.id)
+	AND NOT EXISTS (SELECT 1 FROM slm_tier_drains WHERE state <> 'done' AND (source_storage_id = storages.id OR target_storage_id = storages.id))
+	AND NOT EXISTS (SELECT 1 FROM slm_source_migrations WHERE state <> 'done' AND (source_storage_id = storages.id OR target_storage_id = storages.id))
+	AND NOT EXISTS (SELECT 1 FROM file_operations WHERE src_storage_id = storages.id OR dst_storage_id = storages.id)
+	AND NOT EXISTS (SELECT 1 FROM versions v JOIN filecache f ON f.id = v.file_id WHERE v.storage_id = storages.id AND f.storage_id <> storages.id)`
+
+// maskConfigKeys replaces the S3 credentials in a storage configuration with their masked form and says whether
+// anything changed. A value that is masked already stays: maskKey would shorten it further.
+func maskConfigKeys(raw string) (string, bool, error) {
+	cfg := map[string]any{}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return "", false, err
+	}
+	changed := false
+	for _, name := range []string{"AccessKey", "SecretKey"} {
+		k, _ := cfg[name].(string)
+		if strings.HasPrefix(k, "******") && len(k) <= len("******1234") {
+			continue
+		}
+		if m := maskKey(k); m != k {
+			cfg[name], changed = m, true
+		}
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	b, err := json.Marshal(cfg)
+	return string(b), true, err
+}
+
+// maskMigrationKeys masks the copies of keys that finished source migrations hold: nothing reads them again.
+// An unfinished one needs them whole, to open the replacement and to write it into storages.
+func (s *Service) maskMigrationKeys(ctx context.Context) error {
+	rows, err := s.Files.DB.Query(ctx, `SELECT id, source_config, replacement_config FROM slm_source_migrations
+		WHERE state = 'done' AND (source_config LIKE '%Key":%' OR replacement_config LIKE '%Key":%')`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	old := map[int64][2]string{}
+	for rows.Next() {
+		var id int64
+		var c [2]string
+		if err := rows.Scan(&id, &c[0], &c[1]); err != nil {
+			return err
+		}
+		old[id] = c
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	for id, c := range old {
+		source, a, err := maskConfigKeys(c[0])
+		if err != nil {
+			return fmt.Errorf("source migration %d: %w", id, err)
+		}
+		replacement, b, err := maskConfigKeys(c[1])
+		if err != nil {
+			return fmt.Errorf("source migration %d: %w", id, err)
+		}
+		if !a && !b {
+			continue
+		}
+		if _, err := s.Files.DB.Exec(ctx, `UPDATE slm_source_migrations SET source_config = ?, replacement_config = ? WHERE id = ? AND state = 'done'`, source, replacement, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// withoutKeys returns a storage configuration without its S3 credentials.
+func withoutKeys(raw string) (string, error) {
+	cfg := map[string]any{}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return "", err
+	}
+	delete(cfg, "AccessKey")
+	delete(cfg, "SecretKey")
+	b, err := json.Marshal(cfg)
+	return string(b), err
+}
+
+// forgetKeys deletes the keys of unneeded S3 storages and marks them removed. The row stays: history refers to it.
+// The caller holds metaLock.
+func (s *Service) forgetKeys(ctx context.Context) error {
+	if err := s.maskMigrationKeys(ctx); err != nil {
+		return err
+	}
+	rows, err := s.Files.DB.Query(ctx, `SELECT id, config FROM storages WHERE `+unneededS3)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	old := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return err
+		}
+		old[id] = raw
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	if len(old) == 0 {
+		return nil
+	}
+	if err := s.Files.DB.InTx(ctx, func(tx *db.Tx) error {
+		for id, raw := range old {
+			b, err := withoutKeys(raw)
+			if err != nil {
+				return fmt.Errorf("storage %d: %w", id, err)
+			}
+			if _, err := tx.Exec(ctx, `UPDATE storages SET kind = 'removed', config = ? WHERE id = ? AND config = ? AND `+unneededS3, b, id, raw); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	var errs []error
+	for id := range old {
+		errs = append(errs, s.Files.InvalidateBackend(id)) // a backend that stayed needed just reopens
+	}
+	return errors.Join(errs...)
 }
 
 // RescanMount re-reads a mount's whole tree from its storage and returns the folders read.

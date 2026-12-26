@@ -128,7 +128,7 @@ func FilePlacement(ctx context.Context, d *db.DB, e *files.Entry) (Placement, er
 // Prefer the policy that placed a released copy. Otherwise follow the worker's priority order.
 func placementPolicy(ctx context.Context, d *db.DB, e *files.Entry, owner, current int64) (Policy, error) {
 	rows, err := d.Query(ctx, policySelect+` p WHERE action='tier' AND NOT deleting
-		AND EXISTS(SELECT 1 FROM storages WHERE id=? AND NOT slm_only)
+		AND EXISTS(SELECT 1 FROM storages WHERE id=? AND NOT slm_only AND kind<>'removed')
 		AND (source_scope<>'home' OR EXISTS(SELECT 1 FROM users WHERE home_storage_id=?))
 		AND (source_scope<>'storage' OR storage_id=?)
 		AND (? OR id=?)

@@ -267,8 +267,10 @@ func (w Worker) keepLastCopy(ctx context.Context, dst storage.Backend, job *Job)
 			return err
 		}
 	}
+	// Only a removed home, which has a root, is gone for good. An unmounted bucket that lost its keys was never checked.
+	// Homes write the key as "root", mounts as "Root", and LIKE is case-sensitive on PostgreSQL.
 	var removed bool
-	if err := w.Queue.DB.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM storages WHERE id=? AND kind='removed')", sid).Scan(&removed); err != nil {
+	if err := w.Queue.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM storages WHERE id=? AND kind='removed' AND LOWER(config) LIKE '%"root":%')`, sid).Scan(&removed); err != nil {
 		return err
 	}
 	if sid == 0 || removed {
@@ -405,10 +407,18 @@ func (w Worker) copyStage(ctx context.Context, job *Job) (copyState, error) {
 		if sourceStorage == 0 || sourcePath == "" {
 			err = fs.ErrNotExist
 		} else {
-			backend, openErr := w.Files.Backend(ctx, sourceStorage)
-			err = openErr
-			if err == nil {
-				src, err = backend.Open(ctx, sourcePath)
+			var removed bool
+			if err := w.Queue.DB.QueryRow(ctx, "SELECT kind='removed' FROM storages WHERE id=?", sourceStorage).Scan(&removed); err != nil {
+				return copyState{}, err
+			}
+			if removed {
+				err = errSuperseded // its keys are gone, so a retry cannot help
+			} else {
+				backend, openErr := w.Files.Backend(ctx, sourceStorage)
+				err = openErr
+				if err == nil {
+					src, err = backend.Open(ctx, sourcePath)
+				}
 			}
 		}
 	}
