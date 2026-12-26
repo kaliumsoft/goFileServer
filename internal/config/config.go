@@ -67,9 +67,11 @@ type Config struct {
 	// Activity, when false, stops recording the Activity page events. Existing rows stay.
 	Activity *bool `yaml:"activity"`
 	SLM      struct {
-		Observe        bool    `yaml:"observe"`
-		Worker         bool    `yaml:"worker"`
-		MirrorStorages []int64 `yaml:"mirror_storages"`
+		Observe bool `yaml:"observe"`
+		Worker  bool `yaml:"worker"`
+		// Parallel is how many mirror copies are uploaded to object stores at once, 1 to 32. 0 = 4.
+		Parallel       Parallel `yaml:"parallel"`
+		MirrorStorages []int64  `yaml:"mirror_storages"`
 		// TimeScale speeds up policy day counts for tests: one day counts as 1/TimeScale real days. 0 = env NCCLONE_SLM_TIME_SCALE, else 1.
 		TimeScale float64 `yaml:"time_scale"`
 		// CheckInterval is how often the background mirror check runs. 0 = 1h.
@@ -100,6 +102,18 @@ type Config struct {
 		Driver string `yaml:"driver"` // sqlite | postgres
 		DSN    string `yaml:"dsn"`
 	} `yaml:"database"`
+}
+
+// Parallel is the value of slm.parallel.
+type Parallel int
+
+func (p *Parallel) UnmarshalYAML(n *yaml.Node) error {
+	var v int
+	if err := n.Decode(&v); err != nil || n.Tag != "!!int" || v < 0 || v > 32 {
+		return fmt.Errorf("slm.parallel: %q is not valid; use a whole number from 1 to 32", n.Value)
+	}
+	*p = Parallel(v)
+	return nil
 }
 
 // Recheck holds slm.recheck_after per storage kind; "" is the single value that applies to all kinds. A negative
@@ -200,6 +214,9 @@ func Load(path string) (*Config, error) {
 		if v, err := strconv.ParseFloat(os.Getenv("NCCLONE_SLM_TIME_SCALE"), 64); err == nil {
 			c.SLM.TimeScale = v
 		}
+	}
+	if c.SLM.Parallel == 0 {
+		c.SLM.Parallel = 4
 	}
 	if c.SLM.CheckInterval < 0 {
 		return nil, fmt.Errorf("slm.check_interval must not be negative")

@@ -250,7 +250,7 @@ func (q Queue) claimID(ctx context.Context, id int64, owner string, lease time.D
 		AND ((state = 'pending' AND next_run <= ?) OR (state = 'running' AND lease_until <= ?))
 		RETURNING id, dedupe_key, generation_id, action, destination_id,
 		policy_revision, state, attempts, next_run, lease_owner, lease_until, fence, checkpoint, last_error, object_key, COALESCE(policy_id, 0)`,
-		owner, time.Now().Add(lease).Unix(), now, now, id, now, now)
+		owner, leaseEnd(lease), now, now, id, now, now)
 	err := scanJob(row, &job)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -259,6 +259,30 @@ func (q Queue) claimID(ctx context.Context, id int64, owner string, lease time.D
 		logJob(ctx, q.DB, job, "SLM job claimed", "")
 	}
 	return &job, err
+}
+
+// leaseEnd rounds up to the whole second the column holds: rounded down, a short lease could end at once.
+func leaseEnd(lease time.Duration) int64 { return time.Now().Add(lease + time.Second - 1).Unix() }
+
+// renew extends the lease of a claimed job and reports whether the job is still this claim's.
+func (q Queue) renew(ctx context.Context, job *Job, lease time.Duration) (bool, error) {
+	result, err := q.DB.Exec(ctx, `UPDATE slm_jobs SET lease_until=? WHERE id=? AND state=? AND lease_owner=? AND fence=?`,
+		leaseEnd(lease), job.ID, StateRunning, job.LeaseOwner, job.Fence)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+// takenOver reports whether the job was claimed again since job was, or whether that cannot be told.
+func takenOver(ctx context.Context, d *db.DB, job *Job) bool {
+	var fence int64
+	err := d.QueryRow(ctx, "SELECT fence FROM slm_jobs WHERE id=?", job.ID).Scan(&fence)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false
+	}
+	return err != nil || fence != job.Fence
 }
 
 func (q Queue) Complete(ctx context.Context, job *Job) error {
