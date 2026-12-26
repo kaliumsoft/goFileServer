@@ -142,19 +142,23 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 	if adminTab(r) == "slm" {
 		slmPolicies, _ = slm.ListAllPolicies(ctx, h.Files.DB)
 		slmPlans, _ = slm.ListPlans(ctx, h.Files.DB)
-		if rows, err := h.Files.DB.Query(ctx, `SELECT s.id, s.kind, s.config, COALESCE((SELECT MIN(m.mount_point) FROM mounts m WHERE m.storage_id=s.id), ''), s.slm_only FROM storages s ORDER BY s.id`); err == nil {
+		if rows, err := h.Files.DB.Query(ctx, `SELECT s.id, s.kind, s.config, COALESCE((SELECT MIN(m.mount_point) FROM mounts m WHERE m.storage_id=s.id), ''), s.slm_only,
+			EXISTS(SELECT 1 FROM mounts WHERE storage_id=s.id) OR EXISTS(SELECT 1 FROM users WHERE home_storage_id=s.id)
+			OR EXISTS(SELECT 1 FROM group_folders WHERE storage_id=s.id) OR EXISTS(SELECT 1 FROM slm_policy_destinations WHERE storage_id=s.id)
+			OR EXISTS(SELECT 1 FROM slm_policies WHERE storage_id=s.id OR destination_storage_id=s.id)
+			FROM storages s ORDER BY s.id`); err == nil {
 			defer rows.Close()
 			for rows.Next() {
 				var id int64
 				var kind, raw, mount string
-				var slmOnly bool
-				if rows.Scan(&id, &kind, &raw, &mount, &slmOnly) != nil {
+				var slmOnly, used bool
+				if rows.Scan(&id, &kind, &raw, &mount, &slmOnly, &used) != nil {
 					continue
 				}
 				var c struct{ Root, Bucket, Endpoint string }
 				_ = json.Unmarshal([]byte(raw), &c)
 				name := c.Root
-				if kind == "s3" {
+				if c.Bucket != "" {
 					name = c.Bucket
 					if c.Endpoint != "" {
 						name += " @ " + c.Endpoint
@@ -166,7 +170,10 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 				if name == "" {
 					name = "Storage #" + strconv.FormatInt(id, 10)
 				}
-				slmNames[id] = name
+				slmNames[id] = name // also of unused storages: old rows show their names
+				if !used {
+					continue
+				}
 				row := slmStorageRow{ID: id, Label: name + " · " + kind + " · storage #" + strconv.FormatInt(id, 10)}
 				if slmOnly {
 					slmStorages = append(slmStorages, row)

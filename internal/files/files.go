@@ -692,7 +692,7 @@ func (s *Service) RetrySkipped(ctx context.Context) {
 
 // queueUnread queues the folders indexed without their contents. The mark is in the database, so a restart keeps it.
 func (s *Service) queueUnread(ctx context.Context) error {
-	rows, err := s.DB.Query(ctx, `SELECT storage_id, path FROM filecache WHERE is_dir AND storage_mtime = ?`, unreadFolder)
+	rows, err := s.DB.Query(ctx, `SELECT storage_id, path FROM filecache WHERE is_dir AND storage_mtime = ? AND `+onOpenStorage, unreadFolder)
 	if err != nil {
 		return err
 	}

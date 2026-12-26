@@ -291,7 +291,7 @@
       <div class="form-actions"><button type="submit">Save credentials</button></div>
     </form>{{end}}
     <form method="post" action="{{$.BasePath}}/admin/mounts/{{.ID}}/rescan" class="add-inline"><button class="small secondary" type="submit">Rescan {{.Point}} now</button></form>
-    <form method="post" action="{{$.BasePath}}/admin/mounts/{{.ID}}/delete" class="danger-zone"><span class="muted">The folder or bucket itself is not touched.</span> <button class="small danger" type="submit">Unmount {{.Point}}</button></form>
+    <form method="post" action="{{$.BasePath}}/admin/mounts/{{.ID}}/delete" class="danger-zone"><span class="muted">The folder or bucket itself is not touched{{if eq .Kind "s3"}}; the stored keys are deleted, unless a mirror policy still uses them{{end}}.</span> <button class="small danger" type="submit">Unmount {{.Point}}</button></form>
   </div>
 </details>{{end}}
 </div>{{else}}<p class="muted">No mounts yet.</p>{{end}}
