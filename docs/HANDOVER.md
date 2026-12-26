@@ -15,6 +15,24 @@ Branch `devel/v1.1.0` has a large round committed on 2026-12-23 after `2544909`,
 
 ## Current state
 
+- 2026-12-25, not deployed: seventeen bugs from an audit are fixed. Each has a regression test, except the three in the web page scripts, which were checked in headless Chromium on 2026-12-26. The schema does not change.
+  - Visible change: the user form in Admin no longer ticks "Administrator" or a group that only the sign-in service gives, and says that these are managed there. Before, saving the form stored them as local rights, so they stayed after the sign-in service took them away. The badges in the user list still show them. Rights that were already stored this way stay until an admin unticks them. `ncclone user enable` and `disable` no longer store a temporary admin right as local.
+  - Auto-recover no longer overwrites a file saved while it copies (it stages the copy in `.ncc/tmp`), and keeps the date the index has.
+  - With fsync on, a local disk also syncs the folder after a rename. If that sync fails, a write or a batched copy reports an error although the file is in place; a rename only logs a warning. A filesystem that cannot sync folders counts as success. A power cut was not tested, and new folders are not synced into their parent.
+  - The mirror check takes the longest unchecked copies first. Before, copies past the first 2000 or so of each pass could stay unchecked.
+  - A multipart upload that S3 no longer knows starts again, and a cleaned-up upload also drops its part records. A new upload first drops part records that an older version left behind.
+  - The stale-staging sweep also removes old plain files, which a stopped upload leaves in `.ncc/tmp`.
+  - With several tiers and `minimum_copies`, a mirror on the next tier's storage no longer counts. Before, both copies could end up on one storage, or the file was copied again on every pass without being released.
+  - A finished background job no longer reloads the page while the file manager is busy, or while it shows a failed upload. The folder filter is disabled while an operation runs.
+  - Emptying the trash goes on past an item that fails, and finishes when the browser is closed.
+  - The delete dialog says that items go to the trash, not that it cannot be undone.
+  - Items can be selected while files are being copied into the open folder. Before, the "copying" rows stopped the selection script.
+  - 2026-12-26: an upload that is saved now succeeds when its mirror copy cannot be queued. The error is logged and the copy is queued again by the background janitor. A restart loses the list of pending copies; the log names the files.
+  - 2026-12-26: each password link has its own cookie, so unlocking a second link no longer locks the first.
+  - 2026-12-26: a thumbnail build no longer ends when the first visitor who asked for it leaves. It has its own limit of 2 minutes.
+  - 2026-12-26: a source migration reads and verifies everything once more before it takes the storage lock. Under the lock it copies only files whose size, date or ETag changed since. A file changed directly on the disk with the same size and date in that window is not copied again.
+  - 2026-12-26: a mirror copy that serves a file in place of the main copy is no longer read in full on every request when it is too large for the read cache and checking is expensive, see Decisions. The database connection is also no longer held while a copy is checked.
+  - 2026-12-26, cleanup: the unused `TierScheduler` type is removed.
 - 2026-12-24, not deployed: users create app passwords on their account page (Account > App passwords). The admin page only lists and revokes them; `ncclone user apppassword` stays. Release 1.0.1 has this change too.
 - 2026-12-24. A delete or restore whose rename fails on a local disk no longer leaves a journal row, because nothing has moved (S3 keeps the row, as before). A leftover row whose two paths are both missing is dropped with a warning, but only when `.ncc/trash` exists on the storage and neither the index, the trash nor a tier record knows the file or either path. Else the row stays and the start still logs "lost both paths". Before, such a row was reported at every start for good.
 - 2026-12-24. VM runs 64ad252 with schema 049. The running checksum matched the build, the listening log showed the commit, and `/login` and `/status.php` returned HTTP 200. Rollback binary is `ncclone-b696d64.prev-before-64ad252`. That binary is older than the schema check (#126) and may start on schema 049 without an error, so always restore `~/ncclone-vm/ncc-before-049-64ad252.dump` with it.
@@ -83,12 +101,12 @@ Found in the same review, still open and without a test in the repository:
 - Purging a policy turns "keep for good" into 30 days for its unused tier objects (`tier.go:339`).
 - Tier data of one policy blocks edits of another policy with the same destination (`destinations.go:217`).
 - A drain moves one object per one-minute pass. A blocked drain still accepts new files (`isDraining`).
-- The last copy of a source migration reads the whole source again while it holds the storage lock.
+- A source migration lists the whole source and destination while it holds the storage lock. It copies only what changed since the pass before the lock (2026-12-26).
 - With two whole-storage tier policies, the progress poll of a source migration updates the error and buttons of the first policy only (`admin.js:133`).
-- `storage.Local` flushes a file but not its folder after the rename (`local.go:130`), and SQLite runs with `synchronous(NORMAL)`. After a power failure within seconds of a move, the new name or its record can be missing while the other copy is already deleted. Uploads have the same gap. Found by reading, not tested.
+- With fsync on, `storage.Local` flushes a file and then its folder after the rename, but SQLite runs with `synchronous(NORMAL)`. After a power failure within seconds of a move, its record can be missing while the other copy is already deleted. Uploads have the same gap. Found by reading, not tested.
 - `tier_layout.go:59` and `:86` do not check `rows.Err()`.
 
-### Audit of 2026-12-18 (A1 to A6 and A8 to A12 fixed; A7 open)
+### Audit of 2026-12-18 (A1 to A12 fixed)
 Details, fixes and consequences are in `docs/audit.md`, which stays uncommitted until the security findings are fixed (the repository is public). `docs/audit.md` now lists only the open item 14 (folder listing queries). Completed items were removed from it. A8 was checked in code this round: the rescan re-stats each missing row under the lock (`files.go` ~line 780).
 
 - WebDAV lock table (`internal/vfs/davlocks.go`) scans every lock on each write. Fine for the expected load (tens of users). Not indexed; decision pending.
@@ -102,7 +120,7 @@ Reproduced with throwaway tests:
 From reading the code:
 - A5. Fixed: S3 `Stat` and `List` report the backend's `LastModified`, the only time a listing on AWS returns. The client's time stays in `mtime`.
 - A6. Fixed: mirror objects move outside database transactions, see Decisions.
-- A7. A move inside one storage copies all bytes, then deletes the source (`files.transfer`). `Trash` already renames.
+- A7. Fixed: a move inside one storage that replaces nothing is a rename (`renameInStorage` in `internal/files/lifecycle.go`). A move that overwrites, or crosses a disk mounted inside the storage, still copies.
 - A8. Fixed: a rescan checks the disk again under the storage lock before it removes a row.
 - A9. Fixed: a failed mirror job no longer ends the drain; its destination is skipped for the rest of that drain.
 - A10. Fixed: a reused username gets a new home folder `home/<name>-xxxxxxxx`, see Decisions.
@@ -119,14 +137,14 @@ From reading the code:
 - 6. Fixed: `vfs.children` builds ordinary child nodes from the already listed entries, avoiding one DB lookup per file. Mount/share roots still use full path resolution; listings with added roots still sort.
 - 8. Fixed: guesses at one link are serialised, so parallel requests cannot all pass the count.
 - 9. OCS `sharees` gives partial user matches without a rate limit; the web form lists all names since 2026-12-23, so a limit here would hide nothing.
-- 10. `EmptyTrash` stops at the first failing item and runs on the request context.
-- 11. `files.Put` returns the `slm.mirror_storages` scheduling error although the file is stored.
+- 10. Fixed (2026-12-25): `EmptyTrash` goes on past a failing item and no longer runs on the request context.
+- 11. Fixed (2026-12-26): `files.Put` succeeds when the `slm.mirror_storages` copy cannot be queued, logs the error and queues it again in the background; a restart loses the pending list.
 - 12. An SLM copy batch (64 jobs) can outlast its 10-minute lease.
-- 13. One `ncc_link` cookie for all links: unlocking a second link locks the first.
-- 14. A thumbnail build uses the first request's context; if it disconnects, the others waiting get 404.
+- 13. Fixed (2026-12-26): each password link has its own `ncc_link` cookie path.
+- 14. Fixed (2026-12-26): a thumbnail build has its own context with a limit of 2 minutes.
 - 15. Fixed on `feature/server-logging`. Routine mirror jobs log at DEBUG. When filtered, they skip the source-path query. Retries with an error log at WARN.
 - 16. `Browse` loads all children of a folder before paging.
-- Log a warning before the zip abort. Large mirror replicas are read in full on every request.
+- Log a warning before the zip abort. Mirror replicas too large for the read cache are read in full on every request only on a local disk at normal speed (since 2026-12-26, see Decisions).
 
 ### Decide or verify before internet exposure
 - Security review, `govulncheck` (Go 1.27.5: no known vulnerability) and a secrets scan ran on the uncommitted tree on 2026-12-23. Repeat them before a release.
@@ -145,10 +163,12 @@ From reading the code:
 
 ## Decisions
 
-- Mirror check (2026-12-19): one hourly pass reads back each verified replica at most once per `slm.recheck_after` (default 24h), up to 2000 per pass (`slm.check_interval`, default 1h). A replica written by a job counts as checked at its write. Files opened through vfs are checked on open (`openVerifiedReplica`); source files are not re-hashed on open.
+- Mirror check (2026-12-19): one hourly pass reads back each verified replica at most once per `slm.recheck_after` (default 24h), up to 2000 per pass, the longest unchecked first (`slm.check_interval`, default 1h). A replica written by a job counts as checked at its write. Files opened through vfs are checked on open (`openVerifiedReplica`); source files are not re-hashed on open.
 - Repairs of quarantined copies run once per check pass, not in the worker loop. Admin tab "Quarantine" lists bad copies with reason and good copies left; actions: requeue repairs, discard copy (state `discarded`, bytes kept). Restoring a source from a mirror is not built: it overwrites the main disk and needs a separate yes.
 - Browser sessions are checked in the `sessions` table only (14-day age check); the `kv` session entry is gone.
-- Still open, needs owner yes: a mirror failure after a saved upload returns an error and makes the client retry (creates a duplicate version). Config `slm.grace_days` does nothing; the policy field "Idle days before tiering" is used by tier policies only.
+- 2026-12-26, owner: a mirror copy that cannot be queued after a saved upload does not fail the upload. It is logged and retried, because an error made the client upload again and add a version.
+- 2026-12-26, owner: a mirror copy too large for the read cache that passed a full check is trusted for 10 minutes (not extended by use) while its size and date stay, if it is not on a local disk or the check read slower than 50 MB/s. A local disk at normal speed is checked on every request. Risk: damage within that time that leaves size and date unchanged is served. The list is in memory (`internal/files/replicatrust.go`). The measured time includes hashing, so a slow or busy machine can count a healthy local disk as slow.
+- Still open, needs owner yes: config `slm.grace_days` does nothing; the policy field "Idle days before tiering" is used by tier policies only.
 
 - Share recipients (2026-12-23, owner): every signed-in user can list all active usernames, display names and groups in the share form. This replaces the exact-name search and its limit of 30 per minute.
 - Mirror and tier on one mount (2026-12-23, owner): refuse it for the same source. The rule is about mounts, because two mounts can share a disk. Not built yet.

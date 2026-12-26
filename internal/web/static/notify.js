@@ -19,7 +19,7 @@ if (link) {
 const jobsBox = document.querySelector("#jobs");
 if (jobsBox) {
   const seenDone = new Set(JSON.parse(sessionStorage.getItem("jobsDone") || "[]"));
-  let timer = null, sawRunning = false;
+  let timer = null, sawRunning = false, reloadDue = false;
   const size = b => { const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return b.toFixed(i && b < 10 ? 1 : 0) + " " + u[i]; };
   const text = j => {
     const verb = j.op === "copy" ? "Copying" : "Moving";
@@ -69,6 +69,9 @@ if (jobsBox) {
   // On the destination folder's page: rows for the items still being copied (they only appear in the list once finished).
   const manager = document.querySelector("[data-file-manager]");
   const lastDone = {};
+  // A reload would cut off what the file manager is doing, or wipe the message of a failed upload.
+  const busy = () => manager?.getAttribute("aria-busy") === "true";
+  const mayReload = () => !busy() && document.querySelector("#file-error")?.hidden !== false;
   const showPending = jobs => {
     if (!manager) return;
     document.querySelectorAll("tr.pending").forEach(r => r.remove());
@@ -76,7 +79,7 @@ if (jobsBox) {
     const here = (manager.dataset.viewPath || "").replace(/^\/+|\/+$/g, "");
     for (const j of jobs.filter(j => j.state === "running" && j.dest === here)) {
       // Show finished items, but at most every 30 s: a job of many items must not reload the page for each one.
-      if (lastDone[j.id] !== undefined && j.done > lastDone[j.id] && performance.now() > 30000) { window.location.reload(); return; }
+      if (lastDone[j.id] !== undefined && j.done > lastDone[j.id] && performance.now() > 30000 && mayReload()) { window.location.reload(); return; }
       if (lastDone[j.id] === undefined) lastDone[j.id] = j.done;
       j.items.slice(j.done).forEach((name, i) => {
         const tr = document.createElement("tr");
@@ -99,10 +102,12 @@ if (jobsBox) {
         const fresh = jobs.filter(j => j.state !== "running" && !seenDone.has(j.id));
         fresh.forEach(j => seenDone.add(j.id));
         sessionStorage.setItem("jobsDone", JSON.stringify([...seenDone]));
-        // A job that finished while this page was open (or just before it loaded) changes the file list: reload once.
-        if (fresh.length && document.querySelector("[data-file-manager]") && sawRunning) { window.location.reload(); return; }
+        // A job that finished while this page was open (or just before it loaded) changes the file list: reload once,
+        // at a later poll if the file manager is busy now.
+        if (fresh.length && manager && sawRunning) reloadDue = true;
+        if (reloadDue && mayReload()) { window.location.reload(); return; }
         sawRunning = sawRunning || running;
-        if (running) timer = setTimeout(poll, 2000);
+        if (running || (reloadDue && busy())) timer = setTimeout(poll, 2000);
       })
       .catch(() => { timer = setTimeout(poll, 10000); });
   };

@@ -40,7 +40,7 @@ func (s *S3) UploadPart(ctx context.Context, p, uploadID string, number int, r i
 	}
 	part, err := s.core.PutObjectPart(ctx, s.bucket, k, uploadID, number, r, size, minio.PutObjectPartOptions{Sha256Hex: digest})
 	if err != nil {
-		return "", err
+		return "", uploadErr(err)
 	}
 	return part.ETag, nil
 }
@@ -55,6 +55,13 @@ func (s *S3) CompleteMultipart(ctx context.Context, p, uploadID string, parts []
 		complete[i] = minio.CompletePart{PartNumber: part.Number, ETag: part.ETag}
 	}
 	_, err = s.core.CompleteMultipartUpload(ctx, s.bucket, k, uploadID, complete, minio.PutObjectOptions{})
+	return uploadErr(err)
+}
+
+func uploadErr(err error) error {
+	if err != nil && minio.ToErrorResponse(err).Code == "NoSuchUpload" {
+		return fmt.Errorf("%w: %w", ErrUploadGone, err)
+	}
 	return err
 }
 

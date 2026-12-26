@@ -330,6 +330,7 @@ func (h *Handler) linkUnlock(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unavailable", http.StatusInternalServerError)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: linkCookie, Value: sid, Path: h.basePath() + "/s/", MaxAge: 3600, HttpOnly: true, Secure: h.Auth.Secure, SameSite: http.SameSiteLaxMode})
+	// The path is this link's own, so unlocking another link does not replace this cookie.
+	http.SetCookie(w, &http.Cookie{Name: linkCookie, Value: sid, Path: h.basePath() + "/s/" + url.PathEscape(token), MaxAge: 3600, HttpOnly: true, Secure: h.Auth.Secure, SameSite: http.SameSiteLaxMode})
 	http.Redirect(w, r, h.basePath()+"/s/"+url.PathEscape(token), http.StatusSeeOther)
 }

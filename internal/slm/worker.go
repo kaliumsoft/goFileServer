@@ -154,8 +154,7 @@ func (w Worker) CleanupAbandoned(ctx context.Context, older time.Duration) error
 					return err
 				}
 			}
-			_, err = w.Queue.DB.Exec(ctx, `DELETE FROM slm_job_uploads WHERE job_id = ?`, a.jobID)
-			return err
+			return w.Queue.DeleteUpload(ctx, a.jobID)
 		}(); err != nil {
 			errs = keepError(errs, fmt.Errorf("SLM job %d: %w", a.jobID, err))
 		}
@@ -611,6 +610,10 @@ const multipartPartSize int64 = 16 << 20
 func (w Worker) copyMultipart(ctx context.Context, job *Job, key string, src io.ReadSeeker, dst storage.Multipart, size int64) (string, error) {
 	upload, err := w.Queue.Upload(ctx, job.ID)
 	if errors.Is(err, sql.ErrNoRows) {
+		// Older versions dropped an upload's row and left its parts: they must not count for this one.
+		if err := w.Queue.DeleteUpload(ctx, job.ID); err != nil {
+			return "", err
+		}
 		uploadID, beginErr := dst.BeginMultipart(ctx, key)
 		if beginErr != nil {
 			return "", beginErr
@@ -647,7 +650,7 @@ func (w Worker) copyMultipart(ctx context.Context, job *Job, key string, src io.
 		if !exists || part.Offset != offset || part.Size != partSize || part.SHA256 != hexDigest {
 			etag, err := dst.UploadPart(ctx, key, upload.UploadID, number, bytes.NewReader(data), partSize, hexDigest)
 			if err != nil {
-				return "", err
+				return "", w.forgetGoneUpload(ctx, job.ID, err)
 			}
 			part = Part{Number: number, Offset: offset, Size: partSize, ETag: etag, SHA256: hexDigest}
 			if err := w.Queue.SavePart(ctx, job.ID, part); err != nil {
@@ -657,17 +660,18 @@ func (w Worker) copyMultipart(ctx context.Context, job *Job, key string, src io.
 		complete = append(complete, storage.MultipartPart{Number: number, ETag: part.ETag})
 	}
 	if err := dst.CompleteMultipart(ctx, key, upload.UploadID, complete); err != nil {
-		return "", err
+		return "", w.forgetGoneUpload(ctx, job.ID, err)
 	}
 	// A completed upload ID cannot be resumed on a later repair or verification retry.
-	err = w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
-		if _, err := tx.Exec(ctx, "DELETE FROM slm_job_parts WHERE job_id=?", job.ID); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, "DELETE FROM slm_job_uploads WHERE job_id=?", job.ID)
-		return err
-	})
-	return hex.EncodeToString(fullHash.Sum(nil)), err
+	return hex.EncodeToString(fullHash.Sum(nil)), w.Queue.DeleteUpload(ctx, job.ID)
+}
+
+// forgetGoneUpload drops the saved state of an upload the store no longer knows, so that the retry starts a new one.
+func (w Worker) forgetGoneUpload(ctx context.Context, jobID int64, err error) error {
+	if errors.Is(err, storage.ErrUploadGone) {
+		return errors.Join(err, w.Queue.DeleteUpload(ctx, jobID))
+	}
+	return err
 }
 
 func verify(ctx context.Context, b interface {

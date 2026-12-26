@@ -37,6 +37,10 @@ function setBusy(value, message = "") {
   busy = value;
   manager.setAttribute("aria-busy", String(value));
   manager.querySelectorAll("button").forEach(button => { button.disabled = value; });
+  // The filter loads another page, which would cut off what is running.
+  const filter = document.querySelector("#filter");
+  filter.disabled = value;
+  filter.title = value ? "Filtering reloads the page. Wait until this operation is finished." : "";
   statusMessage.textContent = message;
 }
 
@@ -326,10 +330,10 @@ function openDeleteDialog(rows) {
   targets = rows;
   deleteError.hidden = true;
   document.querySelector("#delete-description").textContent = rows.length > 1
-    ? `Delete ${rows.length} items and everything inside any folders? This cannot be undone.`
+    ? `Delete ${rows.length} items and everything inside any folders? They go to the trash.`
     : rows[0].dataset.directory === "true"
-      ? `Delete “${rows[0].dataset.name}” and everything inside it? This cannot be undone.`
-      : `Delete “${rows[0].dataset.name}”? This cannot be undone.`;
+      ? `Delete “${rows[0].dataset.name}” and everything inside it? It goes to the trash.`
+      : `Delete “${rows[0].dataset.name}”? It goes to the trash.`;
   deleteDialog.showModal();
   deleteDialog.querySelector("[data-close]").focus();
 }
@@ -594,6 +598,7 @@ let filterTimer;
 filterInput.addEventListener("input", () => {
   clearTimeout(filterTimer);
   filterTimer = setTimeout(() => {
+    if (busy) return; // set before the operation started
     const url = new URL(window.location.href);
     const q = filterInput.value.trim();
     if (q) url.searchParams.set("q", q); else url.searchParams.delete("q");
@@ -613,7 +618,8 @@ if (fileList) {
   const asTarget = item => ({ dataset: { name: item.name, url: item.url, etag: item.etag, path: item.path, directory: item.directory }, hasAttribute: attr => attr === "data-nomove" && item.nomove });
   // Every selected item, on any page, as the dialogs and zip expect them.
   const picked = () => Object.values(readSelection().items).map(asTarget);
-  const rows = () => [...fileList.tBodies[0].rows];
+  // notify.js adds rows without a checkbox for items still being copied here.
+  const rows = () => [...fileList.tBodies[0].rows].filter(row => !row.classList.contains("pending"));
   const bulkBar = document.querySelector("#bulk-bar");
   const selectAll = document.querySelector("#select-all");
   const selectFolder = document.querySelector("#select-folder");

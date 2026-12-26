@@ -723,6 +723,86 @@ func TestTierSourceMigrationKeepsStorageIDAndFutureWrites(t *testing.T) {
 	}
 }
 
+// readySourceMigration has a migration of the whole source storage past its first pass.
+func readySourceMigration(t *testing.T) (tierFixture, int64) {
+	t.Helper()
+	f := newTier(t, nil)
+	f.p.SourceScope, f.p.StorageID = "storage", f.source
+	var err error
+	if f.p, err = SavePolicy(f.ctx, f.d, f.p); err != nil {
+		t.Fatal(err)
+	}
+	f.fs.Lock = func(context.Context, int64) (func(), error) { return func() {}, nil }
+	m, err := StartTierSourceMigration(f.ctx, f.d, f.p.ID, f.p.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.w.progressTierSourceMigration(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	return f, m.ID
+}
+
+func (f tierFixture) finishSourceMigration(t *testing.T, id int64, objects int) {
+	t.Helper()
+	if err := f.w.progressTierSourceMigration(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count(t, `SELECT COUNT(*) FROM slm_source_migrations WHERE id=? AND state='done' AND copied_objects=?`, id, objects); n != 1 {
+		var state string
+		var n int
+		f.d.QueryRow(f.ctx, `SELECT state,copied_objects FROM slm_source_migrations WHERE id=?`, id).Scan(&state, &n)
+		t.Fatalf("migration is %s with %d objects, want %d", state, n, objects)
+	}
+}
+
+// The locked pass does not read a file again that the pass before the lock verified.
+func TestSourceMigrationLockedPassSkipsUnchangedFiles(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can open a file without read permission")
+	}
+	f, id := readySourceMigration(t)
+	old := filepath.Join(f.fs.DataDir, "source", "a.txt")
+	f.fs.Lock = func(context.Context, int64) (func(), error) {
+		// From here on, opening the source file fails.
+		return func() {}, os.Chmod(old, 0)
+	}
+	t.Cleanup(func() { os.Chmod(old, 0o640) })
+	f.finishSourceMigration(t, id, 1)
+	if got := f.read(t, "a.txt"); got != "one" {
+		t.Fatalf("migrated read %q", got)
+	}
+}
+
+// What is saved, deleted or added between the pass before the lock and the lock reaches the new storage.
+func TestSourceMigrationLockedPassCopiesChanges(t *testing.T) {
+	f, id := readySourceMigration(t)
+	f.put(t, "gone.txt", "gone", 10)
+	f.fs.Lock = func(context.Context, int64) (func(), error) {
+		f.put(t, "a.txt", "two", 10) // same size and date: only the ETag tells
+		f.put(t, "added.txt", "added", 10)
+		b, err := f.fs.Backend(f.ctx, f.source)
+		if err != nil {
+			return nil, err
+		}
+		return func() {}, b.Remove(f.ctx, "gone.txt")
+	}
+	f.finishSourceMigration(t, id, 3) // a.txt, added.txt and the version the save left
+	if got := f.read(t, "a.txt"); got != "two" {
+		t.Fatalf("saved file reads %q", got)
+	}
+	if got := f.read(t, "added.txt"); got != "added" {
+		t.Fatalf("added file reads %q", got)
+	}
+	b, err := f.fs.Backend(f.ctx, f.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Stat(f.ctx, "gone.txt"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("deleted file is on the new storage: %v", err)
+	}
+}
+
 func TestStressOrderedTierThousandFiles(t *testing.T) {
 	stressSkip(t)
 	f := newTier(t, nil)
@@ -1360,4 +1440,67 @@ func TestAutoRecoverIgnoresTierGeneration(t *testing.T) {
 // StartTierDrain starts a drain with no previewed revision to check against.
 func StartTierDrain(ctx context.Context, d *db.DB, policyID, sourceID, targetID int64) (TierDrain, error) {
 	return StartTierDrainAtRevision(ctx, d, policyID, sourceID, targetID, 0)
+}
+
+// orderedWithMirror mirrors a.txt to destA, the first tier, or to destB, the second, and sets two tiers of one day with
+// minimum_copies 2. The file is cold afterwards.
+func orderedWithMirror(t *testing.T, onSecond bool) tierFixture {
+	t.Helper()
+	f := newTier(t, nil)
+	p := f.p
+	p.MinimumCopies = 2
+	p.Destinations = []Destination{{StorageID: f.destA, Priority: 1, IdleDays: 1}, {StorageID: f.destB, Priority: 2, IdleDays: 1}}
+	dst := f.destA
+	if onSecond {
+		dst = f.destB
+	}
+	m, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", DestinationID: dst})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runMirror(t, m); err != nil {
+		t.Fatal(err)
+	}
+	if p, err = SavePolicy(f.ctx, f.d, p); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.runMirror(t, p); err != nil {
+		t.Fatal(err)
+	}
+	f.p = p
+	f.pass(t)
+	f.age(t, 24*60*60)
+	return f
+}
+
+// A mirror on the storage the file would move to is no second copy. Queueing the move anyway copied the file on every
+// pass, as it was never released.
+func TestOrderedTierDoesNotCopyOntoItsOnlyMirror(t *testing.T) {
+	f := orderedWithMirror(t, false)
+	for range 3 {
+		// A job's key holds the second it was queued in: change the old keys instead of waiting.
+		f.exec(t, `UPDATE slm_jobs SET dedupe_key = dedupe_key || ':old' WHERE action='tier'`)
+		f.pass(t)
+	}
+	if n := f.count(t, `SELECT COUNT(*) FROM slm_jobs WHERE action='tier'`); n != 0 || !f.onSource("a.txt") {
+		t.Fatalf("%d tier copies, on source %v: want none and the file in place", n, f.onSource("a.txt"))
+	}
+}
+
+// A mirror on destB lets the file move to destA, but not from there onto the mirror's storage.
+func TestOrderedTierCountsMirrorPerStep(t *testing.T) {
+	f := orderedWithMirror(t, true)
+	tierOn := func(sid int64) int {
+		return f.count(t, `SELECT COUNT(*) FROM slm_tiered t JOIN slm_copies c ON c.id=t.copy_id WHERE t.released AND c.storage_id=?`, sid)
+	}
+	f.pass(t)
+	if f.onSource("a.txt") || tierOn(f.destA) != 1 {
+		t.Fatalf("a mirror beyond the next tier stopped the move: on source %v, on the first tier %d", f.onSource("a.txt"), tierOn(f.destA))
+	}
+	f.age(t, 2*24*60*60)
+	f.exec(t, `UPDATE slm_tiered SET entered_at=entered_at-?`, 2*24*60*60)
+	f.pass(t)
+	if tierOn(f.destA) != 1 || tierOn(f.destB) != 0 {
+		t.Fatalf("tier copies: %d on the first tier, %d beside the mirror; want 1 and 0", tierOn(f.destA), tierOn(f.destB))
+	}
 }

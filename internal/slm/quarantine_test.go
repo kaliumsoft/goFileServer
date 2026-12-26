@@ -36,7 +36,7 @@ func TestQuarantinedCopyListedAndDiscarded(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
-	if _, err := w.sampleReplica(f.ctx, 0); err != nil {
+	if err := w.sampleReplica(f.ctx, copyID); err != nil {
 		t.Fatal(err)
 	}
 	page, err := ListQuarantined(f.ctx, f.d, 0, 0)

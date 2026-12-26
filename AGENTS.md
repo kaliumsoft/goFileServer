@@ -8,7 +8,7 @@
 - If `rtk go test` reports no tests despite a matching test file, use `rtk bypass go test` and record the direct Go output.
 - Write files with LF line endings. Python on Windows: `open(p, 'w', newline='\n')`.
 - VM test copies must exclude `.codex` and other agent state; copy only required source, test, and configuration files.
-- Build the standalone VM binary locally from `./cmd/ncclone` with `main.version`, `main.commit` and UTC `main.buildDate` set and copy it with `scp` to `~/ncclone-vm/`.
+- Build the standalone VM binary locally from `./cmd/ncclone` with `main.version`, `main.commit` and UTC `main.buildDate` set and copy it with `scp` to `~/ncclone-vm/`. Until 1.1.0 is tagged, use `1.1.0-dev-g<commit>` as the version: `git describe` finds only the tag 0.0.13 on this line. Do not add a tag for this, because the Release workflow takes the latest one.
 - Show version, commit and build time only to signed-in administrators.
 - In File info, only administrators see storage names. Other authorized readers see mirror counts, tier number and timing.
 - Ask for confirmation before deleting a user account.
