@@ -15,7 +15,7 @@ Branch `devel/v1.1.0` has a large round committed on 2026-12-23 after `2544909`,
 
 ## Current state
 
-- 2026-12-25, not deployed: sixteen bugs from an audit are fixed. Each has a regression test, except the three in the web page scripts, which were checked in headless Chromium on 2026-12-26. The schema does not change.
+- 2026-12-25, not deployed: seventeen bugs from an audit are fixed. Each has a regression test, except the three in the web page scripts, which were checked in headless Chromium on 2026-12-26. The schema does not change.
   - Visible change: the user form in Admin no longer ticks "Administrator" or a group that only the sign-in service gives, and says that these are managed there. Before, saving the form stored them as local rights, so they stayed after the sign-in service took them away. The badges in the user list still show them. Rights that were already stored this way stay until an admin unticks them. `ncclone user enable` and `disable` no longer store a temporary admin right as local.
   - Auto-recover no longer overwrites a file saved while it copies (it stages the copy in `.ncc/tmp`), and keeps the date the index has.
   - With fsync on, a local disk also syncs the folder after a rename. If that sync fails, a write or a batched copy reports an error although the file is in place; a rename only logs a warning. A filesystem that cannot sync folders counts as success. A power cut was not tested, and new folders are not synced into their parent.
@@ -31,6 +31,7 @@ Branch `devel/v1.1.0` has a large round committed on 2026-12-23 after `2544909`,
   - 2026-12-26: each password link has its own cookie, so unlocking a second link no longer locks the first.
   - 2026-12-26: a thumbnail build no longer ends when the first visitor who asked for it leaves. It has its own limit of 2 minutes.
   - 2026-12-26: a source migration reads and verifies everything once more before it takes the storage lock. Under the lock it copies only files whose size, date or ETag changed since. A file changed directly on the disk with the same size and date in that window is not copied again.
+  - 2026-12-26: a mirror copy that serves a file in place of the main copy is no longer read in full on every request when it is too large for the read cache and checking is expensive, see Decisions. The database connection is also no longer held while a copy is checked.
   - 2026-12-26, cleanup: the unused `TierScheduler` type is removed.
 - 2026-12-24, not deployed: users create app passwords on their account page (Account > App passwords). The admin page only lists and revokes them; `ncclone user apppassword` stays. Release 1.0.1 has this change too.
 - 2026-12-24. A delete or restore whose rename fails on a local disk no longer leaves a journal row, because nothing has moved (S3 keeps the row, as before). A leftover row whose two paths are both missing is dropped with a warning, but only when `.ncc/trash` exists on the storage and neither the index, the trash nor a tier record knows the file or either path. Else the row stays and the start still logs "lost both paths". Before, such a row was reported at every start for good.
@@ -143,7 +144,7 @@ From reading the code:
 - 14. Fixed (2026-12-26): a thumbnail build has its own context with a limit of 2 minutes.
 - 15. Fixed on `feature/server-logging`. Routine mirror jobs log at DEBUG. When filtered, they skip the source-path query. Retries with an error log at WARN.
 - 16. `Browse` loads all children of a folder before paging.
-- Log a warning before the zip abort. Large mirror replicas are read in full on every request.
+- Log a warning before the zip abort. Mirror replicas too large for the read cache are read in full on every request only on a local disk at normal speed (since 2026-12-26, see Decisions).
 
 ### Decide or verify before internet exposure
 - Security review, `govulncheck` (Go 1.27.5: no known vulnerability) and a secrets scan ran on the uncommitted tree on 2026-12-23. Repeat them before a release.
@@ -166,6 +167,7 @@ From reading the code:
 - Repairs of quarantined copies run once per check pass, not in the worker loop. Admin tab "Quarantine" lists bad copies with reason and good copies left; actions: requeue repairs, discard copy (state `discarded`, bytes kept). Restoring a source from a mirror is not built: it overwrites the main disk and needs a separate yes.
 - Browser sessions are checked in the `sessions` table only (14-day age check); the `kv` session entry is gone.
 - 2026-12-26, owner: a mirror copy that cannot be queued after a saved upload does not fail the upload. It is logged and retried, because an error made the client upload again and add a version.
+- 2026-12-26, owner: a mirror copy too large for the read cache that passed a full check is trusted for 10 minutes (not extended by use) while its size and date stay, if it is not on a local disk or the check read slower than 50 MB/s. A local disk at normal speed is checked on every request. Risk: damage within that time that leaves size and date unchanged is served. The list is in memory (`internal/files/replicatrust.go`). The measured time includes hashing, so a slow or busy machine can count a healthy local disk as slow.
 - Still open, needs owner yes: config `slm.grace_days` does nothing; the policy field "Idle days before tiering" is used by tier policies only.
 
 - Share recipients (2026-12-23, owner): every signed-in user can list all active usernames, display names and groups in the share form. This replaces the exact-name search and its limit of 30 per minute.
