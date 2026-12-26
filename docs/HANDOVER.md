@@ -12,6 +12,10 @@ Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git
 - 2026-12-26: a change to documentation only (`docs/` and root Markdown files) no longer runs the tests in CI. The required `test` check still reports success. `scripts/docs-only.sh` decides; releases and manual runs always test.
 - 2026-12-26, not released, not deployed: `ncclone -version` (or `--version`) prints the version, commit, build time (UTC), Go version and platform, without reading a configuration. Administrators see version, commit and build time at the foot of the web pages, as in 1.1. The Dockerfile and the release script set the build time.
 
+### Warning when the mirror worker is off (not released, not deployed)
+
+Mirror and tier jobs are processed only with `slm.worker: true`, which is off by default. While it is off, the storage lifecycle page in Admin says that policies can be saved and approved but nothing is copied, and shows the setting to add before a restart. Test: `TestSLMAdminWorkerOffWarning`.
+
 ### Source storage list in mirror policies (released in 1.0.7, in production since 2026-12-26)
 
 The policy forms list the source storages by name and ID, as in 1.1, instead of asking for the ID. The edit form keeps the storage of a policy when it is no longer a source storage. Test: `TestSLMAdminSourceStorageList`.

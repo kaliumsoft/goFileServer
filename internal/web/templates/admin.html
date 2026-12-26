@@ -34,6 +34,9 @@
 <div class="slm-intro">
   <div><h2>Storage lifecycle</h2><p class="muted">Manage mirror policies, review matches and run jobs.</p></div>
 </div>
+{{if not .SLMWorker}}<div class="slm-callout slm-warning" role="status"><strong>The mirror worker is off.</strong> Policies can be saved and approved, but their jobs only wait and nothing is copied. To turn it on, set the following in the server's configuration file and restart the server.
+<pre><code>slm:
+  worker: true</code></pre></div>{{end}}
 <p class="slm-callout" role="note" id="slm-storage-note"><strong>Choose independent storage.</strong> Different mounts or prefixes can share the same disk or bucket. Check that a single failure cannot take out the source and all its copies. SLM does not verify failure domains.</p>
 <details class="add slm-new" {{if not .SLMPolicies}}open{{end}}><summary>New policy</summary>
 <form class="slm-policy-form" method="post" action="{{.BasePath}}/api/admin/slm/policies">
