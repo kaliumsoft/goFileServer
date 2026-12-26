@@ -67,7 +67,7 @@ func (w Worker) tier(ctx context.Context) error {
 	// A file never seen (added on disk, copied, or from before the recording) starts its idle time now.
 	if _, err := d.Exec(ctx, `INSERT INTO slm_access_buckets (file_id, day, reads, last_at)
 		SELECT f.id, CAST(? AS TEXT), 0, CAST(? AS BIGINT) FROM filecache f JOIN storages s ON s.id = f.storage_id
-		WHERE NOT f.is_dir AND NOT s.slm_only AND f.path NOT LIKE '`+storage.Internal+`/%'
+		WHERE NOT f.is_dir AND NOT s.slm_only AND s.kind<>'removed' AND f.path NOT LIKE '`+storage.Internal+`/%'
 		AND NOT EXISTS(SELECT 1 FROM slm_access_buckets b WHERE b.file_id = f.id)
 		ON CONFLICT (file_id, day) DO NOTHING`, now.UTC().Format("2006-01-02"), now.Unix()); err != nil {
 		return err
@@ -117,7 +117,7 @@ func queueTier(ctx context.Context, d *db.DB, p Policy, pins pinSet, now int64) 
 		return queueOrderedTier(ctx, d, p, pins, now)
 	}
 	query := `SELECT f.id, f.storage_id, f.path, f.size, f.mtime, f.etag FROM filecache f JOIN storages s ON s.id = f.storage_id
-		WHERE` + coldFile + ` AND NOT s.slm_only AND f.id > ?
+		WHERE` + coldFile + ` AND NOT s.slm_only AND s.kind<>'removed' AND f.id > ?
 		AND NOT EXISTS(SELECT 1 FROM slm_tiered t WHERE t.storage_id = f.storage_id AND t.path = f.path)
 		AND NOT EXISTS(SELECT 1 FROM slm_generations g JOIN slm_jobs j ON j.generation_id = g.id
 			WHERE g.source_storage_id = f.storage_id AND g.source_path = f.path AND j.action = 'tier' AND j.state IN ('pending','running'))`
@@ -203,7 +203,7 @@ func queueOrderedTier(ctx context.Context, d *db.DB, p Policy, pins pinSet, now 
 		LEFT JOIN slm_tiered t ON t.storage_id=f.storage_id AND t.path=f.path AND t.released
 		LEFT JOIN slm_copies c ON c.id=t.copy_id
 		LEFT JOIN slm_access_buckets b ON b.file_id=f.id
-		WHERE NOT f.is_dir AND f.size>0 AND f.path NOT LIKE '` + storage.Internal + `/%' AND NOT s.slm_only AND f.id>?
+		WHERE NOT f.is_dir AND f.size>0 AND f.path NOT LIKE '` + storage.Internal + `/%' AND NOT s.slm_only AND s.kind<>'removed' AND f.id>?
 		AND NOT EXISTS(SELECT 1 FROM slm_jobs j JOIN slm_generations g ON g.id=j.generation_id
 			WHERE g.source_storage_id=f.storage_id AND g.source_path=f.path AND j.action='tier' AND j.state IN ('pending','running'))`
 	if p.SourceScope == "home" {

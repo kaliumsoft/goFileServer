@@ -79,7 +79,7 @@ func (s *Service) pruneEach(ctx context.Context, load func(ctx context.Context, 
 
 func (s *Service) expiredVersions(before int64) func(context.Context, int64) ([]pruneItem, error) {
 	return func(ctx context.Context, after int64) ([]pruneItem, error) {
-		rows, err := s.DB.Query(ctx, `SELECT id, file_id, storage_id, blob_path, size, mtime, checksum, created_at FROM versions WHERE created_at < ? AND id > ? ORDER BY id LIMIT ?`, before, after, pruneBatch)
+		rows, err := s.DB.Query(ctx, `SELECT id, file_id, storage_id, blob_path, size, mtime, checksum, created_at FROM versions WHERE created_at < ? AND id > ? AND `+onOpenStorage+` ORDER BY id LIMIT ?`, before, after, pruneBatch)
 		if err != nil {
 			return nil, err
 		}
@@ -100,7 +100,7 @@ func (s *Service) expiredVersions(before int64) func(context.Context, int64) ([]
 
 func (s *Service) expiredDropped(before int64) func(context.Context, int64) ([]pruneItem, error) {
 	return func(ctx context.Context, after int64) ([]pruneItem, error) {
-		rows, err := s.DB.Query(ctx, `SELECT id, storage_id, blob_path FROM dropped_versions WHERE dropped_at < ? AND id > ? ORDER BY id LIMIT ?`, before, after, pruneBatch)
+		rows, err := s.DB.Query(ctx, `SELECT id, storage_id, blob_path FROM dropped_versions WHERE dropped_at < ? AND id > ? AND `+onOpenStorage+` ORDER BY id LIMIT ?`, before, after, pruneBatch)
 		if err != nil {
 			return nil, err
 		}
@@ -141,7 +141,7 @@ func (s *Service) removeDropped(ctx context.Context, id, sid int64, blob string)
 
 func (s *Service) expiredTrash(before int64) func(context.Context, int64) ([]pruneItem, error) {
 	return func(ctx context.Context, after int64) ([]pruneItem, error) {
-		rows, err := s.DB.Query(ctx, `SELECT `+trashCols+` FROM trash WHERE deleted_at < ? AND id > ? ORDER BY id LIMIT ?`, before, after, pruneBatch)
+		rows, err := s.DB.Query(ctx, `SELECT `+trashCols+` FROM trash WHERE deleted_at < ? AND id > ? AND `+onOpenStorage+` ORDER BY id LIMIT ?`, before, after, pruneBatch)
 		if err != nil {
 			return nil, err
 		}

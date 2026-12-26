@@ -196,19 +196,26 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		slmPolicies, _ = slm.ListAllPolicies(ctx, h.Files.DB)
 		slmPlans, _ = slm.ListPlans(ctx, h.Files.DB)
 		slmSourceMigrations, _ = slm.ListTierSourceMigrations(ctx, h.Files.DB)
-		if rows, err := h.Files.DB.Query(ctx, `SELECT s.id, s.kind, s.config, COALESCE((SELECT MIN(m.mount_point) FROM mounts m WHERE m.storage_id=s.id), ''), s.slm_only FROM storages s ORDER BY s.id`); err == nil {
+		if rows, err := h.Files.DB.Query(ctx, `SELECT s.id, s.kind, s.config, COALESCE((SELECT MIN(m.mount_point) FROM mounts m WHERE m.storage_id=s.id), ''), s.slm_only,
+			EXISTS(SELECT 1 FROM mounts WHERE storage_id=s.id) OR EXISTS(SELECT 1 FROM users WHERE home_storage_id=s.id)
+			OR EXISTS(SELECT 1 FROM group_folders WHERE storage_id=s.id) OR EXISTS(SELECT 1 FROM slm_policy_destinations WHERE storage_id=s.id)
+			OR EXISTS(SELECT 1 FROM slm_policies WHERE storage_id=s.id OR destination_storage_id=s.id)
+			OR EXISTS(SELECT 1 FROM slm_tiered WHERE storage_id=s.id)
+			OR EXISTS(SELECT 1 FROM slm_tier_drains WHERE state<>'done' AND (source_storage_id=s.id OR target_storage_id=s.id))
+			OR EXISTS(SELECT 1 FROM slm_source_migrations WHERE state<>'done' AND (source_storage_id=s.id OR target_storage_id=s.id))
+			FROM storages s ORDER BY s.id`); err == nil {
 			defer rows.Close()
 			for rows.Next() {
 				var id int64
 				var kind, raw, mount string
-				var slmOnly bool
-				if rows.Scan(&id, &kind, &raw, &mount, &slmOnly) != nil {
+				var slmOnly, used bool
+				if rows.Scan(&id, &kind, &raw, &mount, &slmOnly, &used) != nil {
 					continue
 				}
 				var c struct{ Root, Bucket, Endpoint string }
 				_ = json.Unmarshal([]byte(raw), &c)
 				name := c.Root
-				if kind == "s3" {
+				if c.Bucket != "" {
 					name = c.Bucket
 					if c.Endpoint != "" {
 						name += " @ " + c.Endpoint
@@ -221,7 +228,10 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 					name = "Storage #" + strconv.FormatInt(id, 10)
 				}
 				label := name + " · " + kind + " · storage #" + strconv.FormatInt(id, 10)
-				slmNames[id] = name
+				slmNames[id] = name // also of unused storages: old rows show their names
+				if !used {
+					continue
+				}
 				if !slmOnly && kind != "removed" {
 					slmSourceStorages = append(slmSourceStorages, slmStorageRow{ID: id, Label: label})
 				}
@@ -364,17 +374,27 @@ func (h *Handler) groupDelete(r *http.Request) error {
 	return h.Auth.Users.DeleteGroup(r.Context(), id)
 }
 
+// mountScope reads who sees a mount. A mount hidden from users has no scope fields on screen, so an empty name there must not block saving.
+func mountScope(r *http.Request) (kind, name string) {
+	kind, name = r.FormValue("scope"), r.FormValue("scope_name")
+	if r.FormValue("slm_only") != "" && (kind == "user" || kind == "group") && strings.TrimSpace(name) == "" {
+		return "all", ""
+	}
+	return kind, name
+}
+
 // mountCreate adds a local or S3 mount; with "scan" ticked it reads the whole tree right away (count returned, else -1).
 func (h *Handler) mountCreate(r *http.Request) (int, error) {
 	var err error
+	scope, scopeName := mountScope(r)
 	if r.FormValue("kind") == "s3" {
 		err = h.FS.AddS3Mount(r.Context(), r.FormValue("point"), vfs.S3Mount{
 			Endpoint: strings.TrimSpace(r.FormValue("endpoint")), Bucket: strings.TrimSpace(r.FormValue("bucket")), Prefix: r.FormValue("prefix"),
 			AccessKey: r.FormValue("access_key"), SecretKey: r.FormValue("secret_key"), Region: r.FormValue("region"),
 			UseSSL: r.FormValue("use_ssl") != "", PathStyle: r.FormValue("path_style") != "",
-		}, r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
+		}, scope, scopeName, r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
 	} else {
-		err = h.FS.AddMount(r.Context(), r.FormValue("point"), r.FormValue("root"), r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
+		err = h.FS.AddMount(r.Context(), r.FormValue("point"), r.FormValue("root"), scope, scopeName, r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
 	}
 	if err != nil || r.FormValue("scan") == "" {
 		return -1, err
@@ -443,7 +463,8 @@ func (h *Handler) mountUpdate(r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return h.FS.UpdateMount(r.Context(), id, r.FormValue("point"), r.FormValue("path"), r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
+	scope, scopeName := mountScope(r)
+	return h.FS.UpdateMount(r.Context(), id, r.FormValue("point"), r.FormValue("path"), scope, scopeName, r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
 }
 
 // mountKeys changes the credentials of an S3 mount; an empty field keeps the stored key.

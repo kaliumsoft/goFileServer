@@ -53,7 +53,7 @@ func StartTierSourceMigration(ctx context.Context, d *db.DB, policyID, revision 
 	if targetID == p.StorageID {
 		return SourceMigration{}, errors.New("source and next tier must use different storages")
 	}
-	if err := d.QueryRow(ctx, `SELECT kind,config FROM storages WHERE id=? AND slm_only`, targetID).Scan(&targetKind, &targetConfig); err != nil {
+	if err := d.QueryRow(ctx, `SELECT kind,config FROM storages WHERE id=? AND slm_only AND kind<>'removed'`, targetID).Scan(&targetKind, &targetConfig); err != nil {
 		return SourceMigration{}, err
 	}
 	if sourceKind != "local" && sourceKind != "s3" || targetKind != "local" && targetKind != "s3" {
