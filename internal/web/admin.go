@@ -374,17 +374,27 @@ func (h *Handler) groupDelete(r *http.Request) error {
 	return h.Auth.Users.DeleteGroup(r.Context(), id)
 }
 
+// mountScope reads who sees a mount. A mount hidden from users has no scope fields on screen, so an empty name there must not block saving.
+func mountScope(r *http.Request) (kind, name string) {
+	kind, name = r.FormValue("scope"), r.FormValue("scope_name")
+	if r.FormValue("slm_only") != "" && (kind == "user" || kind == "group") && strings.TrimSpace(name) == "" {
+		return "all", ""
+	}
+	return kind, name
+}
+
 // mountCreate adds a local or S3 mount; with "scan" ticked it reads the whole tree right away (count returned, else -1).
 func (h *Handler) mountCreate(r *http.Request) (int, error) {
 	var err error
+	scope, scopeName := mountScope(r)
 	if r.FormValue("kind") == "s3" {
 		err = h.FS.AddS3Mount(r.Context(), r.FormValue("point"), vfs.S3Mount{
 			Endpoint: strings.TrimSpace(r.FormValue("endpoint")), Bucket: strings.TrimSpace(r.FormValue("bucket")), Prefix: r.FormValue("prefix"),
 			AccessKey: r.FormValue("access_key"), SecretKey: r.FormValue("secret_key"), Region: r.FormValue("region"),
 			UseSSL: r.FormValue("use_ssl") != "", PathStyle: r.FormValue("path_style") != "",
-		}, r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
+		}, scope, scopeName, r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
 	} else {
-		err = h.FS.AddMount(r.Context(), r.FormValue("point"), r.FormValue("root"), r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
+		err = h.FS.AddMount(r.Context(), r.FormValue("point"), r.FormValue("root"), scope, scopeName, r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
 	}
 	if err != nil || r.FormValue("scan") == "" {
 		return -1, err
@@ -453,7 +463,8 @@ func (h *Handler) mountUpdate(r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return h.FS.UpdateMount(r.Context(), id, r.FormValue("point"), r.FormValue("path"), r.FormValue("scope"), r.FormValue("scope_name"), r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
+	scope, scopeName := mountScope(r)
+	return h.FS.UpdateMount(r.Context(), id, r.FormValue("point"), r.FormValue("path"), scope, scopeName, r.FormValue("read_only") != "", r.FormValue("slm_only") != "")
 }
 
 // mountKeys changes the credentials of an S3 mount; an empty field keeps the stored key.
