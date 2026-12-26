@@ -356,7 +356,7 @@ func (s *Service) forgetKeysAfterChange(ctx context.Context) {
 }
 
 // unneededS3 matches the S3 storages whose keys nothing uses any more. Mirror copies must stay reachable, and so must
-// a version whose file is on another storage.
+// a version whose file is on another storage. An open multipart upload is aborted with the keys.
 const unneededS3 = `kind = 's3'
 	AND NOT EXISTS (SELECT 1 FROM mounts WHERE storage_id = storages.id)
 	AND NOT EXISTS (SELECT 1 FROM users WHERE home_storage_id = storages.id)
@@ -365,6 +365,7 @@ const unneededS3 = `kind = 's3'
 	AND NOT EXISTS (SELECT 1 FROM slm_policy_destinations WHERE storage_id = storages.id)
 	AND NOT EXISTS (SELECT 1 FROM slm_copies WHERE storage_id = storages.id)
 	AND NOT EXISTS (SELECT 1 FROM slm_jobs WHERE destination_id = storages.id AND state IN ('pending', 'running'))
+	AND NOT EXISTS (SELECT 1 FROM slm_job_uploads u JOIN slm_jobs j ON j.id = u.job_id WHERE j.destination_id = storages.id)
 	AND NOT EXISTS (SELECT 1 FROM file_operations WHERE src_storage_id = storages.id OR dst_storage_id = storages.id)
 	AND NOT EXISTS (SELECT 1 FROM versions v JOIN filecache f ON f.id = v.file_id WHERE v.storage_id = storages.id AND f.storage_id <> storages.id)`
 

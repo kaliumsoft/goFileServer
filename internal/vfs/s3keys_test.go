@@ -181,6 +181,19 @@ func TestForgetS3Keys(t *testing.T) {
 	check(dest.StorageID, true)
 	check(copied.StorageID, true)
 
+	// An open multipart upload of an ended job keeps the keys, to abort it.
+	uploading := add("Uploading")
+	var job int64
+	f.must(f.d.QueryRow(f.ctx, `INSERT INTO slm_jobs (dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run)
+		VALUES ('u', ?, 'copy', ?, 1, 'failed', 0) RETURNING id`, gen, uploading.StorageID).Scan(&job))
+	exec(`INSERT INTO slm_job_uploads (job_id, upload_id, part_size, created_at) VALUES (?, 'up', 1, 1)`, job)
+	f.must(f.s.DeleteMount(f.ctx, uploading.ID))
+	prune()
+	check(uploading.StorageID, false)
+	exec(`DELETE FROM slm_job_uploads`)
+	prune()
+	check(uploading.StorageID, true)
+
 	// Left behind by an earlier version, with history that must not be retried.
 	var left, file int64
 	f.must(f.d.QueryRow(f.ctx, `INSERT INTO storages (kind, config) VALUES ('s3', '{"Bucket":"bucket-left","AccessKey":"a","SecretKey":"b"}') RETURNING id`).Scan(&left))
