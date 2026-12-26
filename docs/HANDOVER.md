@@ -15,6 +15,7 @@ Branch `devel/v1.1.0` has a large round committed on 2026-12-23 after `2544909`,
 
 ## Current state
 
+- 2026-12-26, not deployed: On the admin Performance tab, copy jobs that ended with "source superseded" are now a warning with a count. They are no longer in the failed count or under Latest errors. Job states and stored data do not change. Test: `TestPerformanceTabSupersededJobsAreAWarning`.
 - 2026-12-26: a change to documentation only (`docs/` and root Markdown files) no longer runs the tests in CI. The required `test` check still reports success. `scripts/docs-only.sh` decides; releases and manual runs always test.
 - 2026-12-26, not deployed: `ncclone -version` (or `--version`) prints the version, commit, build time (UTC), Go version and platform, without reading a configuration.
 - 2026-12-25, not deployed: seventeen bugs from an audit are fixed. Each has a regression test, except the three in the web page scripts, which were checked in headless Chromium on 2026-12-26. The schema does not change.
