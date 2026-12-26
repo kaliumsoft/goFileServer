@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"runtime"
 	"runtime/debug"
 )
 
@@ -29,6 +31,13 @@ func buildInfo() (string, string) {
 		commit = "unknown"
 	}
 	return version, commit
+}
+
+// versionText is what ncclone -version prints.
+func versionText() string {
+	v, c := buildInfo()
+	return fmt.Sprintf("ncclone\nVersion: %s\nCommit: %s\nBuilt (UTC): %s\nGo and platform: %s %s/%s\n",
+		v, c, buildDate, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 }
 
 // versionHandler tells our own sync client what really runs here. Nextcloud clients see only ocs.Version.
