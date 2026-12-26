@@ -42,6 +42,8 @@ type Worker struct {
 	Queue  Queue
 	Files  *files.Service
 	Lease  time.Duration
+	// Parallel is how many copies to object stores are uploaded at once (0 = 1).
+	Parallel int
 	// CheckInterval is how often the background check runs (0 = 1h). RecheckAfter is the least time between two
 	// read-backs of one replica per storage kind, "" for all kinds; negative = never, 0 or left out = the default of
 	// recheck.
@@ -80,35 +82,115 @@ func (w Worker) Run(ctx context.Context, owner string) {
 	}
 }
 
-// drain runs ready jobs back to back. Copies are staged under one deferred-fsync batch and committed after the
-// batch is flushed. It stops at the first job error (the failed job already records its retry time) or when nothing is ready.
+// drain runs ready jobs back to back until nothing is ready or claiming fails. This goroutine claims; up to Parallel
+// copies to object stores run beside it and are committed one by one. Every other job runs alone. Local copies are
+// staged under one deferred-fsync batch and committed after the batch is flushed.
 func (w Worker) drain(ctx context.Context, owner string) {
 	w.claims = &claimCache{}
-	for ctx.Err() == nil {
-		batch := w.newCopyBatch(ctx)
-		more, err := w.fill(ctx, owner, batch)
-		if cerr := w.commitBatch(ctx, batch); err == nil {
-			err = cerr
-		}
-		if err != nil || !more {
+	batch := w.newCopyBatch(ctx)
+	type result struct {
+		job *Job
+		err error
+	}
+	results := make(chan result)
+	running := map[*Job]copyTarget{}
+	// A failed job already has a retry time. The other jobs of its destination wait for the next drain.
+	report := func(job *Job, err error) {
+		if err == nil {
 			return
 		}
+		slog.WarnContext(ctx, "mirror job failed; other destinations continue", "err", err)
+		if (job.Action == "copy" || job.Action == "tier") && !errors.Is(err, ErrStaleJob) {
+			w.claims.failed = append(w.claims.failed, job.DestinationID)
+		}
+	}
+	wait := func() {
+		r := <-results
+		delete(running, r.job)
+		report(r.job, r.err)
+	}
+	for ctx.Err() == nil {
+		// Wait for a free slot before claiming, so that a policy paused meanwhile gets no new copy.
+		if len(running) >= max(w.Parallel, 1) {
+			wait()
+			continue
+		}
+		h, err := w.next(ctx, owner, batch)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.WarnContext(ctx, "mirror job claim failed", "err", err)
+			}
+			break
+		}
+		if h == nil {
+			if len(running) == 0 {
+				break
+			}
+			wait()
+			continue
+		}
+		if h.job.Action == "copy" && w.objectStore(ctx, h.job.DestinationID) {
+			if target, err := w.target(ctx, h.job); err == nil {
+				// shortcut: a job that overlaps a running one holds back the jobs behind it; park it and claim on if
+				// mirrors with interleaved jobs upload too slowly.
+				for overlaps(running, target) {
+					wait()
+				}
+				running[h.job] = target
+				go func() { results <- result{h.job, w.run(ctx, h, batch)} }()
+				continue
+			}
+		}
+		for len(running) > 0 {
+			wait()
+		}
+		report(h.job, w.run(ctx, h, batch))
+		if len(batch.items) >= copyBatchSize {
+			if err := w.commitBatch(ctx, batch); err != nil {
+				slog.WarnContext(ctx, "mirror batch failed", "err", err)
+				break
+			}
+			batch = w.newCopyBatch(ctx)
+		}
+	}
+	for len(running) > 0 {
+		wait()
+	}
+	if err := w.commitBatch(ctx, batch); err != nil && ctx.Err() == nil {
+		slog.WarnContext(ctx, "mirror batch failed", "err", err)
 	}
 }
 
-// fill runs jobs into batch until nothing is ready (false), the batch is full (true) or a job errors.
-func (w Worker) fill(ctx context.Context, owner string, batch *copyBatch) (bool, error) {
-	for len(batch.items) < copyBatchSize {
-		ok, err := w.runNext(ctx, owner, batch)
-		if err != nil && ok {
-			slog.WarnContext(ctx, "mirror job failed; other destinations continue", "err", err)
-			continue
-		}
-		if err != nil || !ok {
-			return false, err
+// copyTarget is what two copies running at once must not share.
+type copyTarget struct {
+	destination, generation, source, file int64
+	key, path                             string
+}
+
+func (w Worker) target(ctx context.Context, job *Job) (copyTarget, error) {
+	t := copyTarget{destination: job.DestinationID, generation: job.GenerationID, key: job.ObjectKey}
+	err := w.Queue.DB.QueryRow(ctx, "SELECT COALESCE(source_storage_id,0), source_path, source_file_id FROM slm_generations WHERE id=?", job.GenerationID).
+		Scan(&t.source, &t.path, &t.file)
+	return t, err
+}
+
+func overlaps(running map[*Job]copyTarget, t copyTarget) bool {
+	for _, o := range running {
+		if o.destination == t.destination && o.key == t.key || o.generation == t.generation ||
+			o.source == t.source && o.path == t.path || t.file != 0 && o.file == t.file {
+			return true
 		}
 	}
-	return true, nil
+	return false
+}
+
+func (w Worker) objectStore(ctx context.Context, id int64) bool {
+	b, err := w.Files.Backend(ctx, id)
+	if err != nil {
+		return false // the job runs alone and records the error
+	}
+	_, local := files.Raw(b).(*storage.Local)
+	return !local
 }
 
 // CleanupAbandoned aborts multipart uploads owned by terminal, old jobs.
@@ -169,59 +251,123 @@ func (w Worker) RunOnce(ctx context.Context, owner string) (bool, error) {
 	if err := w.Queue.RepairQuarantined(ctx); err != nil {
 		return false, err
 	}
+	w.claims = &claimCache{}
 	batch := w.newCopyBatch(ctx)
-	ok, err := w.runNext(ctx, owner, batch)
+	h, err := w.next(ctx, owner, batch)
+	if err != nil || h == nil {
+		return false, err
+	}
+	err = w.run(ctx, h, batch)
 	if cerr := w.commitBatch(ctx, batch); err == nil {
 		err = cerr
 	}
-	return ok, err
+	return true, err
 }
 
-// runNext claims one ready job. Copies are staged into batch and committed later; other actions finish here.
-func (w Worker) runNext(ctx context.Context, owner string, batch *copyBatch) (bool, error) {
-	lease := w.Lease
-	if lease <= 0 {
-		lease = 10 * time.Minute
+// held is a claimed job whose lease is renewed until release.
+type held struct {
+	job *Job
+	// ctx is cancelled with errLeaseLost when the job is no longer ours. It carries the fsync batch of local copies.
+	ctx     context.Context
+	release func()
+}
+
+var errLeaseLost = errors.New("SLM job lease lost")
+
+func (w Worker) lease() time.Duration {
+	if w.Lease <= 0 {
+		return 10 * time.Minute
 	}
-	claims := w.claims
-	if claims == nil {
-		claims = &claimCache{}
-	}
-	job, err := w.Queue.claim(ctx, claims, owner, lease)
+	return w.Lease
+}
+
+// next claims one ready job, or returns nil.
+func (w Worker) next(ctx context.Context, owner string, batch *copyBatch) (*held, error) {
+	lease := w.lease()
+	job, err := w.Queue.claim(ctx, w.claims, owner, lease)
 	if err != nil || job == nil {
-		return false, err
+		return nil, err
 	}
+	hctx, cancel := context.WithCancelCause(batch.ctx)
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(max(lease/3, time.Millisecond))
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-hctx.Done():
+				return
+			case <-t.C:
+			}
+			ours, err := w.Queue.renew(hctx, job, lease)
+			if err != nil {
+				slog.WarnContext(hctx, "mirror job lease not renewed", "job_id", job.ID, "err", err)
+			} else if !ours {
+				cancel(errLeaseLost)
+				return
+			}
+		}
+	}()
+	// release waits for the renewal to end, so that none runs beside Complete or Fail. It may be called twice.
+	return &held{job: job, ctx: hctx, release: sync.OnceFunc(func() { close(stop); <-done; cancel(nil) })}, nil
+}
+
+// lost reports, and logs, that another owner took the job: there is nothing to record for it.
+func lost(ctx context.Context, job *Job) bool {
+	if !errors.Is(context.Cause(ctx), errLeaseLost) {
+		return false
+	}
+	slog.WarnContext(ctx, "mirror job lease lost; its work is dropped", "job_id", job.ID)
+	return true
+}
+
+func retryAt(job *Job) time.Time { return time.Now().Add(time.Minute << min(job.Attempts-1, 6)) }
+
+// run does a claimed job. Copies to local storages are staged into batch and committed later; the rest finishes here.
+func (w Worker) run(ctx context.Context, h *held, batch *copyBatch) error {
+	job := h.job
 	ctx, span := otel.Tracer("ncclone/slm").Start(ctx, "slm.job", trace.WithAttributes(attribute.String("slm.action", job.Action)))
 	defer span.End()
-	retryAt := func() time.Time { return time.Now().Add(time.Minute << min(job.Attempts-1, 6)) }
-	if job.Action == "delete" || job.Action == "break" {
-		if err := w.delete(ctx, job); err != nil {
-			if failErr := w.failJob(ctx, job, retryAt(), err); failErr != nil {
-				return true, errors.Join(err, failErr)
-			}
-			return true, err
+	if job.Action == "copy" || job.Action == "tier" {
+		if !w.objectStore(ctx, job.DestinationID) {
+			return w.stage(ctx, h, batch)
 		}
-		if err := w.Queue.Complete(ctx, job); err != nil {
-			return true, err
+		// An upload takes long and needs no fsync: record it as soon as it is verified.
+		one := w.newCopyBatch(ctx)
+		err := w.stage(ctx, h, one)
+		if cerr := w.commitBatch(ctx, one); err == nil {
+			err = cerr
 		}
-		if job.Action == "break" {
-			return true, nil
-		}
-		return true, FinishMirrorDeletion(ctx, w.Queue.DB, job.PolicyID)
+		return err
 	}
-	if job.Action != "copy" && job.Action != "tier" {
+	defer h.release()
+	if job.Action != "delete" && job.Action != "break" {
 		err := fmt.Errorf("unsupported SLM action %q", job.Action)
 		slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
-		return true, w.failJob(ctx, job, retryAt(), err)
+		h.release()
+		return w.failJob(ctx, job, retryAt(job), err)
 	}
-	err = w.stage(ctx, job, batch)
+	err := w.delete(trace.ContextWithSpan(h.ctx, span), job)
+	h.release()
 	if err != nil {
-		// Other destinations are not held up by this one: its failed job already has a retry time.
-		if w.claims != nil { // RunOnce has no drain to skip the destination in
-			w.claims.failed = append(w.claims.failed, job.DestinationID)
+		if lost(h.ctx, job) {
+			return nil
 		}
+		if failErr := w.failJob(ctx, job, retryAt(job), err); failErr != nil {
+			return errors.Join(err, failErr)
+		}
+		return err
 	}
-	return true, err
+	if err := w.Queue.Complete(ctx, job); err != nil {
+		return err
+	}
+	if job.Action == "break" {
+		return nil
+	}
+	return FinishMirrorDeletion(ctx, w.Queue.DB, job.PolicyID)
 }
 
 func (w Worker) delete(ctx context.Context, job *Job) error {
@@ -307,8 +453,8 @@ type copyBatch struct {
 }
 
 type batchItem struct {
-	job *Job
-	st  copyState
+	*held
+	st copyState
 }
 
 // copyState is a copy that is written and verified, waiting for its commit.
@@ -334,12 +480,28 @@ func (w Worker) newCopyBatch(ctx context.Context) *copyBatch {
 }
 
 // stage writes a copy with its fsync deferred into batch. commitBatch records it once the batch is flushed.
-func (w Worker) stage(ctx context.Context, job *Job, batch *copyBatch) error {
-	st, err := w.copyStage(batch.ctx, job)
+func (w Worker) stage(ctx context.Context, h *held, batch *copyBatch) error {
+	job := h.job
+	// The job may have waited for others: a copy whose policy was paused meanwhile does not start.
+	if job.Action == "copy" && job.PolicyID != 0 {
+		var wanted bool
+		err := w.Queue.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1`+mirrorTarget+`
+			WHERE j.id=? AND p.enabled AND `+currentTarget+`)`, job.ID).Scan(&wanted)
+		if err == nil && !wanted {
+			h.release()
+			return w.Queue.updateClaim(ctx, job, StatePending, "")
+		}
+		// An error is left to the copy and its commit, which checks again.
+	}
+	st, err := w.copyStage(h.ctx, job)
 	if err != nil {
+		h.release()
+		if lost(h.ctx, job) {
+			return nil
+		}
 		return w.failCopy(ctx, job, err)
 	}
-	batch.items = append(batch.items, batchItem{job: job, st: st})
+	batch.items = append(batch.items, batchItem{held: h, st: st})
 	return nil
 }
 
@@ -350,13 +512,17 @@ func (w Worker) commitBatch(ctx context.Context, batch *copyBatch) error {
 	for _, it := range batch.items {
 		err := flushErr
 		if err == nil {
-			err = w.commit(ctx, it.job, it.st)
+			err = w.commit(it.ctx, it.job, it.st)
 		}
+		it.release()
 		if err == nil {
 			slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", it.job.Action), attribute.String("result", "done")))
 			if err = w.Queue.Complete(ctx, it.job); err != nil {
 				first = errors.Join(first, err)
 			}
+			continue
+		}
+		if lost(it.ctx, it.job) {
 			continue
 		}
 		if err = w.failCopy(ctx, it.job, err); err != nil {
@@ -373,7 +539,7 @@ func (w Worker) failCopy(ctx context.Context, job *Job, err error) error {
 		return w.Queue.updateClaim(ctx, job, StateFailed, err.Error())
 	}
 	slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
-	if failErr := w.failJob(ctx, job, time.Now().Add(time.Minute<<min(job.Attempts-1, 6)), err); failErr != nil {
+	if failErr := w.failJob(ctx, job, retryAt(job), err); failErr != nil {
 		return errors.Join(err, failErr)
 	}
 	return err
@@ -726,7 +892,8 @@ func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 		})
 	}
 	// A staged copy of a tree key is never published; removing it cannot touch a verified copy.
-	if st.reused == nil && (errors.Is(err, errSuperseded) || errors.Is(err, ErrStaleJob) && st.written != job.ObjectKey) {
+	// The staged object is named after the job: once another owner claimed it, the object is theirs.
+	if st.reused == nil && (errors.Is(err, errSuperseded) || errors.Is(err, ErrStaleJob) && st.written != job.ObjectKey) && !takenOver(ctx, w.Queue.DB, job) {
 		if cleanupErr := st.dst.Remove(ctx, st.written); cleanupErr != nil {
 			return cleanupErr
 		}

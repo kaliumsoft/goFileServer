@@ -143,6 +143,7 @@ telemetry:
 slm:
   time_scale: 1                            # test only: 288 makes one policy day five minutes (env NCCLONE_SLM_TIME_SCALE)
   check_interval: 1h                       # how often the background mirror check runs
+  parallel: 4                              # copies uploaded to object stores at once, 1 to 32
   recheck_after:                           # least time between two read-backs of one replica, per storage kind
     s3: 365d                               # left out: 365d
     local: 30d                             # left out: 24h
@@ -156,7 +157,7 @@ SLM adds `ncclone.slm.jobs` with `action` (`copy` or `tier`) and `result` (`done
 
 ### Continuous mirror policies
 
-Enable `slm.worker: true`, choose one or more distinct SLM-only storages and approve a mirror preview. The worker is off by default; while it is off, Admin > Storage lifecycle shows a warning, and jobs only wait. A storage that holds mirror copies cannot be opened to users until you choose **Break and keep mirrored files**. Each destination has its own optional prefix. Approval covers future matching files for that revision. Saving an edit requires another approval. Pausing suspends new copy claims. Migration 028 preserves existing approvals and maps each legacy mirror to one required destination with a minimum of one.
+Enable `slm.worker: true`, choose one or more distinct SLM-only storages and approve a mirror preview. The worker is off by default; while it is off, Admin > Storage lifecycle shows a warning, and jobs only wait. A storage that holds mirror copies cannot be opened to users until you choose **Break and keep mirrored files**. Each destination has its own optional prefix. Approval covers future matching files for that revision. Saving an edit requires another approval. Pausing suspends new copy claims. The worker uploads up to `slm.parallel` copies (default 4) to object stores at once, and each upload holds one 16 MiB part in memory. Deletes, tier jobs and copies to local storages run one at a time. Migration 028 preserves existing approvals and maps each legacy mirror to one required destination with a minimum of one.
 
 All destinations receive a copy of the same file version. Required copies run first, then secondary, then optional. Within each role, lower priority numbers run first. Reads and recovery prefer the configured order. A file meets the protection target when every required destination and at least the minimum number of distinct destinations hold verified copies of its current version. Optional copies count. The source and older versions do not count. Check physical independence yourself, since different mounts may share a disk or bucket.
 

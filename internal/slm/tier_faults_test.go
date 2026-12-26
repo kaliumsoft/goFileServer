@@ -846,8 +846,14 @@ func TestTierCopyOvertaken(t *testing.T) {
 				t.Fatal(err)
 			}
 			batch := f.w.newCopyBatch(f.ctx)
-			if ok, err := f.w.runNext(f.ctx, "slow", batch); !ok || err != nil {
-				t.Fatalf("copy: %v, %v", ok, err)
+			slow := f.w
+			slow.claims = &claimCache{}
+			h, err := slow.next(f.ctx, "slow", batch)
+			if err != nil || h == nil {
+				t.Fatalf("claim: %v, %v", h, err)
+			}
+			if err := slow.run(f.ctx, h, batch); err != nil {
+				t.Fatal(err)
 			}
 			body, home := overtake(t, f)
 			if err := f.w.commitBatch(f.ctx, batch); err != nil {
