@@ -101,7 +101,7 @@ func TestAccountPasswordSharesLoginThrottle(t *testing.T) {
 			if w.Code != http.StatusTooManyRequests {
 				t.Fatalf("throttled password change: %d, want 429", w.Code)
 			}
-			if _, ok := e.users.CheckPassword(ctx, "alice", "browser-password"); !ok {
+			if _, ok, _ := e.users.CheckPassword(ctx, "alice", "browser-password"); !ok {
 				t.Fatal("throttled request changed the password")
 			}
 			w = e.request("POST", "/login", form("username", "alice", "password", "browser-password"), false)
@@ -134,7 +134,7 @@ func TestPasswordChangeReportsSessionRevocationFailure(t *testing.T) {
 		!strings.Contains(w.Body.String(), "could not be signed out") || strings.Contains(w.Body.String(), "Other browsers were signed out") {
 		t.Fatalf("false revocation result: %d %s", w.Code, w.Body)
 	}
-	if _, ok := e.users.CheckPassword(ctx, "alice", "new-account-password"); !ok {
+	if _, ok, _ := e.users.CheckPassword(ctx, "alice", "new-account-password"); !ok {
 		t.Fatal("new password should be active despite revocation failure")
 	}
 	if w := e.request("GET", "/account", nil, true); w.Code != http.StatusOK {

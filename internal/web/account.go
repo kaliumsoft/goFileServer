@@ -110,7 +110,13 @@ func (h *Handler) accountPassword(w http.ResponseWriter, r *http.Request) {
 		h.renderAccount(w, r, id, "Too many failed attempts. Try again later.", false, http.StatusTooManyRequests)
 		return
 	}
-	if _, ok := h.Auth.Users.CheckPassword(r.Context(), id.User.Username, r.FormValue("current")); !ok {
+	_, ok, err := h.Auth.Users.CheckPassword(r.Context(), id.User.Username, r.FormValue("current"))
+	if err != nil {
+		slog.WarnContext(r.Context(), "password change check failed", "err", err)
+		h.renderAccount(w, r, id, "The password could not be checked. Try again.", false, http.StatusServiceUnavailable)
+		return
+	}
+	if !ok {
 		h.Auth.Fail(r, id.User.Username)
 		logs.AuthEvent(r.Context(), slog.LevelWarn, "password change refused: wrong current password", id.User.Username)
 		h.renderAccount(w, r, id, "Current password is wrong, or this account signs in with SSO and has no password.", false, http.StatusBadRequest)

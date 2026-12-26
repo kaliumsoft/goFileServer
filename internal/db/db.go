@@ -5,6 +5,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"embed"
 	"errors"
 	"fmt"
@@ -16,7 +17,8 @@ import (
 	"time"
 
 	"github.com/XSAM/otelsql"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 	"go.opentelemetry.io/otel/attribute"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -73,7 +75,8 @@ func Open(driver, dsn string) (*DB, error) {
 		}
 		return nil, err
 	}
-	// Go keeps only 2 idle; no SetMaxOpenConns, as vfs.roots queries while holding a connection and could wait forever.
+	// Go keeps only 2 idle. No SetMaxOpenConns: vfs.roots queries while holding a connection and could wait forever.
+	// When PostgreSQL has no free slot, waitConnector waits for one instead, for a limited time.
 	raw.SetMaxIdleConns(16)
 	return &DB{DB: raw, PG: driver == "postgres"}, nil
 }
@@ -81,10 +84,19 @@ func Open(driver, dsn string) (*DB, error) {
 // traced opens the database through otelsql: every query becomes a span and the pool reports db.client metrics.
 // It costs next to nothing while no OpenTelemetry exporter is configured. Statements are recorded with their '?'
 // placeholders and no argument values, so no user data reaches the traces.
-func traced(driver, dsn string) (*sql.DB, error) {
-	system := map[string]string{"sqlite": "sqlite", "pgx": "postgresql"}[driver]
+func traced(name, dsn string) (*sql.DB, error) {
+	system := map[string]string{"sqlite": "sqlite", "pgx": "postgresql"}[name]
 	attrs := otelsql.WithAttributes(attribute.String("db.system", system))
-	raw, err := otelsql.Open(driver, dsn, attrs)
+	var raw *sql.DB
+	var err error
+	if name == "pgx" {
+		var c driver.Connector
+		if c, err = stdlib.GetDefaultDriver().(driver.DriverContext).OpenConnector(dsn); err == nil {
+			raw = otelsql.OpenDB(waitConnector{c}, attrs)
+		}
+	} else {
+		raw, err = otelsql.Open(name, dsn, attrs)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -93,6 +105,28 @@ func traced(driver, dsn string) (*sql.DB, error) {
 		return nil, err
 	}
 	return raw, nil
+}
+
+// connectWait is how long a new connection waits for a free PostgreSQL slot.
+const connectWait = 5 * time.Second
+
+// waitConnector retries a connection PostgreSQL refused with "too many clients already" (53300).
+type waitConnector struct{ driver.Connector }
+
+func (c waitConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	deadline := time.Now().Add(connectWait)
+	for pause := 20 * time.Millisecond; ; pause = min(2*pause, 250*time.Millisecond) {
+		conn, err := c.Connector.Connect(ctx)
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "53300" || time.Until(deadline) < pause {
+			return conn, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errors.Join(ctx.Err(), err)
+		case <-time.After(pause):
+		}
+	}
 }
 
 // rebind turns ? into $1, $2… for Postgres. Queries never contain literal '?'.

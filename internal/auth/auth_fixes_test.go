@@ -85,3 +85,46 @@ func mustID(t *testing.T, us *users.Service, name string) int64 {
 	}
 	return u.ID
 }
+
+// A database that cannot be asked is not a wrong password: no 401 and no counted failure.
+func TestDatabaseErrorIsNotAFailedLogin(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := files.New(ctx, d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(fs.Close)
+	us := &users.Service{DB: d, Files: fs}
+	if _, err := us.Create(ctx, "alice", "", "", "test-password-123", false); err != nil {
+		t.Fatal(err)
+	}
+	app, err := us.NewAppPassword(ctx, mustID(t, us, "alice"), "desktop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &Auth{Users: us, KV: kv.New(d)}
+	check := func(table, password string) {
+		t.Helper()
+		if _, err := d.Exec(ctx, `ALTER TABLE `+table+` RENAME TO gone`); err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("GET", "/", nil)
+		r.SetBasicAuth("alice", password)
+		if _, err := a.Authenticate(r); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("without %s: %v, want ErrUnavailable", table, err)
+		}
+		if n, err := a.counted(ctx, AccountKey("alice")); err != nil || n != 0 {
+			t.Fatalf("without %s: %d failures counted, %v", table, n, err)
+		}
+		if _, err := d.Exec(ctx, `ALTER TABLE gone RENAME TO `+table); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("app_passwords", app)
+	check("users", app)
+	check("users", "test-password-123")
+}

@@ -35,7 +35,7 @@ func TestUserAppPasswordCLI(t *testing.T) {
 	if len(tok) < 32 {
 		t.Fatalf("printed %q", tok)
 	}
-	if _, ok := us.CheckAppPassword(ctx, "bob", tok); !ok {
+	if _, ok, _ := us.CheckAppPassword(ctx, "bob", tok); !ok {
 		t.Fatal("printed app password does not log in")
 	}
 	if err := userRun(ctx, us, []string{"apppassword", "nobody"}, strings.NewReader(""), &out); err == nil {

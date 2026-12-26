@@ -652,7 +652,7 @@ func TestAccountPasswordAndQuotaBar(t *testing.T) {
 			t.Errorf("password change %v: got %d want %d", c.kv, w.Code, c.want)
 		}
 	}
-	if _, ok := e.users.CheckPassword(ctx, "alice", "another-long-pass"); !ok {
+	if _, ok, _ := e.users.CheckPassword(ctx, "alice", "another-long-pass"); !ok {
 		t.Fatal("new password not active")
 	}
 	if w := e.request("GET", "/account", nil, false); w.Code != http.StatusSeeOther {
@@ -727,7 +727,7 @@ func TestAccountAppPasswords(t *testing.T) {
 	if w := e.request("POST", "/account/apppasswords/"+ids[0][1]+"/revoke", form(), true); w.Code != http.StatusSeeOther {
 		t.Fatalf("revoke own: %d", w.Code)
 	}
-	if _, ok := e.users.CheckAppPassword(ctx, "alice", mine); ok {
+	if _, ok, _ := e.users.CheckAppPassword(ctx, "alice", mine); ok {
 		t.Fatal("revoked token still works")
 	}
 }
@@ -755,10 +755,10 @@ func TestAccountCreatesOwnAppPassword(t *testing.T) {
 		!strings.Contains(w.Body.String(), "<td>laptop</td>") {
 		t.Fatalf("created page: %s", w.Body)
 	}
-	if u, ok := e.users.CheckAppPassword(ctx, "alice", tok); !ok || u.ID != e.user.ID {
+	if u, ok, _ := e.users.CheckAppPassword(ctx, "alice", tok); !ok || u.ID != e.user.ID {
 		t.Fatal("shown token does not sign in as its creator")
 	}
-	if _, ok := e.users.CheckAppPassword(ctx, "mallory", tok); ok {
+	if _, ok, _ := e.users.CheckAppPassword(ctx, "mallory", tok); ok {
 		t.Fatal("token signs in as another user")
 	}
 	page := e.request("GET", "/account?tab=apps", nil, true).Body.String()
@@ -1546,7 +1546,7 @@ func TestRevokeAccessSignsOutEverywhere(t *testing.T) {
 	if w := e.request("GET", "/", nil, true); w.Code == http.StatusOK {
 		t.Fatal("browser session survived the reset")
 	}
-	if _, ok := e.users.CheckAppPassword(ctx, "alice", tok); ok {
+	if _, ok, _ := e.users.CheckAppPassword(ctx, "alice", tok); ok {
 		t.Fatal("app password survived the reset")
 	}
 }
@@ -1649,5 +1649,50 @@ func TestAdminUserSaveIsNotHalfDone(t *testing.T) {
 	}
 	if groups, err := e.users.Memberships(ctx, carol.ID); err != nil || len(groups) != 1 || groups[0].ID != g.ID {
 		t.Fatalf("groups not saved: %+v, %v", groups, err)
+	}
+}
+
+func TestTrashPages(t *testing.T) {
+	e := browserServer(t, "")
+	ctx := context.Background()
+	if _, _, err := e.web.FS.Put(ctx, e.user, "old.txt", strings.NewReader("x"), 1, 0, "", vfsNoCond); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.web.FS.Delete(ctx, e.user, "old.txt", vfsNoCond); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.files.DB.Exec(ctx, `UPDATE trash SET deleted_at = 1`); err != nil {
+		t.Fatal(err)
+	}
+	items, err := e.web.FS.TrashItems(ctx, e.user)
+	if err != nil || len(items) != 1 {
+		t.Fatal(items, err)
+	}
+	for i := range pageSize + 4 {
+		name := fmt.Sprintf("f%d", i)
+		if _, err := e.files.DB.Exec(ctx, `INSERT INTO trash (owner_id, root_file_id, storage_id, blob_path, original_path, view_path, is_dir, size, deleted_at)
+			SELECT owner_id, root_file_id, storage_id, ?, ?, ?, is_dir, size, 2 FROM trash WHERE id = ?`, ".ncc/trash/"+name, name, name, items[0].ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page := func(query string, rows int) string {
+		t.Helper()
+		body := e.request("GET", "/trash"+query, nil, true).Body.String()
+		if n := strings.Count(body, `/restore">`); n != rows {
+			t.Fatalf("%q: %d rows, want %d", query, n, rows)
+		}
+		if n := strings.Count(body, `class="pager"`); n != 2 {
+			t.Fatalf("%q: %d pagers", query, n)
+		}
+		return body
+	}
+	page("", pageSize)
+	page("?page=2", 5)
+	if p := page("?page=99", 5); !strings.Contains(p, `name="page" value="2"`) {
+		t.Fatal("page 99 is not the last page")
+	}
+	w := e.request("POST", fmt.Sprintf("/trash/%d/restore", items[0].ID), form("page", "2"), true)
+	if loc := w.Header().Get("Location"); w.Code != http.StatusSeeOther || loc != "/trash?m=Restored.&page=2" {
+		t.Fatalf("restore: %d %s", w.Code, loc)
 	}
 }

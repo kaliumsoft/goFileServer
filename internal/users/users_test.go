@@ -52,7 +52,7 @@ func TestLastLocalAdministratorCannotBeDisabledOrDemoted(t *testing.T) {
 	if err != nil || got.IsAdmin || got.LocalAdmin || !got.Disabled || got.Quota != 123 {
 		t.Fatalf("updated user: %+v, %v", got, err)
 	}
-	if _, ok := s.CheckPassword(ctx, admin.Username, "test-password-123"); ok {
+	if _, ok, _ := s.CheckPassword(ctx, admin.Username, "test-password-123"); ok {
 		t.Fatal("disabled account authenticated")
 	}
 	if err := s.Update(ctx, other.ID, "Other", "", true, false, -2); !errors.Is(err, ErrInvalid) {
@@ -195,7 +195,7 @@ func TestLocalAccountNamesAndPasswordsRemainSafe(t *testing.T) {
 	if _, err := s.Create(ctx, "alice", "", "", "", false); !errors.Is(err, ErrExists) {
 		t.Fatalf("case-folded home collision: %v", err)
 	}
-	if found, ok := s.CheckPassword(ctx, "ALICE", "test-password-123"); !ok || found.ID != u.ID {
+	if found, ok, _ := s.CheckPassword(ctx, "ALICE", "test-password-123"); !ok || found.ID != u.ID {
 		t.Fatal("case-insensitive local login failed")
 	}
 	if err := s.SetPassword(ctx, u.ID, "short"); !errors.Is(err, ErrWeakPassword) {

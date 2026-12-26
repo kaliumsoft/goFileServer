@@ -123,11 +123,11 @@ func (s *Service) lockStorage(ctx context.Context, sid int64) (func(), error) {
 }
 
 // lockKeys returns the storage path each view path stands for. A path that does not exist yet counts as its
-// nearest existing folder plus the missing names.
-func (s *Service) lockKeys(ctx context.Context, u *users.User, paths ...string) ([]pathLock, error) {
+// nearest existing folder plus the missing names. It also returns the roots it read.
+func (s *Service) lockKeys(ctx context.Context, u *users.User, paths ...string) ([]pathLock, []root, error) {
 	roots, err := s.roots(ctx, u)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var out []pathLock
 	for _, p := range paths {
@@ -140,44 +140,51 @@ func (s *Service) lockKeys(ctx context.Context, u *users.User, paths ...string) 
 				break
 			}
 			if q == "" {
-				return nil, err
+				return nil, nil, err
 			}
 			q = parent(q)
 		}
 	}
-	return out, nil
+	return out, roots, nil
+}
+
+// lockedRoots are the roots read while the path locks were held, and the user they were read for.
+type lockedRoots struct {
+	user  *users.User
+	roots []root
 }
 
 // lockPaths locks the files behind the view paths (and everything below them). The keys are found first without a
 // lock, then locked, then found again: if a move or mount change shifted them in between, it starts over.
 func (s *Service) lockPaths(ctx context.Context, u *users.User, paths ...string) (func(), error) {
-	return s.acquirePaths(ctx, u, true, paths...)
+	unlock, _, err := s.acquirePaths(ctx, u, true, paths...)
+	return unlock, err
 }
 
-func (s *Service) acquirePaths(ctx context.Context, u *users.User, wait bool, paths ...string) (func(), error) {
+func (s *Service) acquirePaths(ctx context.Context, u *users.User, wait bool, paths ...string) (func(), *lockedRoots, error) {
 	u, err := s.principal(ctx, u)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for try := 0; try < 4; try++ {
-		ls, err := s.lockKeys(ctx, u, paths...)
+		ls, _, err := s.lockKeys(ctx, u, paths...)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		unlock, err := s.locks.acquire(ctx, ls, wait)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		again, err := s.lockKeys(ctx, u, paths...)
+		again, roots, err := s.lockKeys(ctx, u, paths...)
 		if err == nil && slices.Equal(ls, again) {
-			return unlock, nil
+			return unlock, &lockedRoots{u, roots}, nil
 		}
 		unlock()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return nil, errBusy
+	return nil, nil, errBusy
 }
 
 // lockFile locks the storage of the file with this ID.
