@@ -9,6 +9,10 @@ Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git
 
 ## Current state
 
+### Superseded copy jobs are a warning (not released, not deployed)
+
+On the admin Performance tab, copy jobs that ended with "source superseded" are now a warning with a count. They are no longer in the failed count or under Latest errors. Job states and stored data do not change. Test: `TestPerformanceTabSupersededJobsAreAWarning`.
+
 ### Data safety fixes taken from 1.1 (for 1.0.5, not released, not deployed)
 
 Fixes from the 1.1 line are now in 1.0. The numbers are the pull requests of 1.1; fixes without a number have none yet. There is no database change.

@@ -283,7 +283,10 @@ func (w Worker) keepLastCopy(ctx context.Context, dst storage.Backend, job *Job)
 	return fmt.Errorf("copy not deleted, the original %q cannot be checked: %v", name, err)
 }
 
-var errSuperseded = errors.New("source superseded")
+// SupersededMessage is the stored error of a job dropped because its source changed or was deleted.
+const SupersededMessage = "source superseded"
+
+var errSuperseded = errors.New(SupersededMessage)
 
 // copyBatchSize is how many staged copies share one fsync flush.
 const copyBatchSize = 64
