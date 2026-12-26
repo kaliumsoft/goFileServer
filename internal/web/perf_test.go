@@ -2,9 +2,12 @@ package web
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,6 +21,9 @@ func TestPerformanceTab(t *testing.T) {
 	}
 	if w := e.request("POST", "/cloud/admin/perf/jobs/1/ack", nil, true); w.Code != http.StatusForbidden {
 		t.Fatalf("non-admin acknowledgement: %d", w.Code)
+	}
+	if w := e.request("POST", "/cloud/admin/perf/ack-all", nil, true); w.Code != http.StatusForbidden {
+		t.Fatalf("non-admin acknowledge all: %d", w.Code)
 	}
 	if _, err := e.files.DB.Exec(t.Context(), `UPDATE users SET is_admin = TRUE`); err != nil {
 		t.Fatal(err)
@@ -107,5 +113,103 @@ func TestPerformanceTab(t *testing.T) {
 	}
 	if ack(m).Code != http.StatusBadRequest || !strings.Contains(page(), "storage 93:") {
 		t.Fatal("stale acknowledgement hid retry or changed history")
+	}
+
+	if strings.Contains(page(), "Acknowledge all") {
+		t.Error("acknowledge all offered for a single error")
+	}
+	if _, err := e.files.DB.Exec(t.Context(), `DELETE FROM slm_job_error_ack`); err != nil {
+		t.Fatal(err)
+	}
+	fingerprints := regexp.MustCompile(`name="failure" value="([a-f0-9]+)"`)
+	shown := func(html string) url.Values {
+		v := url.Values{}
+		for _, m := range fingerprints.FindAllStringSubmatch(html, -1) {
+			v.Add("failure", m[1])
+		}
+		return v
+	}
+	ackAll := func(v url.Values) string {
+		w := e.request("POST", "/cloud/admin/perf/ack-all", strings.NewReader(v.Encode()), true)
+		if w.Code != http.StatusOK {
+			t.Fatalf("acknowledge all: %d %s", w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	bulk := regexp.MustCompile(`(?s)action="/cloud/admin/perf/ack-all".*?Acknowledge all</button>`).FindString(page())
+	old := shown(bulk)
+	if len(old["failure"]) != 2 {
+		t.Fatalf("acknowledge all form: %q", bulk)
+	}
+	if _, err := e.files.DB.Exec(t.Context(), `UPDATE slm_jobs SET attempts=attempts+1 WHERE dedupe_key='p'`); err != nil {
+		t.Fatal(err)
+	}
+	left := ackAll(old)
+	if strings.Contains(left, "disk full") || !strings.Contains(left, "storage 93:") {
+		t.Fatalf("acknowledge all with a changed error: %s", left)
+	}
+	if body := ackAll(shown(left)); body != "" {
+		t.Fatalf("errors left after acknowledge all: %s", body)
+	}
+	var jobs int
+	if err := e.files.DB.QueryRow(t.Context(), `SELECT COUNT(*) FROM slm_jobs`).Scan(&jobs); err != nil || jobs != 4 {
+		t.Fatalf("job history changed: %d %v", jobs, err)
+	}
+}
+
+func TestPerformanceLatestErrors(t *testing.T) {
+	e := browserServer(t, "/cloud")
+	exec := func(q string, args ...any) {
+		if _, err := e.files.DB.Exec(t.Context(), q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE users SET is_admin = TRUE`)
+	exec(`INSERT INTO storages (id, kind, config) VALUES (91, 'local', '{}')`)
+	exec(`INSERT INTO slm_generations (id, size, sha256, created_at, state, source_path) VALUES (900, 3000, '', 1, 'ready', 'big.bin')`)
+	job := func(key, message string, finished int) {
+		exec(`INSERT INTO slm_jobs (dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run, object_key, last_error, finished_at)
+			VALUES (?, 900, 'copy', 91, 1, 'failed', 0, ?, ?, ?)`, key, key, message, finished)
+	}
+	for i := 1; i <= 12; i++ {
+		job(fmt.Sprintf("e%d", i), fmt.Sprintf("real error %02d", i), 100+i)
+	}
+	for i := range 3 {
+		job(fmt.Sprintf("s%d", i), "source superseded", 200+i)
+	}
+
+	messages := regexp.MustCompile(`<p>big\.bin: ([^<]*)</p>`)
+	fingerprints := regexp.MustCompile(`(?s)action="/cloud/admin/perf/jobs/[0-9]+/ack"[^>]*>\s*<input type="hidden" name="failure" value="([a-f0-9]+)"`)
+	check := func(html string, newest, oldest int) {
+		t.Helper()
+		var got, want []string
+		for _, m := range messages.FindAllStringSubmatch(html, -1) {
+			got = append(got, m[1])
+		}
+		for i := newest; i >= oldest; i-- {
+			want = append(want, fmt.Sprintf("real error %02d", i))
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("latest errors: got %q, want %q", got, want)
+		}
+	}
+	ackShown := func(html string) string {
+		v := url.Values{}
+		for _, m := range fingerprints.FindAllStringSubmatch(html, -1) {
+			v.Add("failure", m[1])
+		}
+		w := e.request("POST", "/cloud/admin/perf/ack-all", strings.NewReader(v.Encode()), true)
+		if w.Code != http.StatusOK {
+			t.Fatalf("acknowledge all: %d %s", w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+
+	first := e.request("GET", "/cloud/admin/perf", nil, true).Body.String()
+	check(first, 12, 3)
+	older := ackShown(first)
+	check(older, 2, 1)
+	if body := ackShown(older); body != "" {
+		t.Fatalf("errors left: %s", body)
 	}
 }

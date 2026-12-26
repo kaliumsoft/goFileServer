@@ -561,7 +561,7 @@ document.querySelectorAll("form.slm-purge").forEach(function (form) {
   }, 5000);
 })();
 
-// Acknowledge one Performance error without navigating away from the list.
+// Acknowledge one or all shown Performance errors without navigating away from the list.
 (function () {
   document.addEventListener("submit", function (event) {
     const form = event.target.closest("form[data-ack-perf-error]");
@@ -582,7 +582,7 @@ document.querySelectorAll("form.slm-purge").forEach(function (form) {
       if (!response.ok) return response.text().then(function (message) { throw new Error(message); });
       return response.text();
     }).then(function (html) {
-      if (!html) return;
+      if (html === null) return; // "" means no errors are left
       const current = document.querySelector("[data-perf-errors]");
       const refreshed = new DOMParser().parseFromString(html, "text/html").querySelector("[data-perf-errors]");
       if (current && refreshed) current.replaceWith(refreshed);
