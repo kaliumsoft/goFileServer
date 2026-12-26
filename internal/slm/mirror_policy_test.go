@@ -3,6 +3,7 @@ package slm
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -252,6 +253,78 @@ func TestEnqueueApprovedPlanAcrossBatches(t *testing.T) {
 		}
 		if jobs != 10 || generations != 5 || shared != 5 {
 			t.Fatalf("jobs=%d generations=%d shared=%d, want 10, 5, 5", jobs, generations, shared)
+		}
+	}
+}
+
+// A removed storage cannot be opened, so a mirror must not queue copies from it.
+func TestRemovedStorageIsNoCandidate(t *testing.T) {
+	f := newMirrorFixture(t)
+	f.put(t, "a.txt", "hello", 10)
+	count := func() (n int) {
+		t.Helper()
+		if err := f.d.QueryRow(f.ctx, "SELECT COUNT(*) FROM ("+candidates+") c", 0, "", 0, 0, 0, "").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count(); n != 1 {
+		t.Fatalf("candidates before: %d", n)
+	}
+	if _, err := f.d.Exec(f.ctx, `UPDATE storages SET kind = 'removed' WHERE id = ?`, f.source); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("candidates of a removed storage: %d", n)
+	}
+}
+
+func TestRemovedStorageEndsOpenCopies(t *testing.T) {
+	f := newMirrorFixture(t)
+	f.put(t, "a.txt", "hello", 10)
+	f.put(t, "b.txt", "world", 10)
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", SourceScope: "any", DestinationID: f.destA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := mirrorTestEntries(f.ctx, f.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := CreatePlan(f.ctx, f.d, p, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ApprovePlan(f.ctx, f.d, plan.ID, p, entries, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnqueueApprovedPlan(f.ctx, f.d, plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`UPDATE slm_generations SET source_etag = '' WHERE source_path = 'b.txt'`,
+		`UPDATE storages SET kind = 'removed' WHERE id = ` + strconv.FormatInt(f.source, 10),
+	} {
+		if _, err := f.d.Exec(f.ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
+	for ok := true; ok; {
+		if ok, err = w.RunOnce(f.ctx, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	if err := f.d.QueryRow(f.ctx, `SELECT COUNT(*) FROM slm_jobs WHERE state = 'failed' AND last_error = ?`, SupersededMessage).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("superseded jobs: %d %v", n, err)
+	}
+	if _, err := f.d.Exec(f.ctx, `UPDATE storages SET kind = 'removed' WHERE id = ?`, f.destB); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"mirror", "tier"} {
+		if _, err := SavePolicy(f.ctx, f.d, Policy{Action: action, SourceScope: "any", DestinationID: f.destB}); err == nil {
+			t.Fatalf("a %s policy took a removed destination", action)
 		}
 	}
 }

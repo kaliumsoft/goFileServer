@@ -1060,7 +1060,7 @@ func (s *Service) Copy(ctx context.Context, u *users.User, src, dst string, over
 }
 
 func (s *Service) Scan(ctx context.Context) error {
-	rows, err := s.Files.DB.Query(ctx, `SELECT id FROM storages ORDER BY id`)
+	rows, err := s.Files.DB.Query(ctx, `SELECT id FROM storages WHERE kind <> 'removed' ORDER BY id`)
 	if err != nil {
 		return err
 	}
@@ -1117,5 +1117,10 @@ func (s *Service) Prune(ctx context.Context, versionAge, trashAge time.Duration)
 	// The files prune goes first and the activity cleanup can't block it; both errors are reported.
 	err := s.Files.Prune(ctx, versionAge, trashAge)
 	_, aerr := s.Files.DB.Exec(ctx, `DELETE FROM activity WHERE created_at < ?`, time.Now().Add(-activityKeepDays*24*time.Hour).Unix())
-	return errors.Join(err, aerr)
+	unlock, kerr := s.lock(ctx, metaLock)
+	if kerr == nil {
+		kerr = s.forgetKeys(ctx)
+		unlock()
+	}
+	return errors.Join(err, aerr, kerr)
 }

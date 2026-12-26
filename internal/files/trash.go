@@ -50,6 +50,9 @@ func (s *Service) Trash(ctx context.Context, e *Entry, ownerID int64, viewPath s
 
 const trashCols = `id, owner_id, root_file_id, storage_id, blob_path, original_path, view_path, is_dir, size, deleted_at`
 
+// onOpenStorage leaves out rows of a removed storage: its bucket cannot be reached without the keys.
+const onOpenStorage = `storage_id NOT IN (SELECT id FROM storages WHERE kind = 'removed')`
+
 func scanTrash(r scanner) (*TrashEntry, error) {
 	t := &TrashEntry{}
 	err := r.Scan(&t.ID, &t.OwnerID, &t.RootFileID, &t.StorageID, &t.BlobPath, &t.OriginalPath,
@@ -66,14 +69,14 @@ func (s *Service) trashByFile(ctx context.Context, ownerID, fileID int64) (*Tras
 
 // TrashItems lists the owner's deleted items plus every item deleted in the given storages (the shared trash of mounts).
 func (s *Service) TrashItems(ctx context.Context, ownerID int64, sharedStorages ...int64) ([]TrashEntry, error) {
-	q, args := `SELECT `+trashCols+` FROM trash WHERE owner_id = ?`, []any{ownerID}
+	q, args := `SELECT `+trashCols+` FROM trash WHERE (owner_id = ?`, []any{ownerID}
 	if len(sharedStorages) > 0 {
 		q += ` OR storage_id IN (?` + strings.Repeat(`, ?`, len(sharedStorages)-1) + `)`
 		for _, id := range sharedStorages {
 			args = append(args, id)
 		}
 	}
-	rows, err := s.DB.Query(ctx, q+` ORDER BY deleted_at DESC, id DESC`, args...)
+	rows, err := s.DB.Query(ctx, q+`) AND `+onOpenStorage+` ORDER BY deleted_at DESC, id DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +186,7 @@ func (s *Service) trashUnlisted(ctx context.Context, o operation, t tree) error 
 }
 
 func (s *Service) RestoreTrash(ctx context.Context, ownerID, trashID int64) (*Entry, error) {
-	t, err := scanTrash(s.DB.QueryRow(ctx, `SELECT `+trashCols+` FROM trash WHERE id = ? AND owner_id = ?`, trashID, ownerID))
+	t, err := scanTrash(s.DB.QueryRow(ctx, `SELECT `+trashCols+` FROM trash WHERE id = ? AND owner_id = ? AND `+onOpenStorage, trashID, ownerID))
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +195,7 @@ func (s *Service) RestoreTrash(ctx context.Context, ownerID, trashID int64) (*En
 
 // TrashItem returns one item whoever deleted it; the caller must have checked the actor may restore it.
 func (s *Service) TrashItem(ctx context.Context, trashID int64) (*TrashEntry, error) {
-	return scanTrash(s.DB.QueryRow(ctx, `SELECT `+trashCols+` FROM trash WHERE id = ?`, trashID))
+	return scanTrash(s.DB.QueryRow(ctx, `SELECT `+trashCols+` FROM trash WHERE id = ? AND `+onOpenStorage, trashID))
 }
 
 // RestoreItem restores an item already authorized by the caller (the shared trash of a mount).
