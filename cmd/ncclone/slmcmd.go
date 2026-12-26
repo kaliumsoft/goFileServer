@@ -179,7 +179,7 @@ func slmPolicy(cfgPath string, args []string, out io.Writer) error {
 }
 
 func slmEntries(ctx context.Context, d *db.DB) ([]files.Entry, error) {
-	rows, err := d.Query(ctx, `SELECT id, storage_id, path, is_dir, size FROM filecache WHERE is_dir = FALSE ORDER BY id`)
+	rows, err := d.Query(ctx, `SELECT id, storage_id, path, is_dir, size FROM filecache WHERE is_dir = FALSE AND storage_id NOT IN (SELECT id FROM storages WHERE kind = 'removed') ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}

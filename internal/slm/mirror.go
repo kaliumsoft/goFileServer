@@ -134,7 +134,7 @@ func lockDestinations(ctx context.Context, tx *db.Tx, p Policy) error {
 			return err
 		}
 		var eligible bool
-		if err := tx.QueryRow(ctx, "SELECT slm_only FROM storages WHERE id=?", id).Scan(&eligible); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT slm_only AND kind<>'removed' FROM storages WHERE id=?", id).Scan(&eligible); err != nil {
 			return err
 		}
 		if !eligible {
@@ -151,7 +151,7 @@ func lockTarget(ctx context.Context, tx *db.Tx, p Policy, automatic, checkCursor
 	var id int64
 	// A running job's mirror (automatic) is matched on the revision that was run, a new job on the current one.
 	return tx.QueryRow(ctx, `UPDATE slm_policies SET enabled=enabled WHERE id=? AND enabled AND NOT deleting
- AND EXISTS(SELECT 1 FROM storages WHERE id=destination_storage_id AND slm_only)
+ AND EXISTS(SELECT 1 FROM storages WHERE id=destination_storage_id AND slm_only AND kind<>'removed')
  AND (? AND revision=? OR ? AND approved_revision=? AND (? OR scan_cursor=?))
  RETURNING id`, p.ID, !automatic, p.Revision, automatic, p.Revision, !checkCursor, p.Cursor).Scan(&id)
 }
@@ -194,7 +194,7 @@ const candidates = `SELECT f.id,f.storage_id,f.path,f.size,f.mtime,f.etag,
  -- A renamed file whose copy has not followed yet is already mirrored.
  OR g.source_file_id=f.id AND EXISTS(SELECT 1 FROM slm_copies m WHERE m.generation_id=g.id AND m.state='verified')))
  AND ((j.state IN ('pending','running') AND j.policy_revision>=(SELECT COALESCE(approved_revision,revision) FROM slm_policies WHERE id=j.policy_id)) OR EXISTS(SELECT 1 FROM slm_copies c WHERE c.generation_id=j.generation_id AND c.storage_id=j.destination_id AND c.object_key=j.object_key AND c.state='verified')))
- FROM filecache f JOIN storages s ON s.id=f.storage_id WHERE NOT f.is_dir AND NOT s.slm_only`
+ FROM filecache f JOIN storages s ON s.id=f.storage_id WHERE NOT f.is_dir AND NOT s.slm_only AND s.kind<>'removed'`
 
 // copyItem is one file to copy and the dedupe key of its job, before the destination suffix.
 type copyItem struct {
