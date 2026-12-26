@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -245,14 +246,19 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 		}
 	}
 	list := func(where, order string, limit int, errorsOnly bool) ([]perfJob, error) {
+		rowLimit := limit
+		if errorsOnly {
+			// shortcut: only the 1000 newest errors are searched, store the fingerprint on the job if more pile up
+			rowLimit = 1000
+		}
 		rows, err := base.Query(ctx, `SELECT j.id, j.action, j.destination_id, j.attempts, g.source_path, g.size, j.last_error, j.started_at, j.finished_at, j.fence, COALESCE(a.fingerprint, '')
-			FROM slm_jobs j JOIN slm_generations g ON g.id=j.generation_id LEFT JOIN slm_job_error_ack a ON a.job_id=j.id WHERE `+where+` ORDER BY `+order+` LIMIT ?`, limit)
+			FROM slm_jobs j JOIN slm_generations g ON g.id=j.generation_id LEFT JOIN slm_job_error_ack a ON a.job_id=j.id WHERE `+where+` ORDER BY `+order+` LIMIT ?`, rowLimit)
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
 		var out []perfJob
-		for rows.Next() {
+		for len(out) < limit && rows.Next() {
 			var j perfJob
 			var size int64
 			var started, finished int64
@@ -282,7 +288,7 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 	if d.Active, err = list(`j.state='running'`, `j.id`, 20, false); err != nil {
 		return nil, err
 	}
-	if d.Errors, err = list(`j.state IN ('failed','pending') AND j.last_error<>''`, `j.finished_at DESC, j.id DESC`, 10, true); err != nil {
+	if d.Errors, err = list(`j.state IN ('failed','pending') AND j.last_error<>'' AND j.last_error<>'source superseded'`, `j.finished_at DESC, j.id DESC`, 10, true); err != nil {
 		return nil, err
 	}
 	return d, nil
@@ -321,6 +327,39 @@ func (h *Handler) ackJobErrorHandler(w http.ResponseWriter, r *http.Request) {
 	render(w, http.StatusOK, "perf-errors", d)
 }
 
+// Only the posted fingerprints are acknowledged, so an error the admin has not seen stays visible.
+func (h *Handler) ackAllJobErrorsHandler(w http.ResponseWriter, r *http.Request) {
+	id := h.session(r)
+	if id == nil || !id.User.IsAdmin || !h.Auth.SameOrigin(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	d, err := h.perfStats(r.Context())
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+		return
+	}
+	shown := r.PostForm["failure"]
+	for _, j := range d.Errors {
+		if !slices.Contains(shown, j.Fingerprint) {
+			continue
+		}
+		if err := h.saveJobErrorAck(r.Context(), j.ID, j.Fingerprint); err != nil {
+			http.Error(w, "unavailable", http.StatusInternalServerError)
+			return
+		}
+	}
+	if d, err = h.perfStats(r.Context()); err != nil {
+		http.Error(w, "unavailable", http.StatusInternalServerError)
+		return
+	}
+	render(w, http.StatusOK, "perf-errors", d)
+}
+
 // A retry can report the same message in the same second.
 func failureFingerprint(id, fence, attempts, finished int64, message string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%d:%d:%s", id, fence, attempts, finished, message))))
@@ -343,7 +382,11 @@ func (h *Handler) ackJobError(r *http.Request) error {
 	if token != r.PostFormValue("failure") {
 		return fmt.Errorf("The job error changed. Review the latest error before acknowledging it.")
 	}
-	_, err = h.Files.DB.Exec(ctx, `INSERT INTO slm_job_error_ack (job_id,fingerprint) VALUES (?,?)
- ON CONFLICT (job_id) DO UPDATE SET fingerprint=excluded.fingerprint`, id, token)
+	return h.saveJobErrorAck(ctx, id, token)
+}
+
+func (h *Handler) saveJobErrorAck(ctx context.Context, id int64, fingerprint string) error {
+	_, err := h.Files.DB.Exec(ctx, `INSERT INTO slm_job_error_ack (job_id,fingerprint) VALUES (?,?)
+ ON CONFLICT (job_id) DO UPDATE SET fingerprint=excluded.fingerprint`, id, fingerprint)
 	return err
 }

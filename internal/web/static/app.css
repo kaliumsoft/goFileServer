@@ -305,8 +305,8 @@ details[open] > summary .chev { transform: rotate(90deg); }
 .perf-errors { list-style: none; padding: 0; }
 .perf-errors li { margin-bottom: var(--space-3); padding: var(--space-4); background: var(--color-surface); border: 1px solid var(--panel-border); border-left: 3px solid var(--color-danger); border-radius: var(--radius-md); }
 .perf-errors p { margin: var(--space-2) 0 0; }
-.perf-errors form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding-top: var(--space-3); }
-.perf-errors small { color: var(--color-text-muted); flex: 1 1 18rem; }
+.perf-errors form, [data-perf-errors] > form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding-top: var(--space-3); }
+.perf-errors small, [data-perf-errors] > form small { color: var(--color-text-muted); flex: 1 1 18rem; }
 .slm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .slm-controls details[open] .slm-actions { justify-content: flex-end; position: sticky; bottom: calc(-1 * var(--space-5)); background: var(--color-surface); padding-block: var(--space-3); border-top: 1px solid var(--color-divider); }
 .slm-actions button { padding: .55rem var(--space-3); }
