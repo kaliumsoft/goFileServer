@@ -25,6 +25,14 @@ A 4-hour stress test of 1.1 found four problems that 1.0 had too (#158 in 1.1). 
 - A folder listing looks up mounts and shares twice instead of four times.
 - The mirror follower pauses ten times as long as its last run took, at most a minute. The README says that mirrors are eventually consistent.
 
+### Mirrors reuse and keep files at the target path (not released, not deployed)
+
+A mirror copy of a file that no record names at its target path now looks at what is there. A file with the same size and SHA-256 is recorded as the verified copy and nothing is written; from then on it belongs to the mirror like any copy. A file with other content moves to `.versions/<path>.existing-<job id>` before the new copy takes its place; nothing records it, so nothing deletes it. On S3 a job waits with an error when such an object also has objects below its name. There is no database change. Tests: `internal/slm/reuse_test.go`.
+
+A rename or move that the mirror follows keeps an unrecorded file at the new name the same way, as `.existing-r<copy id>`.
+
+Not covered: the next job does not check a `.versions/<path>.<generation>` name before it moves an old version there.
+
 ### Superseded copy jobs are a warning (not released, not deployed)
 
 On the admin Performance tab, copy jobs that ended with "source superseded" are now a warning with a count. They are no longer in the failed count or under Latest errors. Job states and stored data do not change. Test: `TestPerformanceTabSupersededJobsAreAWarning`.

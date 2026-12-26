@@ -31,6 +31,14 @@ func (r remote) Remove(ctx context.Context, p string) error {
 	return r.Backend.Remove(ctx, p)
 }
 
+// List answers for an object as S3 does: nothing is below it.
+func (r remote) List(ctx context.Context, p string) ([]storage.Info, error) {
+	if i, err := r.Backend.Stat(ctx, p); err != nil || !i.IsDir {
+		return nil, err
+	}
+	return r.Backend.List(ctx, p)
+}
+
 func (f mirrorFixture) wantObjects(t *testing.T, b storage.Backend, want map[string]string) {
 	t.Helper()
 	for key, text := range want {

@@ -38,6 +38,52 @@ func versionKey(prefix, key string, generation int64) string {
 	return path.Join(prefix, versionsDir, fmt.Sprintf("%s.%d", key, generation))
 }
 
+// keepUnknown moves an object at final that no copy records into .versions, before a copy takes its place.
+// Its name ends in no generation number, and nothing records it, so nothing ever deletes or overwrites it.
+func keepUnknown(ctx context.Context, d *db.DB, dst storage.Backend, storageID int64, prefix, final, suffix string) error {
+	info, err := dst.Stat(ctx, final)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && info.IsDir {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var recorded bool
+	if err := d.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM slm_copies WHERE storage_id=? AND object_key=?)", storageID, final).Scan(&recorded); err != nil || recorded {
+		return err
+	}
+	// An object store copies and removes everything below a name too, which may be recorded copies.
+	if _, local := dst.(*storage.Local); !local {
+		below, err := dst.List(ctx, final)
+		if err != nil {
+			return err
+		}
+		if len(below) > 0 {
+			return fmt.Errorf("unknown object %q is not overwritten, and cannot be moved because other objects lie below its name", final)
+		}
+	}
+	// final may itself be a name under .versions.
+	prefix = path.Join(prefix)
+	rel := final
+	if prefix != "" {
+		rel = strings.TrimPrefix(rel, prefix+"/")
+	}
+	base := path.Join(prefix, versionsDir, strings.TrimPrefix(rel, versionsDir+"/")+"."+suffix)
+	to := base
+	for n := 2; ; n++ {
+		taken, err := exists(ctx, dst, to)
+		if err != nil {
+			return err
+		}
+		if !taken {
+			break
+		}
+		to = fmt.Sprintf("%s-%d", base, n)
+	}
+	slog.Info("mirror keeps an unknown file", "destination_storage", storageID, "object", final, "kept_as", to)
+	return moveObject(ctx, d, dst, final, to, func(*db.Tx) error { return nil })
+}
+
 // sourceLabels names the top folder of each source storage on a mirror: its mount, group folder or home user.
 func sourceLabels(ctx context.Context, tx *db.Tx, ids []any) (map[int64]string, error) {
 	labels := map[int64]string{}
@@ -192,6 +238,9 @@ func publish(ctx context.Context, d *db.DB, job *Job, dst storage.Backend, writt
 				return err
 			}
 		}
+	}
+	if err := keepUnknown(ctx, d, dst, job.DestinationID, prefix, final, fmt.Sprintf("existing-%d", job.ID)); err != nil {
+		return err
 	}
 	err := moveObject(ctx, d, dst, written, final, func(tx *db.Tx) error {
 		// The source may have changed during the move. The copy is still a true one of its version, so it is kept.
