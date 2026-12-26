@@ -23,6 +23,7 @@ import (
 	"ncclone/internal/files"
 	"ncclone/internal/kv"
 	"ncclone/internal/telemetry"
+	"ncclone/internal/users"
 	"ncclone/internal/vfs"
 )
 
@@ -39,14 +40,17 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 const flowTTL = 20 * time.Minute
 
 type Handler struct {
-	Auth    *auth.Auth
-	KV      *kv.Store
-	Files   *files.Service
-	FS      *vfs.Service
-	OIDC    []config.OIDCProvider
-	oidc    []*oidcProvider
-	oidcMu  sync.RWMutex
-	BaseURL string
+	Auth      *auth.Auth
+	Version   string
+	Commit    string
+	BuildDate string
+	KV        *kv.Store
+	Files     *files.Service
+	FS        *vfs.Service
+	OIDC      []config.OIDCProvider
+	oidc      []*oidcProvider
+	oidcMu    sync.RWMutex
+	BaseURL   string
 	// Thumbnail retry timing; 0 = 4 hours and 24 hours.
 	ThumbRetryAfter, ThumbGiveUpAfter time.Duration
 	thumbFlight                       singleflight.Group
@@ -103,6 +107,9 @@ func (h *Handler) basePath() string {
 
 func (h *Handler) render(w http.ResponseWriter, code int, name string, data map[string]any) {
 	data["BasePath"] = h.basePath()
+	if user, _ := data["User"].(*users.User); user != nil && user.IsAdmin {
+		data["Version"], data["Commit"], data["BuildDate"] = h.Version, h.Commit, h.BuildDate
+	}
 	render(w, code, name, data)
 }
 

@@ -324,4 +324,4 @@
 </form>{{end}}
 </main>
 {{if or (eq .Tab "mounts") (eq .Tab "slm") (eq .Tab "perf")}}<script src="{{.BasePath}}/static/admin.js" defer></script>{{end}}
-{{template "foot"}}
+{{template "foot" .}}

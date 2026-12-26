@@ -152,5 +152,5 @@
 </dialog>
 <script src="{{.BasePath}}/static/files.js" defer></script>
 <script src="{{.BasePath}}/static/shares.js" defer></script>
-{{template "foot"}}
+{{template "foot" .}}
 {{define "pager"}}{{if gt .Pages 1}}<nav class="pager" aria-label="Pages">{{if .FirstURL}}<a class="button secondary" href="{{.FirstURL}}">« First</a><a class="button secondary" href="{{.PrevURL}}" aria-label="Previous page">‹</a>{{end}}{{range .PageLinks}}{{if not .N}}<span>…</span>{{else if .Current}}<span class="button" aria-current="page">{{.N}}</span>{{else}}<a class="button secondary" href="{{.URL}}" aria-label="Page {{.N}}">{{.N}}</a>{{end}}{{end}}{{if .NextURL}}<a class="button secondary" href="{{.NextURL}}" aria-label="Next page">›</a><a class="button secondary" href="{{.LastURL}}">Last »</a>{{end}}<span class="muted">{{.Total}} items</span></nav>{{end}}{{end}}

@@ -28,6 +28,8 @@ For deployment, set `NCCLONE_BASE_URL` to the public HTTPS URL and put a TLS rev
 
 Run admin commands with `docker exec ncclone /usr/local/bin/ncclone user list`. Verify a local image with `bash scripts/test-docker.sh ncclone:local` (requires Docker, Bash and curl).
 
+`ncclone -version` prints the version, commit, build time (UTC), Go version and platform. Administrators also see the version, commit and build time at the foot of the web pages.
+
 CI tests Go on Linux (with PostgreSQL and the race detector). It does not build or test the Docker image; run `scripts/test-docker.sh` locally before a release. CI never publishes images, on pull requests or on pushes to `master`.
 
 To release, run the **Release** workflow from the default branch in GitHub Actions, or use `gh workflow run release.yml --ref master`. It releases the highest stable tag, such as `1.0.0` or `v1.0.0`. To release another tag, fill in the `tag` field or add `-f tag=1.0.0`. A tag that does not exist yet is created on the current `master`, and must be higher than all others. The tag must be on `master` and not released before. Concurrent release runs are serialized. It runs the same CI checks on the tagged commit. The GitHub release has static Linux binaries for amd64 and arm64 with a `SHA256SUMS` file. The Docker image is Linux amd64 only. The workflow publishes the image with version, major/minor, SHA and `latest` tags (an older tag does not move major/minor and `latest`), then creates the GitHub release with commit notes and the pull command. Tag creation alone does not publish an image. Published images can replace `ncclone:local` in the command above. GHCR package visibility is managed in GitHub; private images require `docker login ghcr.io`.

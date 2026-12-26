@@ -9,6 +9,8 @@ Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git
 
 ## Current state
 
+- 2026-12-26, not released, not deployed: `ncclone -version` (or `--version`) prints the version, commit, build time (UTC), Go version and platform, without reading a configuration. Administrators see version, commit and build time at the foot of the web pages, as in 1.1. The Dockerfile and the release script set the build time.
+
 ### Data safety fixes taken from 1.1 (for 1.0.5, not released, not deployed)
 
 Fixes from the 1.1 line are now in 1.0. The numbers are the pull requests of 1.1; fixes without a number have none yet. There is no database change.

@@ -13,4 +13,4 @@
 {{if .Truncated}}<p class="notice">Showing the first results only. Refine the search.</p>{{end}}
 {{else if not .Message}}<div class="empty-state"><h2>Nothing found</h2></div>{{end}}
 </section>
-{{template "foot"}}
+{{template "foot" .}}

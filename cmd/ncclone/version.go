@@ -1,12 +1,17 @@
 package main
 
-import "runtime/debug"
+import (
+	"fmt"
+	"runtime"
+	"runtime/debug"
+)
 
 // version and commit are set at link time (Dockerfile and Release workflow). A plain go build from a checkout
 // has no link-time values, so commit falls back to the VCS revision Go records in the binary.
 var (
-	version = "dev"
-	commit  = ""
+	version   = "dev"
+	commit    = ""
+	buildDate = "unknown"
 )
 
 // buildInfo returns the version and commit this binary was built from, for the startup log.
@@ -24,4 +29,11 @@ func buildInfo() (string, string) {
 		commit = "unknown"
 	}
 	return version, commit
+}
+
+// versionText is what ncclone -version prints.
+func versionText() string {
+	v, c := buildInfo()
+	return fmt.Sprintf("ncclone\nVersion: %s\nCommit: %s\nBuilt (UTC): %s\nGo and platform: %s %s/%s\n",
+		v, c, buildDate, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 }
