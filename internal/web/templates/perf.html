@@ -37,8 +37,13 @@
 <h3>Server</h3>
 <p>Goroutines {{.Goroutines}} · database connections {{.DBInUse}} in use of {{.DBOpen}} open</p>
 {{end}}
-{{define "perf-errors"}}{{if .Errors}}<h3>Latest errors</h3>
-<ul class="perf-errors" data-perf-errors>{{range .Errors}}<li>
+{{define "perf-errors"}}{{if .Errors}}<div data-perf-errors><h3>Latest errors</h3>
+{{if gt (len .Errors) 1}}<form method="post" action="{{$.BasePath}}/admin/perf/ack-all" data-ack-perf-error>
+  {{range .Errors}}<input type="hidden" name="failure" value="{{.Fingerprint}}">{{end}}
+  <button class="secondary small" type="submit" aria-label="Acknowledge all errors shown, for all admins">Acknowledge all</button>
+  <small>Hides the errors shown here for all admins. Job history stays intact.</small>
+</form>{{end}}
+<ul class="perf-errors">{{range .Errors}}<li>
   <strong>Job {{.ID}}</strong> · destination {{.Destination}}{{if .StartedAt}} · started {{.StartedAt}}{{end}}{{if .ErrorAt}} · error at {{.ErrorAt}}{{end}}
   <p>{{.Path}}: {{.Error}}</p>
   <form method="post" action="{{$.BasePath}}/admin/perf/jobs/{{.ID}}/ack" data-ack-perf-error>
@@ -50,7 +55,7 @@
     <small>Confirm that the correct disk is mounted and its contents were intentionally removed. Otherwise mount the original disk first.</small>
     <button class="secondary" type="submit">Accept empty storage {{.EmptyStorage}}</button>
   </form>{{end}}
-</li>{{end}}</ul>{{end}}{{end}}
+</li>{{end}}</ul></div>{{end}}{{end}}
 {{define "perf-graph"}}<figure class="perf-card"><figcaption><strong>{{.Title}}</strong></figcaption>
 <svg viewBox="0 0 300 60" preserveAspectRatio="none" role="img" aria-label="Last 5 minutes"><polyline points="{{.Points}}" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>
 <p>Now {{.Now}} · 5 min average {{.Average}} · peak {{.Peak}}</p></figure>{{end}}
