@@ -7,7 +7,7 @@ COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 ARG VERSION=dev
 ARG COMMIT=
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" -o /ncclone ./cmd/ncclone \
+RUN BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE}" -o /ncclone ./cmd/ncclone \
     && mkdir -p /runtime/data /runtime/tmp \
     && chmod 1777 /runtime/tmp
 
