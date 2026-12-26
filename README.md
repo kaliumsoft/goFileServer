@@ -141,7 +141,9 @@ telemetry:
 slm:
   time_scale: 1                            # test only: 288 makes one policy day five minutes (env NCCLONE_SLM_TIME_SCALE)
   check_interval: 1h                       # how often the background mirror check runs
-  recheck_after: 24h                       # least time between two read-backs of one replica
+  recheck_after:                           # least time between two read-backs of one replica, per storage kind
+    s3: 365d                               # left out: 365d
+    local: 30d                             # left out: 24h
 ```
 
 Credentials and paths stay environment-only: `NCCLONE_CONFIG`, `NCCLONE_ADMIN_USER`, `NCCLONE_ADMIN_PASSWORD`, `NCCLONE_PASSWORD`.
@@ -155,6 +157,8 @@ SLM adds `ncclone.slm.jobs` with `action` (`copy` or `tier`) and `result` (`done
 Enable `slm.worker: true`, choose one or more distinct SLM-only storages and approve a mirror preview. The worker is off by default; while it is off, Admin > Storage lifecycle shows a warning, and jobs only wait. Each destination has its own optional prefix. Approval covers future matching files for that revision. Saving an edit requires another approval. Pausing suspends new copy claims. Migration 028 preserves existing approvals and maps each legacy mirror to one required destination with a minimum of one.
 
 All destinations receive a copy of the same file version. Required copies run first, then secondary, then optional. Within each role, lower priority numbers run first. Reads and recovery prefer the configured order. A file meets the protection target when every required destination and at least the minimum number of distinct destinations hold verified copies of its current version. Optional copies count. The source and older versions do not count. Check physical independence yourself, since different mounts may share a disk or bucket.
+
+A mirror copy is verified before it is recorded. An object store returns a checksum (the ETag) for each object, and ncclone compares it with the MD5 it computes from the source, so nothing is downloaded. When the checksum proves nothing, for example on a local storage or with KMS encryption, ncclone reads the copy back in full and compares its SHA-256. On such an encrypted bucket, the server-side copy to the final name is checked by size only. An object over 5 GiB is read back once after that copy. A matching checksum shows that the store received the right bytes. It does not prove that the stored bytes are still intact. The background check reads each copy back for that: by default every 24 hours on local storages and every 365 days on other storages. `slm.recheck_after` changes that, with one value for all storages (`recheck_after: 30d`) or one per storage kind (`local`, `s3`). A value is in whole days (`30d`), a duration such as `24h`, or `never`. In the per-kind form, a kind that is left out, and `0`, keep the default. `never` turns off only this full read-back: missing files and changed sizes are still noticed. Restoring a missing file always reads the copy in full and compares SHA-256.
 
 Adding a destination backfills matching files after approval. Reordering leaves verified copies in place. Removing a destination keeps its replicas until an administrator explicitly requests cleanup for the old storage and prefix. The worker checks up to 64 current replicas per minute for missing objects or size changes. Same-size corruption is detected during checksum verification.
 

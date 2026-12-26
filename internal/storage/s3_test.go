@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -116,6 +117,17 @@ func TestS3Live(t *testing.T) {
 	if _, err := b.Stat(ctx, "d/sub/f.txt"); err != nil {
 		t.Fatal(err)
 	}
+	// Written with a known size, so in one request: a copy must keep its ETag.
+	from, err := b.Write(ctx, "one", bytes.NewReader(data), int64(len(data)), mt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Copy(ctx, "one", "two"); err != nil {
+		t.Fatal(err)
+	}
+	if to, err := b.Stat(ctx, "two"); err != nil || to.ETag != from.ETag {
+		t.Fatalf("copy changed the ETag %q: %+v %v", from.ETag, to, err)
+	}
 }
 
 // fakeS3 opens a backend on a server that answers with h.
@@ -216,5 +228,64 @@ func TestS3CopyOver5GiB(t *testing.T) {
 	}
 	if i, err := b.Stat(ctx, "c/big.iso"); err != nil || i.Size != size {
 		t.Fatalf("copied object: %+v %v", i, err)
+	}
+}
+
+func TestS3StatETag(t *testing.T) {
+	s := fakeS3(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"9E107D9D372BB6826BD81D3542A419D6-2"`)
+		w.Header().Set("Content-Length", "5")
+		w.Header().Set("Last-Modified", "Mon, 02 Jan 2006 15:04:05 GMT")
+	})
+	info, err := s.Stat(context.Background(), "a")
+	if err != nil || info.ETag != "9e107d9d372bb6826bd81d3542a419d6-2" || info.Size != 5 {
+		t.Fatalf("%+v, %v", info, err)
+	}
+}
+
+// A copy in one request keeps the ETag a plain MD5; a multipart copy does not, so it is only for what needs it.
+func TestS3CopyRequests(t *testing.T) {
+	for name, c := range map[string]struct {
+		size            int64
+		single, uploads int
+	}{
+		"small": {5, 1, 0},
+		"5 GiB": {5 << 30, 1, 0},
+		"over":  {5<<30 + 1, 0, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var single, uploads int
+			s := fakeS3(t, func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				switch {
+				case r.Method == http.MethodHead:
+					w.Header().Set("ETag", `"abc"`)
+					w.Header().Set("Content-Length", strconv.FormatInt(c.size, 10))
+					w.Header().Set("Last-Modified", "Mon, 02 Jan 2006 15:04:05 GMT")
+				case r.Method == http.MethodGet:
+					io.WriteString(w, `<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>`)
+				case r.Method == http.MethodPost && q.Has("uploads"):
+					uploads++
+					io.WriteString(w, `<InitiateMultipartUploadResult><UploadId>u</UploadId></InitiateMultipartUploadResult>`)
+				case r.Method == http.MethodPost:
+					io.WriteString(w, `<CompleteMultipartUploadResult><Bucket>photos</Bucket><ETag>"abc-2"</ETag></CompleteMultipartUploadResult>`)
+				case r.Method == http.MethodPut && q.Has("partNumber"):
+					io.WriteString(w, `<CopyPartResult><ETag>"abc"</ETag></CopyPartResult>`)
+				case r.Method == http.MethodPut && r.Header.Get("X-Amz-Copy-Source") != "":
+					single++
+					io.WriteString(w, `<CopyObjectResult><ETag>"abc"</ETag></CopyObjectResult>`)
+				default:
+					t.Errorf("unexpected %s %s", r.Method, r.URL)
+				}
+			})
+			var reported int64
+			ctx := WithProgress(context.Background(), func(n int64) { reported += n })
+			if err := s.Copy(ctx, "a", "b"); err != nil {
+				t.Fatal(err)
+			}
+			if single != c.single || uploads != c.uploads || reported != c.size {
+				t.Fatalf("%d single copies, %d multipart uploads, %d bytes reported", single, uploads, reported)
+			}
+		})
 	}
 }
