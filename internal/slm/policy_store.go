@@ -606,7 +606,7 @@ func BuildPinnedPlan(ctx context.Context, d *db.DB, p Policy, entries []files.En
 		entries = filtered
 	}
 	if p.Action == "mirror" {
-		rows, err := d.Query(ctx, "SELECT id FROM storages WHERE slm_only")
+		rows, err := d.Query(ctx, "SELECT id FROM storages WHERE slm_only OR kind='removed'")
 		if err != nil {
 			return Plan{}, err
 		}

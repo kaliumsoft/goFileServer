@@ -1097,5 +1097,10 @@ func (s *Service) Prune(ctx context.Context, versionAge, trashAge time.Duration)
 	// The files prune goes first and the activity cleanup can't block it; both errors are reported.
 	err := s.Files.Prune(ctx, versionAge, trashAge)
 	_, aerr := s.Files.DB.Exec(ctx, `DELETE FROM activity WHERE created_at < ?`, time.Now().Add(-activityKeepDays*24*time.Hour).Unix())
-	return errors.Join(err, aerr)
+	unlock, kerr := s.lock(ctx, metaLock)
+	if kerr == nil {
+		kerr = s.forgetKeys(ctx)
+		unlock()
+	}
+	return errors.Join(err, aerr, kerr)
 }

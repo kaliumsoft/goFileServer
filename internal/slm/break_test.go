@@ -110,6 +110,37 @@ func TestDeletingMirrorRemovesSpareCopies(t *testing.T) {
 	}
 }
 
+// An unmounted bucket that lost its keys is not a removed home: its original was never checked, so the copy stays.
+func TestDeletingMirrorKeepsCopiesOfAnUnmountedBucket(t *testing.T) {
+	f := newMirrorFixture(t)
+	if _, err := f.fs.Mkdir(f.ctx, f.source, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	f.put(t, "docs/a.txt", "hello", 10)
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", SourceScope: "any", DestinationID: f.destA, PathPrefix: "docs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runMirror(t, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.Exec(f.ctx, `UPDATE storages SET kind='removed', config='{"Bucket":"b","Endpoint":"s3.test"}' WHERE id=?`, f.source); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.fs.InvalidateBackend(f.source); err != nil {
+		t.Fatal(err)
+	}
+	if err := QueueMirrorDeletion(f.ctx, f.d, p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
+	ok, err := w.RunOnce(f.ctx, "test")
+	if !ok || err == nil || !strings.Contains(err.Error(), "cannot be checked") {
+		t.Fatalf("the delete was not refused: %v %v", ok, err)
+	}
+	wantCopies(t, f, p, 1, 0)
+}
+
 func TestCleanupRemovesCopyWhileAnotherStays(t *testing.T) {
 	f, p := dropMirroredSource(t, true)
 	p, err := LoadPolicy(f.ctx, f.d, p.ID)

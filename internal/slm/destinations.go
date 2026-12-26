@@ -112,7 +112,7 @@ func validateTarget(ctx context.Context, tx *db.Tx, t *Destination) error {
 	}
 	if t.StorageID != 0 {
 		var ok bool
-		if err := tx.QueryRow(ctx, "SELECT slm_only FROM storages WHERE id=?", t.StorageID).Scan(&ok); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT slm_only AND kind<>'removed' FROM storages WHERE id=?", t.StorageID).Scan(&ok); err != nil {
 			return err
 		}
 		if !ok {

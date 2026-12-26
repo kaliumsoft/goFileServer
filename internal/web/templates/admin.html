@@ -372,7 +372,7 @@
     </form>{{end}}
     <form method="post" action="{{$.BasePath}}/admin/mounts/{{.ID}}/delete" class="danger-zone">
       <button class="danger" type="submit">Unmount {{.Point}}</button>
-      <span class="muted">The folder or bucket and its contents stay in place.</span>
+      <span class="muted">The folder or bucket and its contents stay in place{{if eq .Kind "s3"}}; the stored keys are deleted, unless mirrors or tiered files still need them{{end}}.</span>
     </form>
   </div>
 </details>{{end}}
