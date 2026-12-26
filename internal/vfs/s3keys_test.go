@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestUpdateS3Keys(t *testing.T) {
@@ -112,4 +113,106 @@ func TestUpdateS3Keys(t *testing.T) {
 			t.Errorf("maskKey(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+func TestForgetS3Keys(t *testing.T) {
+	f := newFixture(t)
+	add := func(point string) Mount {
+		t.Helper()
+		f.must(f.s.AddS3Mount(f.ctx, point, S3Mount{Endpoint: "s3.invalid", Bucket: "bucket-" + point, Region: "us-east-1",
+			AccessKey: "ACCESSKEY1234567", SecretKey: "secret-key-abcd"}, "all", "", false, false))
+		ms, err := f.s.Mounts(f.ctx)
+		f.must(err)
+		for _, m := range ms {
+			if m.Point == point {
+				return m
+			}
+		}
+		t.Fatal("no mount " + point)
+		return Mount{}
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		_, err := f.d.Exec(f.ctx, q, args...)
+		f.must(err)
+	}
+	check := func(sid int64, removed bool) {
+		t.Helper()
+		var kind, cfg string
+		f.must(f.d.QueryRow(f.ctx, `SELECT kind, config FROM storages WHERE id = ?`, sid).Scan(&kind, &cfg))
+		hasKeys := strings.Contains(cfg, "AccessKey") && strings.Contains(cfg, "SecretKey")
+		noKeys := !strings.Contains(cfg, "AccessKey") && !strings.Contains(cfg, "SecretKey")
+		if !strings.Contains(cfg, "bucket") || removed && (kind != "removed" || !noKeys) || !removed && (kind != "s3" || !hasKeys) {
+			t.Fatalf("storage %d, removed %v: kind %q, keys kept %v", sid, removed, kind, hasKeys)
+		}
+	}
+	prune := func() {
+		t.Helper()
+		f.must(f.s.Prune(f.ctx, time.Hour, time.Hour))
+	}
+
+	kept, plain := add("Kept"), add("Plain")
+	if _, err := f.s.Files.Backend(f.ctx, plain.StorageID); err != nil {
+		t.Fatal(err)
+	}
+	f.must(f.s.DeleteMount(f.ctx, plain.ID))
+	check(plain.StorageID, true)
+	check(kept.StorageID, false)
+	if _, err := f.s.Files.Backend(f.ctx, plain.StorageID); err == nil {
+		t.Fatal("the backend with the old keys is still cached")
+	}
+
+	// A mirror destination and a mirror copy keep the keys until nothing refers to them.
+	dest, copied := add("Destination"), add("Copied")
+	var policy, gen int64
+	f.must(f.d.QueryRow(f.ctx, `INSERT INTO slm_policies (revision, enabled, priority, path_prefix, glob, exclude_json, size_gte, action, selector_json, minimum_copies, grace_days, trash_days)
+		VALUES (1, FALSE, 0, '', '', '[]', 0, 'mirror', '{}', 1, 14, 0) RETURNING id`).Scan(&policy))
+	exec(`INSERT INTO slm_policy_destinations (policy_id, storage_id, prefix, priority, role) VALUES (?, ?, '', 1, 'required')`, policy, dest.StorageID)
+	f.must(f.d.QueryRow(f.ctx, `INSERT INTO slm_generations (size, sha256, created_at, state) VALUES (1, '', 1, 'ready') RETURNING id`).Scan(&gen))
+	exec(`INSERT INTO slm_copies (generation_id, storage_id, object_key, object_version, role, state) VALUES (?, ?, 'a', '', 'replica', 'verified')`, gen, copied.StorageID)
+	f.must(f.s.DeleteMount(f.ctx, dest.ID))
+	f.must(f.s.DeleteMount(f.ctx, copied.ID))
+	prune()
+	check(dest.StorageID, false)
+	check(copied.StorageID, false)
+	exec(`DELETE FROM slm_policies WHERE id = ?`, policy)
+	exec(`DELETE FROM slm_copies WHERE storage_id = ?`, copied.StorageID)
+	prune()
+	check(dest.StorageID, true)
+	check(copied.StorageID, true)
+
+	// An open multipart upload of an ended job keeps the keys, to abort it.
+	uploading := add("Uploading")
+	var job int64
+	f.must(f.d.QueryRow(f.ctx, `INSERT INTO slm_jobs (dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run)
+		VALUES ('u', ?, 'copy', ?, 1, 'failed', 0) RETURNING id`, gen, uploading.StorageID).Scan(&job))
+	exec(`INSERT INTO slm_job_uploads (job_id, upload_id, part_size, created_at) VALUES (?, 'up', 1, 1)`, job)
+	f.must(f.s.DeleteMount(f.ctx, uploading.ID))
+	prune()
+	check(uploading.StorageID, false)
+	exec(`DELETE FROM slm_job_uploads`)
+	prune()
+	check(uploading.StorageID, true)
+
+	// Left behind by an earlier version, with history that must not be retried.
+	var left, file int64
+	f.must(f.d.QueryRow(f.ctx, `INSERT INTO storages (kind, config) VALUES ('s3', '{"Bucket":"bucket-left","AccessKey":"a","SecretKey":"b"}') RETURNING id`).Scan(&left))
+	prune()
+	check(left, true)
+	f.must(f.d.QueryRow(f.ctx, `INSERT INTO filecache (storage_id, path, name, is_dir, size, mtime, storage_mtime, etag) VALUES (?, '.ncc/trash/1', '1', FALSE, 1, 1, 1, 'e') RETURNING id`, left).Scan(&file))
+	exec(`INSERT INTO trash (owner_id, root_file_id, storage_id, blob_path, original_path, is_dir, size, deleted_at) VALUES (?, ?, ?, '.ncc/trash/1', 'old.txt', FALSE, 1, 1)`, f.a.ID, file, left)
+	exec(`INSERT INTO versions (file_id, storage_id, blob_path, size, mtime, created_at) VALUES (?, ?, '.ncc/versions/1', 1, 1, 1)`, file, left)
+	prune() // the expired trash and version are skipped, not failed
+	if items, err := f.s.TrashItems(f.ctx, f.a); err != nil || len(items) != 0 {
+		t.Fatalf("trash of a removed storage is listed: %v %v", items, err)
+	}
+	f.must(f.s.Files.Prune(f.ctx, time.Hour, time.Hour))
+
+	f.must(f.s.UpdateMount(f.ctx, kept.ID, "Kept", "other", "all", "", false, false))
+	ms, err := f.s.Mounts(f.ctx)
+	f.must(err)
+	check(kept.StorageID, true)
+	check(ms[0].StorageID, false)
+	f.must(f.s.DeleteMount(f.ctx, ms[0].ID))
+	f.must(f.s.Scan(f.ctx))
 }

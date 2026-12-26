@@ -37,6 +37,10 @@ Not covered: the next job does not check a `.versions/<path>.<generation>` name 
 
 On the admin Performance tab, copy jobs that ended with "source superseded" are now a warning with a count. They are no longer in the failed count or under Latest errors. Job states and stored data do not change. Test: `TestPerformanceTabSupersededJobsAreAWarning`.
 
+### Forget the keys of a removed S3 mount (not released, not deployed, not in 1.1)
+
+Unmounting keeps the storage row, but an S3 storage that nothing needs any more loses its access and secret key and gets the kind `removed`. The same happens to the old storage of a mount whose path was changed, and the hourly prune cleans leftovers of earlier versions. The keys stay while something still needs them, above all a mirror: a policy destination, mirror copies, an open copy job or multipart upload. They go on a later prune. A removed storage is not listed on the admin page, is not scanned, is no mirror source and cannot be chosen for a policy. A copy job still open for one of its files is made from a mirror copy, or else ends as "source superseded". Its trash is no longer listed and stays in the bucket, as do its old versions. There is no database schema change. Tests: `TestForgetS3Keys`, `TestSLMAdminUnusedStorages`, `TestRemovedStorageIsNoCandidate`, `TestRemovedStorageEndsOpenCopies`.
+
 ### Edit the credentials of an S3 mount (not released, not deployed, not in 1.1)
 
 Admin > Mounts has an "S3 credentials" form on each S3 mount. It shows `******` and the last 4 characters of each stored key (only `******` for keys under 12 characters). An empty field keeps its key. The new keys must read and list the bucket before they are saved, and write and delete a small object under `.ncc/`. A read-only mount skips the write test, unless it is a mirror or tier destination. A mount can no longer be both read-only and a mirror or tier destination: adding or saving one is refused, and existing ones keep working. Only this mount's storage changes: another mount of the same bucket, and the old storage of a mount whose path was changed, keep their keys. Tests: `TestUpdateS3Keys`, `TestMountKeysForm`.

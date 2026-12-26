@@ -200,6 +200,23 @@ func TestSLMAdminSourceStorageList(t *testing.T) {
 	}
 }
 
+func TestSLMAdminUnusedStorages(t *testing.T) {
+	e := browserServer(t, "")
+	if err := e.users.Update(t.Context(), e.user.ID, "Alice", "", true, false, -1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.files.DB.Exec(t.Context(), `INSERT INTO storages (id,kind,config,slm_only) VALUES (93,'local','{}',TRUE),(94,'removed','{"Bucket":"gone","Endpoint":"s3.test"}',TRUE),(95,'local','{}',TRUE)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := slm.SavePolicy(t.Context(), e.files.DB, slm.Policy{Action: "mirror", SourceScope: "any", DestinationID: 95}); err != nil {
+		t.Fatal(err)
+	}
+	body := e.request("GET", "/admin?tab=slm", nil, true).Body.String()
+	if !strings.Contains(body, `<option value="95"`) || strings.Contains(body, `<option value="93"`) || strings.Contains(body, `<option value="94"`) {
+		t.Errorf("only the storage a policy uses is listed: %s", body)
+	}
+}
+
 func TestSLMAdminPolicyJSON(t *testing.T) {
 	e := browserServer(t, "")
 	if _, err := e.files.DB.Exec(t.Context(), `UPDATE storages SET slm_only = TRUE WHERE id = 1`); err != nil {
