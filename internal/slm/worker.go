@@ -3,6 +3,7 @@ package slm
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -35,16 +36,17 @@ func counter(name string, options ...metric.Int64CounterOption) metric.Int64Coun
 	return c
 }
 
-// Worker copies one queued generation and publishes only a fully verified replica.
+// Worker copies one queued generation and publishes only a verified replica.
 type Worker struct {
 	claims *claimCache // set by drain; nil claims one job at a time
 	Queue  Queue
 	Files  *files.Service
 	Lease  time.Duration
 	// CheckInterval is how often the background check runs (0 = 1h). RecheckAfter is the least time between two
-	// read-backs of one replica (0 = 24h).
+	// read-backs of one replica per storage kind, "" for all kinds; negative = never, 0 or left out = the default of
+	// recheck.
 	CheckInterval time.Duration
-	RecheckAfter  time.Duration
+	RecheckAfter  map[string]time.Duration
 }
 
 func (w Worker) Run(ctx context.Context, owner string) {
@@ -303,7 +305,7 @@ type batchItem struct {
 	st  copyState
 }
 
-// copyState is a copy that is written and read back, waiting for its commit.
+// copyState is a copy that is written and verified, waiting for its commit.
 type copyState struct {
 	sourceStorage int64
 	sourcePath    string
@@ -313,6 +315,8 @@ type copyState struct {
 	dst           storage.Backend
 	written       string // where the checked bytes are; differs from the job's key until publish renames them
 	prefix        string
+	sums          digests // of the source, unset for a reused file
+	readBack      bool    // false: only the store's ETag proved the content
 	// reused is set when written is a file that already lay at the job's key: it is not ours to remove.
 	reused *storage.Info
 }
@@ -368,7 +372,8 @@ func (w Worker) failCopy(ctx context.Context, job *Job, err error) error {
 	return err
 }
 
-// copyStage writes the job's object and reads it back to verify it. It does not fsync or record the copy.
+// copyStage writes the job's object and verifies it, by the store's ETag or by reading it back. It does not fsync or
+// record the copy.
 func (w Worker) copyStage(ctx context.Context, job *Job) (copyState, error) {
 	var sourceStorage int64
 	var sourcePath, expectedHash, tag string
@@ -434,69 +439,123 @@ func (w Worker) copyStage(ctx context.Context, job *Job) (copyState, error) {
 		if err := w.Queue.DB.QueryRow(ctx, "SELECT COALESCE(destination_prefix,'') FROM slm_jobs WHERE id=?", job.ID).Scan(&prefix); err != nil {
 			return copyState{}, err
 		}
-		seen, digest, err := w.reusable(ctx, job, dst, src, expectedSize, expectedHash)
+		seen, digest, readBack, err := w.reusable(ctx, job, dst, src, expectedSize, expectedHash)
 		if err != nil {
 			return copyState{}, err
 		}
 		if seen != nil {
-			return copyState{sourceStorage: sourceStorage, sourcePath: sourcePath, expectedHash: digest, tag: tag, expectedSize: expectedSize, dst: dst, written: written, prefix: prefix, reused: seen}, nil
+			return copyState{sourceStorage: sourceStorage, sourcePath: sourcePath, expectedHash: digest, tag: tag, expectedSize: expectedSize, dst: dst, written: written, prefix: prefix, readBack: readBack, reused: seen}, nil
 		}
 		written = stagingKey(prefix, job.ID)
 	}
 	if err := mkdirParents(ctx, dst, written); err != nil {
 		return copyState{}, err
 	}
-	if multipart, ok := dst.(storage.Multipart); ok && expectedSize >= 16<<20 {
-		digest, err := w.copyMultipart(ctx, job, written, src, multipart, expectedSize)
-		if err != nil {
+	var sums digests
+	var info storage.Info
+	if multipart, ok := dst.(storage.Multipart); ok && expectedSize >= multipartPartSize {
+		if sums, err = w.copyMultipart(ctx, job, written, src, multipart, expectedSize); err != nil {
 			return copyState{}, err
 		}
-		if expectedHash == "" {
-			expectedHash = digest
+		// An error must not pass for an ETag that proves nothing: the final copy would then be checked by size only.
+		if info, err = dst.Stat(ctx, written); err != nil {
+			return copyState{}, err
 		}
 	} else {
-		hash := sha256.New()
-		if _, err := dst.Write(ctx, written, io.TeeReader(src, hash), expectedSize, time.Time{}); err != nil {
+		hash, sum := sha256.New(), md5.New()
+		if info, err = dst.Write(ctx, written, io.TeeReader(src, io.MultiWriter(hash, sum)), expectedSize, time.Time{}); err != nil {
 			return copyState{}, err
 		}
-		if expectedHash == "" {
-			expectedHash = hex.EncodeToString(hash.Sum(nil))
+		sums = digests{sha256: hex.EncodeToString(hash.Sum(nil)), md5: hex.EncodeToString(sum.Sum(nil))}
+	}
+	if expectedHash == "" {
+		expectedHash = sums.sha256
+	} else if sums.sha256 != expectedHash {
+		// The ETag only says that the store has what was sent; the source itself must still be the recorded content.
+		return copyState{}, fmt.Errorf("SLM copy verification failed: source sha256 %s/%s", sums.sha256, expectedHash)
+	}
+	readBack := !etagProves(info, expectedSize, sums)
+	if readBack {
+		if err := verify(ctx, dst, written, expectedSize, expectedHash); err != nil {
+			return copyState{}, err
 		}
 	}
-	if err := verify(ctx, dst, written, expectedSize, expectedHash); err != nil {
-		return copyState{}, err
+	return copyState{sourceStorage: sourceStorage, sourcePath: sourcePath, expectedHash: expectedHash, tag: tag, expectedSize: expectedSize, dst: dst, written: written, prefix: prefix, sums: sums, readBack: readBack}, nil
+}
+
+// digests are the hashes of source bytes. parts is the ETag a store gives them as a multipart object of
+// multipartPartSize parts, "" when they are not uploaded that way.
+type digests struct{ sha256, md5, parts string }
+
+// partsETag is the ETag of a multipart object whose parts have the MD5 sums in sums.
+func partsETag(sums []byte) string {
+	return fmt.Sprintf("%x-%d", md5.Sum(sums), len(sums)/md5.Size)
+}
+
+// readDigests hashes all of src, which should hold size bytes, and returns how many it held.
+func readDigests(src io.Reader, size int64) (digests, int64, error) {
+	full, sum := sha256.New(), md5.New()
+	var sums []byte
+	var total int64
+	for {
+		part := md5.New()
+		n, err := io.CopyN(io.MultiWriter(full, sum, part), src, multipartPartSize)
+		total += n
+		if n > 0 {
+			sums = part.Sum(sums)
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return digests{}, total, err
+		}
 	}
-	return copyState{sourceStorage: sourceStorage, sourcePath: sourcePath, expectedHash: expectedHash, tag: tag, expectedSize: expectedSize, dst: dst, written: written, prefix: prefix}, nil
+	d := digests{sha256: hex.EncodeToString(full.Sum(nil)), md5: hex.EncodeToString(sum.Sum(nil))}
+	if size >= multipartPartSize {
+		d.parts = partsETag(sums)
+	}
+	return d, total, nil
+}
+
+// etagProves reports whether the store's ETag shows that the object holds the content with these digests. False
+// means unknown, not different: with KMS or customer keys an ETag can look like an MD5 and not be one.
+func etagProves(info storage.Info, size int64, d digests) bool {
+	return !info.IsDir && info.Size == size && info.ETag != "" && (info.ETag == d.md5 || info.ETag == d.parts)
 }
 
 // reusable looks for a file at the job's key that no copy records and that holds exactly the content to be copied.
-// It returns nil when the normal copy has to run. digest may be empty; src is then read and rewound.
-func (w Worker) reusable(ctx context.Context, job *Job, dst storage.Backend, src io.ReadSeeker, size int64, digest string) (*storage.Info, string, error) {
+// It returns nil when the normal copy has to run. digest may be empty. src is read and rewound; readBack is false when
+// the existing file was not read.
+func (w Worker) reusable(ctx context.Context, job *Job, dst storage.Backend, src io.ReadSeeker, size int64, digest string) (seen *storage.Info, sha string, readBack bool, err error) {
 	var taken bool
 	if err := w.Queue.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM slm_copies WHERE storage_id=? AND object_key=?)
 		OR EXISTS(SELECT 1 FROM slm_job_uploads WHERE job_id=?)`, job.DestinationID, job.ObjectKey, job.ID).Scan(&taken); err != nil || taken {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	// An existing file that cannot be read is no reason to fail: a real outage fails the copy that follows.
 	info, err := dst.Stat(ctx, job.ObjectKey)
 	if err != nil || info.IsDir || info.Size != size {
-		return nil, "", nil
+		return nil, "", false, nil
+	}
+	have, n, readErr := readDigests(src, size)
+	if _, err := src.Seek(0, io.SeekStart); err != nil {
+		return nil, "", false, err
 	}
 	if digest == "" {
-		hash := sha256.New()
-		n, err := io.Copy(hash, src)
-		if err == nil {
-			_, err = src.Seek(0, io.SeekStart)
+		if readErr != nil || n != size {
+			return nil, "", false, readErr
 		}
-		if err != nil || n != size {
-			return nil, "", err
-		}
-		digest = hex.EncodeToString(hash.Sum(nil))
+		digest = have.sha256
+	}
+	// A source that is damaged or unreadable says nothing about the existing file, which may be the good one.
+	if have.sha256 == digest && etagProves(info, size, have) {
+		return &info, digest, false, nil
 	}
 	if verify(ctx, dst, job.ObjectKey, size, digest) != nil {
-		return nil, "", nil
+		return nil, "", false, nil
 	}
-	return &info, digest, nil
+	return &info, digest, true, nil
 }
 
 // adopt records a reused file. It was compared without moveMu, so it must still be there, unchanged, under the job's
@@ -508,7 +567,7 @@ func adopt(ctx context.Context, d *db.DB, job *Job, st copyState, check func(*db
 	if err != nil {
 		return err
 	}
-	if now.IsDir || now.Size != st.reused.Size || !now.MTime.Equal(st.reused.MTime) {
+	if now.IsDir || now.Size != st.reused.Size || !now.MTime.Equal(st.reused.MTime) || now.ETag != st.reused.ETag {
 		return fmt.Errorf("the existing file %q changed while it was compared", st.written)
 	}
 	return d.InTx(ctx, func(tx *db.Tx) error {
@@ -574,12 +633,16 @@ func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 			expectedHash, job.GenerationID, expectedHash).Scan(&revision); err != nil {
 			return err
 		}
+		method := "etag-md5"
+		if st.readBack {
+			method = "sha256-readback"
+		}
 		var copyID int64
 		if err := tx.QueryRow(ctx, `INSERT INTO slm_copies
 			(generation_id, storage_id, object_key, object_version, role, state, verified_at, method, checked_at)
-			VALUES (?, ?, ?, ?, 'replica', 'verified', ?, 'sha256-readback', ?)
+			VALUES (?, ?, ?, ?, 'replica', 'verified', ?, ?, ?)
 			ON CONFLICT (storage_id, object_key, object_version) DO UPDATE SET state = excluded.state, verified_at = excluded.verified_at, method = excluded.method, checked_at = excluded.checked_at
-			RETURNING id`, job.GenerationID, job.DestinationID, final, "", time.Now().Unix(), time.Now().Unix()).Scan(&copyID); err != nil {
+			RETURNING id`, job.GenerationID, job.DestinationID, final, "", time.Now().Unix(), method, time.Now().Unix()).Scan(&copyID); err != nil {
 			return err
 		}
 		payload, err := json.Marshal(map[string]any{"copy_id": copyID, "generation_id": job.GenerationID, "storage_id": job.DestinationID, "object_key": final, "state": "verified"})
@@ -589,11 +652,27 @@ func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 		_, err = tx.Exec(ctx, `INSERT INTO slm_manifest_events (generation_id, revision, payload, published_at) VALUES (?, ?, ?, ?) ON CONFLICT (generation_id, revision) DO NOTHING`, job.GenerationID, revision, string(payload), time.Now().Unix())
 		return err
 	}
+	// checkFinal checks the object that an object store made at final by copying the staged one.
+	checkFinal := func(final string) error {
+		info, err := st.dst.Stat(ctx, final)
+		if err != nil {
+			return err
+		}
+		if info.IsDir || info.Size != st.expectedSize {
+			return fmt.Errorf("SLM copy verification failed: %q has size %d/%d", final, info.Size, st.expectedSize)
+		}
+		// A staged object that had to be read back comes from a store whose ETags prove nothing: the size must do.
+		if etagProves(info, st.expectedSize, st.sums) || st.readBack {
+			return nil
+		}
+		st.readBack = true
+		return verify(ctx, st.dst, final, st.expectedSize, st.expectedHash)
+	}
 	var err error
 	if st.reused != nil {
 		err = adopt(ctx, w.Queue.DB, job, st, check, record)
 	} else if st.written != job.ObjectKey {
-		err = publish(ctx, w.Queue.DB, job, st.dst, st.written, st.prefix, check, record)
+		err = publish(ctx, w.Queue.DB, job, st.dst, st.written, st.prefix, check, record, checkFinal)
 	} else {
 		err = w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
 			if err := check(tx, true); err != nil {
@@ -668,63 +747,68 @@ func (w Worker) replicaSource(ctx context.Context, job *Job, size int64, digest 
 
 const multipartPartSize int64 = 16 << 20
 
-func (w Worker) copyMultipart(ctx context.Context, job *Job, key string, src io.ReadSeeker, dst storage.Multipart, size int64) (string, error) {
+func (w Worker) copyMultipart(ctx context.Context, job *Job, key string, src io.ReadSeeker, dst storage.Multipart, size int64) (digests, error) {
 	upload, err := w.Queue.Upload(ctx, job.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Older versions dropped an upload's row and left its parts: they must not count for this one.
 		if err := w.Queue.DeleteUpload(ctx, job.ID); err != nil {
-			return "", err
+			return digests{}, err
 		}
 		uploadID, beginErr := dst.BeginMultipart(ctx, key)
 		if beginErr != nil {
-			return "", beginErr
+			return digests{}, beginErr
 		}
 		upload = Upload{UploadID: uploadID, PartSize: multipartPartSize}
 		if err := w.Queue.SaveUpload(ctx, job.ID, upload); err != nil {
-			return "", err
+			return digests{}, err
 		}
 	} else if err != nil {
-		return "", err
+		return digests{}, err
 	}
 	parts, err := w.Queue.Parts(ctx, job.ID)
 	if err != nil {
-		return "", err
+		return digests{}, err
 	}
 	var complete []storage.MultipartPart
-	fullHash := sha256.New()
+	fullHash, fullMD5 := sha256.New(), md5.New()
+	var partSums []byte
 	for number, offset := 1, int64(0); offset < size; number, offset = number+1, offset+upload.PartSize {
 		partSize := upload.PartSize
 		if remaining := size - offset; remaining < partSize {
 			partSize = remaining
 		}
 		if _, err := src.Seek(offset, io.SeekStart); err != nil {
-			return "", err
+			return digests{}, err
 		}
 		data, err := io.ReadAll(io.LimitReader(src, partSize))
 		if err != nil || int64(len(data)) != partSize {
-			return "", errors.Join(err, io.ErrUnexpectedEOF)
+			return digests{}, errors.Join(err, io.ErrUnexpectedEOF)
 		}
 		digest := sha256.Sum256(data)
 		hexDigest := hex.EncodeToString(digest[:])
 		fullHash.Write(data)
+		fullMD5.Write(data)
+		partSum := md5.Sum(data)
+		partSums = append(partSums, partSum[:]...)
 		part, exists := parts[number]
 		if !exists || part.Offset != offset || part.Size != partSize || part.SHA256 != hexDigest {
 			etag, err := dst.UploadPart(ctx, key, upload.UploadID, number, bytes.NewReader(data), partSize, hexDigest)
 			if err != nil {
-				return "", w.forgetGoneUpload(ctx, job.ID, err)
+				return digests{}, w.forgetGoneUpload(ctx, job.ID, err)
 			}
 			part = Part{Number: number, Offset: offset, Size: partSize, ETag: etag, SHA256: hexDigest}
 			if err := w.Queue.SavePart(ctx, job.ID, part); err != nil {
-				return "", err
+				return digests{}, err
 			}
 		}
 		complete = append(complete, storage.MultipartPart{Number: number, ETag: part.ETag})
 	}
 	if err := dst.CompleteMultipart(ctx, key, upload.UploadID, complete); err != nil {
-		return "", w.forgetGoneUpload(ctx, job.ID, err)
+		return digests{}, w.forgetGoneUpload(ctx, job.ID, err)
 	}
 	// A completed upload ID cannot be resumed on a later repair or verification retry.
-	return hex.EncodeToString(fullHash.Sum(nil)), w.Queue.DeleteUpload(ctx, job.ID)
+	sums := digests{sha256: hex.EncodeToString(fullHash.Sum(nil)), md5: hex.EncodeToString(fullMD5.Sum(nil)), parts: partsETag(partSums)}
+	return sums, w.Queue.DeleteUpload(ctx, job.ID)
 }
 
 // forgetGoneUpload drops the saved state of an upload the store no longer knows, so that the retry starts a new one.

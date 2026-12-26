@@ -11,10 +11,12 @@ import (
 	"io/fs"
 	"log/slog"
 	"time"
+
+	"ncclone/internal/storage"
 )
 
 // checkReplicas runs the background mirror check every CheckInterval. Each verified replica is read back in full
-// at most once per RecheckAfter. Files opened through vfs are checked on their own (see openVerifiedReplica).
+// at most once in the time that recheck gives for its storage. Files opened through vfs are checked on their own (see openVerifiedReplica).
 func (w Worker) checkReplicas(ctx context.Context) {
 	ticker := time.NewTicker(cmp.Or(w.CheckInterval, time.Hour))
 	defer ticker.Stop()
@@ -36,20 +38,45 @@ func (w Worker) checkReplicas(ctx context.Context) {
 // the others; skip that storage if it happens.
 var checkPassLimit = 2000
 
-// dueReplica selects the replicas that are due, its argument being the latest check time that is due again.
+// dueReplica selects the replicas that are checked at all; due adds the condition on the last check.
 const dueReplica = ` FROM slm_copies b JOIN slm_generations g ON g.id=b.generation_id
- WHERE b.checked_at<? AND b.state='verified' AND b.deleted_at=0 AND g.sha256<>''
+ WHERE b.state='verified' AND b.deleted_at=0 AND g.sha256<>''
  AND EXISTS(SELECT 1 FROM slm_jobs j JOIN slm_policies p ON p.id=j.policy_id JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=b.storage_id AND d.prefix=j.destination_prefix
   WHERE j.generation_id=b.generation_id AND j.destination_id=b.storage_id AND j.object_key=b.object_key AND j.action='copy'
   AND p.enabled AND p.action='mirror' AND p.approved_revision IS NOT NULL)`
 
-func (w Worker) dueBefore(now time.Time) int64 {
-	return now.Add(-cmp.Or(w.RecheckAfter, 24*time.Hour)).Unix()
+// recheck returns the least time between two read-backs on a storage of this kind; negative means never. Reading back
+// from an object store costs traffic, so by default it happens once a year there.
+func (w Worker) recheck(kind string) time.Duration {
+	def := 365 * 24 * time.Hour
+	if kind == "local" {
+		def = 24 * time.Hour
+	}
+	return cmp.Or(w.RecheckAfter[kind], w.RecheckAfter[""], def)
+}
+
+// due returns dueReplica narrowed to the copies last checked long enough ago for the kind of their storage, and its
+// arguments.
+func (w Worker) due(now time.Time) (query string, args []any) {
+	before := func(kind string) int64 {
+		d := w.recheck(kind)
+		if d < 0 {
+			return 0 // never: no check time is below it
+		}
+		return now.Add(-d).Unix()
+	}
+	query = dueReplica + " AND b.checked_at<(SELECT CASE s.kind"
+	for _, kind := range storage.Kinds() {
+		query += " WHEN '" + kind + "' THEN CAST(? AS BIGINT)"
+		args = append(args, before(kind))
+	}
+	return query + " ELSE CAST(? AS BIGINT) END FROM storages s WHERE s.id=b.storage_id)", append(args, before(""))
 }
 
 // dueReplicas returns up to checkPassLimit due copies, the longest unchecked first, so that none is starved.
 func (w Worker) dueReplicas(ctx context.Context) ([]int64, error) {
-	rows, err := w.Queue.DB.Query(ctx, "SELECT b.id"+dueReplica+" ORDER BY b.checked_at, b.id LIMIT ?", w.dueBefore(time.Now()), checkPassLimit)
+	query, args := w.due(time.Now())
+	rows, err := w.Queue.DB.Query(ctx, "SELECT b.id"+query+" ORDER BY b.checked_at, b.id LIMIT ?", append(args, checkPassLimit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -102,12 +129,13 @@ func (w Worker) warnNoGoodCopy(ctx context.Context) error {
 }
 
 // sampleReplica reads the replica id in full, if it is still due, and quarantines it when its size or sha256 differ
-// from the generation. A checked replica is marked with the time, so it is not due again until RecheckAfter has passed.
+// from the generation. A checked replica is marked with the time, so it is not due again until the time of recheck has passed.
 func (w Worker) sampleReplica(ctx context.Context, id int64) error {
 	now := time.Now()
 	var sid, size int64
 	var key, want string
-	err := w.Queue.DB.QueryRow(ctx, "SELECT b.storage_id,b.object_key,g.size,g.sha256"+dueReplica+" AND b.id=?", w.dueBefore(now), id).Scan(&sid, &key, &size, &want)
+	query, args := w.due(now)
+	err := w.Queue.DB.QueryRow(ctx, "SELECT b.storage_id,b.object_key,g.size,g.sha256"+query+" AND b.id=?", append(args, id)...).Scan(&sid, &key, &size, &want)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

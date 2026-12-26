@@ -9,6 +9,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"time"
 
 	"ncclone/internal/db"
 	"ncclone/internal/storage"
@@ -148,9 +149,10 @@ func exists(ctx context.Context, b storage.Backend, key string) (bool, error) {
 var moveMu sync.Mutex
 
 // moveObject moves an object and runs record in a short transaction; the caller holds moveMu. Except for a local
-// rename, the old object goes last, so the database always names one that exists.
+// rename, the old object goes last, so the database always names one that exists. copied checks the new object before
+// that, where one was made by copying.
 // shortcut: a crash before that delete leaves the old object on the mirror; sweep unrecorded objects if they add up.
-func moveObject(ctx context.Context, d *db.DB, dst storage.Backend, from, to string, record func(*db.Tx) error) error {
+func moveObject(ctx context.Context, d *db.DB, dst storage.Backend, from, to string, record func(*db.Tx) error, copied ...func() error) error {
 	if err := mkdirParents(ctx, dst, to); err != nil {
 		return err
 	}
@@ -166,6 +168,11 @@ func moveObject(ctx context.Context, d *db.DB, dst storage.Backend, from, to str
 		if err := dst.Copy(ctx, from, to); err != nil {
 			return err
 		}
+		for _, check := range copied {
+			if err := check(); err != nil {
+				return err
+			}
+		}
 	}
 	if err := d.InTx(ctx, record); err != nil || local {
 		return err
@@ -177,8 +184,9 @@ func moveObject(ctx context.Context, d *db.DB, dst storage.Backend, from, to str
 }
 
 // publish moves the checked copy at written into its place. check validates the job in a transaction; record stores the
-// copy under its key. Every step can be repeated, so a crash in between is finished by the retried job.
-func publish(ctx context.Context, d *db.DB, job *Job, dst storage.Backend, written, prefix string, check func(tx *db.Tx, source bool) error, record func(*db.Tx, string) error) error {
+// copy under its key. checkFinal verifies what an object store made at the final name. Every step can be repeated, so a
+// crash in between is finished by the retried job.
+func publish(ctx context.Context, d *db.DB, job *Job, dst storage.Backend, written, prefix string, check func(tx *db.Tx, source bool) error, record func(*db.Tx, string) error, checkFinal func(string) error) error {
 	moveMu.Lock()
 	defer moveMu.Unlock()
 	// The source may have been renamed while this job copied it: take the key as it is now.
@@ -242,6 +250,7 @@ func publish(ctx context.Context, d *db.DB, job *Job, dst storage.Backend, writt
 	if err := keepUnknown(ctx, d, dst, job.DestinationID, prefix, final, fmt.Sprintf("existing-%d", job.ID)); err != nil {
 		return err
 	}
+	wrong := false
 	err := moveObject(ctx, d, dst, written, final, func(tx *db.Tx) error {
 		// The source may have changed during the move. The copy is still a true one of its version, so it is kept.
 		if err := check(tx, false); err != nil {
@@ -256,7 +265,14 @@ func publish(ctx context.Context, d *db.DB, job *Job, dst storage.Backend, writt
 			return err
 		}
 		return record(tx, final)
+	}, func() error {
+		err := checkFinal(final)
+		wrong = err != nil
+		return err
 	})
+	if wrong {
+		return errors.Join(err, dropWrongCopy(ctx, d, dst, job.DestinationID, final))
+	}
 	if errors.Is(err, ErrStaleJob) { // the mirror was removed during the move: take back an object nothing names
 		var used bool
 		if qerr := d.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM slm_copies WHERE storage_id=? AND object_key=?)", job.DestinationID, final).Scan(&used); qerr != nil {
@@ -267,4 +283,23 @@ func publish(ctx context.Context, d *db.DB, job *Job, dst storage.Backend, writt
 		}
 	}
 	return err
+}
+
+// dropWrongCopy removes the object that failed its check at final, so that the retry does not keep it as an unknown
+// file. A copy recorded there was overwritten by it: it is quarantined, and the object stays for the repair.
+func dropWrongCopy(ctx context.Context, d *db.DB, dst storage.Backend, storageID int64, final string) error {
+	if _, err := d.Exec(ctx, "UPDATE slm_copies SET state='quarantined', quarantine_reason='checksum mismatch', checked_at=? WHERE storage_id=? AND object_key=? AND state='verified'",
+		time.Now().Unix(), storageID, final); err != nil {
+		return err
+	}
+	var recorded bool
+	if err := d.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM slm_copies WHERE storage_id=? AND object_key=?)", storageID, final).Scan(&recorded); err != nil || recorded {
+		return err
+	}
+	// Remove is recursive, so it must not take objects below the name with it.
+	below, err := dst.List(ctx, final)
+	if err != nil || len(below) > 0 {
+		return err
+	}
+	return dst.Remove(ctx, final)
 }

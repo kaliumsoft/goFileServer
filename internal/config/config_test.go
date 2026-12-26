@@ -1,10 +1,12 @@
 package config
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func load(t *testing.T, body string) error {
@@ -76,5 +78,51 @@ func TestSLMObservation(t *testing.T) {
 func TestSLMWorker(t *testing.T) {
 	if err := load(t, "slm:\n  worker: true\n"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSLMRecheckAfter(t *testing.T) {
+	const day = 24 * time.Hour
+	parse := func(value string) (*Config, error) {
+		p := filepath.Join(t.TempDir(), "c.yaml")
+		if err := os.WriteFile(p, []byte("base_url: https://x.test\nslm:\n  "+value+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(p)
+	}
+	one := func(d time.Duration) Recheck { return Recheck{"": d} }
+	for line, want := range map[string]Recheck{
+		"worker: true": nil, "recheck_after:": nil,
+		"recheck_after: 0": one(0), "recheck_after: 0d": one(0), "recheck_after: 0s": one(0),
+		"recheck_after: 30d": one(30 * day), `recheck_after: "365d"`: one(365 * day), "recheck_after: 106751d": one(106751 * day),
+		"recheck_after: 24h": one(day), "recheck_after: 720h": one(720 * time.Hour), "recheck_after: 90m": one(90 * time.Minute),
+		"recheck_after: never":                  one(-1),
+		"recheck_after: {s3: 365d, local: 30d}": {"s3": 365 * day, "local": 30 * day},
+		"recheck_after:\n    s3: never":         {"s3": -1},
+		"recheck_after: {local: 0, s3: }":       {"local": 0},
+		"recheck_after: {}":                     {},
+	} {
+		c, err := parse(line)
+		if err != nil {
+			t.Errorf("%s: %v", line, err)
+		} else if !maps.Equal(c.SLM.RecheckAfter, want) {
+			t.Errorf("%s: %v, want %v", line, c.SLM.RecheckAfter, want)
+		}
+	}
+	for _, value := range []string{"30days", "d", "-1d", "1.5d", "106752d", "99999999999999999999d", "30", "-1h", "Never", "[1d]"} {
+		for line, key := range map[string]string{"recheck_after: " + value: "slm.recheck_after:", "recheck_after: {s3: " + value + "}": "slm.recheck_after.s3:"} {
+			if _, err := parse(line); err == nil || !strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), "30d") {
+				t.Errorf("%s: %v", line, err)
+			}
+		}
+	}
+	for line, want := range map[string]string{
+		"recheck_after: {webdav: never}":  `unknown storage kind "webdav"; valid kinds are local, s3`,
+		`recheck_after: {"": 30d}`:        `unknown storage kind ""`,
+		"recheck_after: {s3: 1d, s3: 2d}": "slm.recheck_after",
+	} {
+		if _, err := parse(line); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", line, err)
+		}
 	}
 }

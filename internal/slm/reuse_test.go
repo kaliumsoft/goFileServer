@@ -294,7 +294,7 @@ func TestReusableDoesNotReadFileOfOtherSize(t *testing.T) {
 	for body, want := range map[string]int{"an older file": 0, "HELLO": 1} {
 		f.place(t, f.key, body)
 		reads = 0
-		seen, _, err := w.reusable(f.ctx, job, opened{dst, &reads}, strings.NewReader("hello"), 5, "")
+		seen, _, _, err := w.reusable(f.ctx, job, opened{dst, &reads}, strings.NewReader("hello"), 5, "")
 		if err != nil || seen != nil || reads != want {
 			t.Fatal(body, seen, reads, err)
 		}

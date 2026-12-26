@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"time"
 )
 
@@ -26,6 +28,7 @@ type Info struct {
 	IsDir bool
 	Size  int64
 	MTime time.Time
+	ETag  string // without quotes, lower case; "" when the backend has none
 }
 
 type Backend interface {
@@ -54,17 +57,25 @@ type MultipartPart struct {
 	ETag   string
 }
 
-// Open builds a backend from a storages row. dataDir anchors relative local roots.
-func Open(kind, config, dataDir string) (Backend, error) {
-	switch kind {
-	case "local":
+// openers holds every storage kind this version can open.
+var openers = map[string]func(config, dataDir string) (Backend, error){
+	"local": func(config, dataDir string) (Backend, error) {
 		var c struct{ Root string }
 		if err := json.Unmarshal([]byte(config), &c); err != nil {
 			return nil, err
 		}
 		return NewLocal(c.Root, dataDir)
-	case "s3":
-		return OpenS3(config)
+	},
+	"s3": func(config, _ string) (Backend, error) { return OpenS3(config) },
+}
+
+// Kinds returns the values of storages.kind that Open knows.
+func Kinds() []string { return slices.Sorted(maps.Keys(openers)) }
+
+// Open builds a backend from a storages row. dataDir anchors relative local roots.
+func Open(kind, config, dataDir string) (Backend, error) {
+	if open := openers[kind]; open != nil {
+		return open(config, dataDir)
 	}
 	return nil, fmt.Errorf("unknown storage kind %q", kind)
 }

@@ -3,14 +3,18 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"ncclone/internal/storage"
 
 	"gopkg.in/yaml.v3"
 )
@@ -70,8 +74,9 @@ type Config struct {
 		TimeScale float64 `yaml:"time_scale"`
 		// CheckInterval is how often the background mirror check runs. 0 = 1h.
 		CheckInterval time.Duration `yaml:"check_interval"`
-		// RecheckAfter is the least time between two read-backs of one replica. 0 = 24h.
-		RecheckAfter time.Duration `yaml:"recheck_after"`
+		// RecheckAfter is the least time between two read-backs of one replica, one value or one per storage kind.
+		// 0 or left out = 24h for copies on local storages, 365 days for others.
+		RecheckAfter Recheck `yaml:"recheck_after"`
 	} `yaml:"slm"`
 
 	// OpenTelemetry export. Each set key overrides its OTEL_* environment variable; unset keys keep the environment.
@@ -95,6 +100,55 @@ type Config struct {
 		Driver string `yaml:"driver"` // sqlite | postgres
 		DSN    string `yaml:"dsn"`
 	} `yaml:"database"`
+}
+
+// Recheck holds slm.recheck_after per storage kind; "" is the single value that applies to all kinds. A negative
+// time means never.
+type Recheck map[string]time.Duration
+
+func (r *Recheck) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.MappingNode {
+		d, err := recheckTime("slm.recheck_after", n)
+		*r = Recheck{"": d}
+		return err
+	}
+	var values map[string]yaml.Node
+	if err := n.Decode(&values); err != nil {
+		return fmt.Errorf("slm.recheck_after: %w", err)
+	}
+	*r = Recheck{}
+	for kind, v := range values {
+		if !slices.Contains(storage.Kinds(), kind) {
+			return fmt.Errorf("slm.recheck_after: unknown storage kind %q; valid kinds are %s", kind, strings.Join(storage.Kinds(), ", "))
+		}
+		if v.Tag == "!!null" {
+			continue
+		}
+		d, err := recheckTime("slm.recheck_after."+kind, &v)
+		if err != nil {
+			return err
+		}
+		(*r)[kind] = d
+	}
+	return nil
+}
+
+// recheckTime reads never, whole days such as 30d, or a Go duration.
+func recheckTime(key string, n *yaml.Node) (time.Duration, error) {
+	const day = 24 * time.Hour
+	if n.Kind == yaml.ScalarNode {
+		if n.Value == "never" {
+			return -1, nil
+		}
+		if days, ok := strings.CutSuffix(n.Value, "d"); ok {
+			if v, err := strconv.ParseUint(days, 10, 64); err == nil && v <= uint64(math.MaxInt64/day) {
+				return time.Duration(v) * day, nil
+			}
+		} else if d, err := time.ParseDuration(n.Value); err == nil && d >= 0 {
+			return d, nil
+		}
+	}
+	return 0, fmt.Errorf("%s: %q is not valid; use whole days such as 30d, a duration such as 24h, or never", key, n.Value)
 }
 
 type OIDCProvider struct {
@@ -147,8 +201,8 @@ func Load(path string) (*Config, error) {
 			c.SLM.TimeScale = v
 		}
 	}
-	if c.SLM.CheckInterval < 0 || c.SLM.RecheckAfter < 0 {
-		return nil, fmt.Errorf("slm.check_interval and slm.recheck_after must not be negative")
+	if c.SLM.CheckInterval < 0 {
+		return nil, fmt.Errorf("slm.check_interval must not be negative")
 	}
 	if c.SLM.TimeScale < 0 {
 		return nil, fmt.Errorf("slm.time_scale must not be negative")
