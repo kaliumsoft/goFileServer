@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode"
@@ -54,10 +55,17 @@ func (s *Service) ProvisionOIDC(ctx context.Context, provider, subject string, p
 	if profile.Email != "" && !strings.Contains(profile.Email, "@") {
 		profile.Email = ""
 	}
+	// Invalid names are skipped, never repaired: a trimmed name could grant access to another group.
+	var valid, skipped []string
 	for _, name := range groups {
-		if !validGroup(name) {
-			return nil, ErrInvalid
+		if validGroup(name) {
+			valid = append(valid, name)
+		} else {
+			skipped = append(skipped, name)
 		}
+	}
+	if len(skipped) > 0 {
+		slog.WarnContext(ctx, "oidc group names skipped", "provider", provider, "count", len(skipped), "first", fmt.Sprintf("%.200q", skipped[0])) // clipped: the name comes from the sign-in service
 	}
 	var uid int64
 	err := s.DB.InTx(ctx, func(tx *db.Tx) error {
@@ -99,7 +107,7 @@ func (s *Service) ProvisionOIDC(ctx context.Context, provider, subject string, p
 		if _, err := tx.Exec(ctx, `DELETE FROM group_members WHERE user_id = ? AND source = ?`, uid, source); err != nil {
 			return err
 		}
-		for _, name := range groups {
+		for _, name := range valid {
 			if _, err := tx.Exec(ctx, `INSERT INTO groups (name) VALUES (?) ON CONFLICT (name) DO NOTHING`, name); err != nil {
 				return err
 			}

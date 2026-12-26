@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -118,11 +119,7 @@ func TestChunkReaderOpensChunksInSequence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	list, err := chunks(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &chunkReader{dir: dir, chunks: list}
+	r := &chunkReader{dir: dir, chunks: chunkInfos(t, dir)}
 	defer r.Close()
 	buf := make([]byte, 1)
 	if n, err := r.Read(buf); n != 1 || err != nil || string(buf) != "a" {
@@ -254,5 +251,106 @@ func TestRcloneChunkRanges(t *testing.T) {
 				t.Fatalf("assembled %q", got)
 			}
 		})
+	}
+}
+
+// Clients overwrite by default: the folder they replace must be recoverable.
+func TestMoveOntoFolderKeepsItInTrash(t *testing.T) {
+	h, u := uploadHandler(t)
+	const base = "/remote.php/dav/files/alice/"
+	uploadRequest(t, h, u, "MKCOL", base+"Photos", "", http.StatusCreated)
+	uploadRequest(t, h, u, "PUT", base+"Photos/1.raw", "raw", http.StatusCreated)
+	uploadRequest(t, h, u, "PUT", base+"new", "x", http.StatusCreated)
+	uploadRequest(t, h, u, "MOVE", base+"new", "", http.StatusNoContent, "Destination", base+"Photos")
+	items, err := h.FS.TrashItems(context.Background(), u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ViewPath != "Photos" || !items[0].IsDir {
+		t.Fatalf("trash holds %+v, want the folder Photos", items)
+	}
+}
+
+// The chunks are on local disk already, so assembling them must not copy them into TempDir.
+func TestAssembledUploadIsNotSpooled(t *testing.T) {
+	h, u := uploadHandler(t)
+	const up = "/remote.php/dav/uploads/alice/transfer"
+	const dst = "/remote.php/dav/files/alice/file.txt"
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	uploadRequest(t, h, u, "MKCOL", up, "", http.StatusCreated)
+	uploadRequest(t, h, u, "PUT", up+"/1", "hello ", http.StatusCreated)
+	uploadRequest(t, h, u, "PUT", up+"/2", "world", http.StatusCreated)
+	h.FS.TempDir = filepath.Join(blocker, "spool") // cannot be created
+	uploadRequest(t, h, u, "MOVE", up+"/.file", "", http.StatusCreated, "Destination", dst,
+		"OC-Checksum", "SHA1:2aae6c35c94fcfb415dbe95f408b9ce91ee846ed")
+	if got := uploadRequest(t, h, u, "GET", dst, "", http.StatusOK); got != "hello world" {
+		t.Fatalf("assembled %q", got)
+	}
+	var digest string
+	if err := h.Files.DB.QueryRow(context.Background(), `SELECT sha256 FROM filecache WHERE path = 'file.txt'`).Scan(&digest); err != nil {
+		t.Fatal(err)
+	}
+	if want := "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"; digest != want {
+		t.Fatalf("recorded sha256 %s", digest)
+	}
+}
+
+func chunkInfos(t *testing.T, dir string) (out []fs.FileInfo) {
+	t.Helper()
+	list, err := chunks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range list {
+		fi, err := c.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, fi)
+	}
+	return out
+}
+
+// swappedBody replaces a chunk between the read that checks the bytes and the read that stores them.
+type swappedBody struct {
+	*chunkReader
+	swap func()
+}
+
+func (b swappedBody) Seek(offset int64, whence int) (int64, error) {
+	b.swap()
+	return b.chunkReader.Seek(offset, whence)
+}
+
+func TestChunkReplacedDuringAssemblyKeepsTheOldFile(t *testing.T) {
+	h, u := uploadHandler(t)
+	const dst = "/remote.php/dav/files/alice/file.txt"
+	uploadRequest(t, h, u, "PUT", dst, "old", http.StatusCreated)
+	dir := t.TempDir()
+	put := func(name, data string) { // as a chunk PUT does: a new file renamed over the old one
+		tmp := filepath.Join(dir, ".part")
+		if err := os.WriteFile(tmp, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("1", "hello ")
+	put("2", "world")
+	body := swappedBody{&chunkReader{dir: dir, chunks: chunkInfos(t, dir)}, func() { put("2", "WORLD") }}
+	defer body.Close()
+	_, _, err := h.FS.Put(context.Background(), u, "file.txt", body, 11, 0, "", vfs.Conditions{})
+	if !errors.Is(err, errChunkChanged) {
+		t.Fatalf("replaced chunk: %v", err)
+	}
+	if got := uploadRequest(t, h, u, "GET", dst, "", http.StatusOK); got != "old" {
+		t.Fatalf("destination changed to %q", got)
+	}
+	if _, err := body.chunkReader.Seek(1, io.SeekStart); err == nil {
+		t.Fatal("seek into the middle accepted")
 	}
 }

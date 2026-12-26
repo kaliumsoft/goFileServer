@@ -57,7 +57,7 @@ The dashboard and API require an administrator session. Mutating browser/API req
 
 ## Cache limits
 
-Verified replica reads use a process-local 64 MiB LRU cache. Entries larger than the limit are not cached. Eviction is size-bounded. Generation IDs prevent a newer file from reusing older cached bytes. Promotion writes a cached generation back to its source path only when explicitly requested by code.
+Verified replica reads use a process-local 64 MiB LRU cache. Entries larger than the limit are not cached. Such a copy is checked in full on every request from a local disk at normal speed. On other storage, or a local disk that read slower than 50 MB/s, a passed check is trusted for 10 minutes while size and date stay; damage in that time that leaves both unchanged is served. Eviction is size-bounded. Generation IDs prevent a newer file from reusing older cached bytes. Promotion writes a cached generation back to its source path only when explicitly requested by code.
 
 ## Verification
 

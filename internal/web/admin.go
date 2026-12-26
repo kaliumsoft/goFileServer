@@ -49,7 +49,8 @@ type userRow struct {
 	*users.User
 	AppPasswords []users.AppPassword
 	QuotaGB      string
-	Groups       map[int64]bool
+	Groups       map[int64]bool // all memberships, for the badges
+	LocalGroups  map[int64]bool // those the form saves
 }
 
 type slmStorageRow struct {
@@ -184,14 +185,14 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		oidcRows = append(oidcRows, oidcRow{c, h.basePath()})
 	}
 	aps, _ := h.Auth.Users.AppPasswords(ctx)
-	memberships, err := h.Auth.Users.MembershipsByUser(ctx)
+	local, memberships, err := h.Auth.Users.MembershipsByUser(ctx)
 	if err != nil {
 		http.Error(w, "could not load group memberships", http.StatusInternalServerError)
 		return
 	}
 	rows := make([]userRow, 0, len(us))
 	for _, u := range us {
-		row := userRow{User: u, Groups: map[int64]bool{}}
+		row := userRow{User: u, Groups: map[int64]bool{}, LocalGroups: map[int64]bool{}}
 		if u.Quota >= 0 {
 			row.QuotaGB = strconv.FormatFloat(float64(u.Quota)/(1<<30), 'f', -1, 64)
 		}
@@ -202,6 +203,9 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		}
 		for _, gid := range memberships[u.ID] {
 			row.Groups[gid] = true
+		}
+		for _, gid := range local[u.ID] {
+			row.LocalGroups[gid] = true
 		}
 		rows = append(rows, row)
 	}
@@ -231,9 +235,7 @@ func (h *Handler) userUpdate(r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	if err := h.Auth.Users.Update(ctx, id, r.FormValue("display_name"), r.FormValue("email"), r.FormValue("admin") != "", r.FormValue("disabled") != "", quota); err != nil {
-		return err
-	}
+	// Each write below commits on its own, so everything that can be refused is checked before the first one.
 	var gids []int64
 	for _, v := range r.Form["group"] {
 		g, err := strconv.ParseInt(v, 10, 64)
@@ -242,10 +244,28 @@ func (h *Handler) userUpdate(r *http.Request) error {
 		}
 		gids = append(gids, g)
 	}
+	groups, err := h.Auth.Users.Groups(ctx)
+	if err != nil {
+		return err
+	}
+	for _, g := range gids {
+		if !slices.ContainsFunc(groups, func(have users.Group) bool { return have.ID == g }) {
+			return users.ErrNotFound
+		}
+	}
+	pw := r.FormValue("password")
+	if pw != "" {
+		if err := users.CheckNewPassword(pw); err != nil {
+			return err
+		}
+	}
+	if err := h.Auth.Users.Update(ctx, id, r.FormValue("display_name"), r.FormValue("email"), r.FormValue("admin") != "", r.FormValue("disabled") != "", quota); err != nil {
+		return err
+	}
 	if err := h.Auth.Users.SetGroups(ctx, id, gids); err != nil {
 		return err
 	}
-	if pw := r.FormValue("password"); pw != "" {
+	if pw != "" {
 		// A reset usually means a taken-over account: password, sessions and app passwords change in one step.
 		return h.Auth.Users.ResetPassword(ctx, id, pw)
 	}

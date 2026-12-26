@@ -344,7 +344,9 @@ func TestRecoverUnfinishedRemoteRename(t *testing.T) {
 			}
 			o.Details.Old = e
 			if tc.partial {
-				o.Details.Fingerprint = "of more bytes"
+				if _, err := be.Write(ctx, o.DstPath, strings.NewReader("o"), 1, time.Time{}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := errors.Join(s.forgetOperation(ctx, o), s.beginOperation(ctx, &o)); err != nil {
 				t.Fatal(err)

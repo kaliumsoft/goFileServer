@@ -101,3 +101,30 @@ func TestMountCmd(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestUserDisableKeepsSignInAdminTemporary(t *testing.T) {
+	d := dbtest.Open(t)
+	ctx := context.Background()
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := files.New(ctx, d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.Close()
+	us := &users.Service{DB: d, Files: fs}
+	u, err := us.ProvisionOIDC(ctx, "idp", "bob", users.OIDCProfile{Username: "bob"}, nil, true)
+	if err != nil || !u.IsAdmin {
+		t.Fatalf("no temporary admin: %+v, %v", u, err)
+	}
+	for _, cmd := range []string{"disable", "enable"} {
+		if err := userRun(ctx, us, []string{cmd, u.Username}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
+			t.Fatal(cmd, err)
+		}
+		got, err := us.ByID(ctx, u.ID)
+		if err != nil || got.LocalAdmin {
+			t.Fatalf("after %s: admin right stored as local: %+v, %v", cmd, got, err)
+		}
+	}
+}

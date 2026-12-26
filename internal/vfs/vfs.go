@@ -24,6 +24,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	"ncclone/internal/files"
+	"ncclone/internal/storage"
 	"ncclone/internal/users"
 )
 
@@ -61,7 +62,7 @@ type Service struct {
 	Users *users.Service
 	// NoActivity stops recording Activity events (config activity: false).
 	NoActivity bool
-	// TempDir holds the temporary copy of each upload body while it is checked; empty = the files data dir.
+	// TempDir holds the temporary copy of a request body while it is checked; empty = the files data dir.
 	TempDir string
 	locks   lockTable // path locks of running operations (locks.go)
 	// DAVLocks are the WebDAV write locks; every write through the service checks them (davlocks.go).
@@ -140,6 +141,7 @@ type root struct {
 	permissions     int
 	entry           *files.Entry
 	key             string
+	fileID          int64 // the shared file (0 = mount)
 }
 
 // roots lists the mounts and incoming user/group shares grafted into u's tree, deepest first
@@ -164,12 +166,13 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 	if err != nil {
 		return nil, err
 	}
+	// All rows are read before the next query, so no second connection is needed while these are open.
 	var out []root
-	seen := map[string]bool{}
+	var names []string
+	var shareFiles []int64
 	for rows.Next() {
 		var r root
-		var fileID int64
-		if err := rows.Scan(&r.key, &r.point, &r.sid, &r.physical, &r.owner, &r.permissions, &fileID); err != nil {
+		if err := rows.Scan(&r.key, &r.point, &r.sid, &r.physical, &r.owner, &r.permissions, &r.fileID); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -177,16 +180,32 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 		if r.point == "" || !validPath(r.point) || hidden(r.point) {
 			continue
 		}
-		// An incoming share must never hide the recipient's own file or another root: rename it "name (2)", "name (3)"...
-		base := r.point
-		for i := 2; seen[r.point] || s.ownEntryExists(ctx, u, r.point); i++ {
-			r.point = base + " (" + strconv.Itoa(i) + ")"
+		names = append(names, r.point)
+		if r.fileID != 0 {
+			shareFiles = append(shareFiles, r.fileID)
 		}
-		seen[r.point] = true
 		out = append(out, r)
 	}
 	err = rows.Err()
 	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	own, err := s.ownEntries(ctx, u, names)
+	if err != nil {
+		return nil, err
+	}
+	// An incoming share must never hide the recipient's own file or another root: rename it "name (2)", "name (3)"...
+	seen := map[string]bool{}
+	for i := range out {
+		r := &out[i]
+		base := r.point
+		for n := 2; seen[r.point] || own[r.point] || (r.point != base && s.ownEntryExists(ctx, u, r.point)); n++ {
+			r.point = base + " (" + strconv.Itoa(n) + ")"
+		}
+		seen[r.point] = true
+	}
+	shared, err := s.Files.ByIDs(ctx, shareFiles)
 	if err != nil {
 		return nil, err
 	}
@@ -200,9 +219,15 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 				continue
 			}
 		}
-		e, err := s.Files.Get(ctx, r.sid, r.physical)
-		if errors.Is(err, files.ErrNotExist) {
-			continue // shared file vanished from disk; the share stays until its owner removes it
+		var e *files.Entry
+		var err error
+		if r.fileID != 0 {
+			// A shared file in the trash keeps its row, under the hidden folder.
+			if e = shared[r.fileID]; e == nil || hidden(e.Path) {
+				continue // the share stays until its owner removes it
+			}
+		} else if e, err = s.Files.Get(ctx, r.sid, r.physical); errors.Is(err, files.ErrNotExist) {
+			continue
 		}
 		if err != nil {
 			return nil, err
@@ -212,6 +237,46 @@ func (s *Service) roots(ctx context.Context, u *users.User) ([]root, error) {
 	}
 	sort.SliceStable(kept, func(i, j int) bool { return strings.Count(kept[i].point, "/") > strings.Count(kept[j].point, "/") })
 	return kept, nil
+}
+
+// ownEntries tells which of names the user's home already has at its top level, with one query for all of them.
+func (s *Service) ownEntries(ctx context.Context, u *users.User, names []string) (map[string]bool, error) {
+	own := map[string]bool{}
+	if len(names) == 0 {
+		return own, nil
+	}
+	args := []any{u.HomeStorageID}
+	for _, name := range names {
+		args = append(args, name)
+	}
+	rows, err := s.Files.DB.Query(ctx, `SELECT path FROM filecache WHERE storage_id = ? AND path IN (?`+strings.Repeat(", ?", len(names)-1)+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		own[p] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	be, err := s.Files.Backend(ctx, u.HomeStorageID)
+	if err != nil {
+		return own, nil // a home that cannot be opened has no entries beyond the indexed ones
+	}
+	// A file dropped in from outside has no row.
+	for _, name := range names {
+		if !own[name] {
+			_, err := be.Stat(ctx, name)
+			own[name] = err == nil
+		}
+	}
+	return own, nil
 }
 
 // ownEntryExists reports whether the user's home already has an entry at top-level name.
@@ -232,6 +297,7 @@ func (s *Service) statWithRoots(ctx context.Context, u *users.User, p string, ro
 	}
 	sid, physical, owner, permissions := u.HomeStorageID, p, u.ID, All
 	mountRoot, shareID := false, int64(0)
+	var e *files.Entry
 	for _, r := range roots {
 		if beneath(p, r.point) {
 			sid, owner, permissions = r.sid, r.owner, r.permissions
@@ -241,6 +307,9 @@ func (s *Service) statWithRoots(ctx context.Context, u *users.User, p string, ro
 				physical = path.Join(physical, rel)
 			}
 			mountRoot = p == r.point
+			if mountRoot && r.fileID != 0 {
+				e = r.entry // roots just read it; reading it again would cost a listing one query per share
+			}
 			if id, ok := strings.CutPrefix(r.key, "s"); ok {
 				shareID, _ = strconv.ParseInt(id, 10, 64)
 			}
@@ -250,9 +319,11 @@ func (s *Service) statWithRoots(ctx context.Context, u *users.User, p string, ro
 	if hidden(physical) || permissions&Read == 0 {
 		return nil, files.ErrNotExist
 	}
-	e, err := s.Files.Get(ctx, sid, physical)
-	if err != nil {
-		return nil, err
+	if e == nil {
+		var err error
+		if e, err = s.Files.Get(ctx, sid, physical); err != nil {
+			return nil, err
+		}
 	}
 	copy := *e
 	if p != "" {
@@ -564,58 +635,71 @@ func (s *Service) put(ctx context.Context, u *users.User, p string, body io.Read
 	return n, created, err
 }
 
-// spoolLimit returns how many bytes the caller may write to p (-1 = unlimited), or why the write is refused.
-func (s *Service) spoolLimit(ctx context.Context, u *users.User, p string, size int64) (int64, error) {
+// spoolLimit returns how many bytes the caller may write to p (-1 = unlimited) and the storage they go to, or why the
+// write is refused.
+func (s *Service) spoolLimit(ctx context.Context, u *users.User, p string, size int64) (int64, int64, error) {
 	u, err := s.principal(ctx, u)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	par, old, err := s.destination(ctx, u, p)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	previous, permission := int64(0), Create
 	if old != nil {
 		if old.Entry.IsDir {
-			return 0, files.ErrIsDir
+			return 0, 0, files.ErrIsDir
 		}
 		permission, previous = Update, old.Entry.Size
 	}
 	if par.Permissions&permission == 0 || (old != nil && old.Permissions&Update == 0) {
-		return 0, ErrForbidden
+		return 0, 0, ErrForbidden
 	}
 	remaining, err := s.remaining(ctx, par.Entry.StorageID, previous)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if remaining >= 0 && size > remaining {
-		return 0, ErrQuota
+		return 0, 0, ErrQuota
 	}
 	if remaining < -1 {
-		return 0, ErrQuota
+		return 0, 0, ErrQuota
 	}
-	return remaining, nil
+	return remaining, par.Entry.StorageID, nil
 }
 
-// Put spools the body to a temp file BEFORE taking the service lock: a slow client must not block every other write.
+// Put checks the whole body BEFORE taking the service lock: a slow client must not block every other write.
+// It spools the body to a temp file for that. A body that can seek, bound for a local disk, is read twice from its
+// start instead, so it must not change between the two reads.
+// Other storages get the temp file: S3 uploads the parts of an *os.File in parallel, those of a plain reader one by one.
 func (s *Service) Put(ctx context.Context, u *users.User, p string, r io.Reader, size, mtime int64, checksum string, cond Conditions) (*Node, bool, error) {
 	if err := s.CheckWritable(ctx, u, p); err != nil {
 		return nil, false, err
 	}
 	// Permission and quota are checked BEFORE spooling so a forbidden or over-quota client cannot fill the disk.
-	limit, err := s.spoolLimit(ctx, u, p, size)
+	limit, sid, err := s.spoolLimit(ctx, u, p, size)
 	if err != nil {
 		return nil, false, err
 	}
-	tmpDir := cmp.Or(s.TempDir, s.Files.DataDir)
-	if err := os.MkdirAll(tmpDir, 0o750); err != nil {
-		return nil, false, err
+	again, local := r.(io.ReadSeeker)
+	if local {
+		be, _ := s.Files.Backend(ctx, sid) // nil on error, so spooled: the store reports why it cannot be opened
+		_, local = be.(*storage.Local)
 	}
-	tmp, err := os.CreateTemp(tmpDir, "put-*")
-	if err != nil {
-		return nil, false, err
+	var dst io.Writer = io.Discard
+	if !local {
+		tmpDir := cmp.Or(s.TempDir, s.Files.DataDir)
+		if err := os.MkdirAll(tmpDir, 0o750); err != nil {
+			return nil, false, err
+		}
+		tmp, err := os.CreateTemp(tmpDir, "put-*")
+		if err != nil {
+			return nil, false, err
+		}
+		defer func() { tmp.Close(); os.Remove(tmp.Name()) }()
+		again, dst = tmp, tmp
 	}
-	defer func() { tmp.Close(); os.Remove(tmp.Name()) }()
 	src := r
 	readLimit := limit
 	if size >= 0 {
@@ -624,10 +708,9 @@ func (s *Service) Put(ctx context.Context, u *users.User, p string, r io.Reader,
 	if readLimit >= 0 && readLimit < math.MaxInt64 {
 		src = io.LimitReader(r, readLimit+1) // one byte over the limit proves the client exceeds it
 	}
-	var dst io.Writer = tmp
 	sum, want := newChecksum(checksum)
 	if sum != nil {
-		dst = io.MultiWriter(tmp, sum)
+		dst = io.MultiWriter(dst, sum)
 	}
 	_, bodySpan := tracer.Start(ctx, "vfs.put.body") // client upload time: the read waits on the client
 	n, err := io.Copy(dst, src)
@@ -645,10 +728,14 @@ func (s *Service) Put(ctx context.Context, u *users.User, p string, r io.Reader,
 	if err := checkSum(sum, want); err != nil {
 		return nil, false, err
 	}
-	if _, err = tmp.Seek(0, io.SeekStart); err != nil {
+	if _, err = again.Seek(0, io.SeekStart); err != nil {
 		return nil, false, err
 	}
-	r, size = tmp, n
+	r, size = again, n
+	if local {
+		// Hide Seek: files.Put would otherwise read the body once more to hash it before storing it.
+		r = struct{ io.Reader }{again}
+	}
 	unlock, lerr := s.lockPaths(ctx, u, p)
 	if lerr != nil {
 		return nil, false, lerr
@@ -827,11 +914,37 @@ func (s *Service) transfer(ctx context.Context, u *users.User, src, dst string, 
 	}
 	// What a recipient takes out of a share stays in the owner's trash, with its older versions, as when they delete it.
 	takeOut := move && n.ShareID != 0 && n.Entry.StorageID != par.Entry.StorageID
+	target := physicalChild(par, dst)
+	// The files layer erases a replaced folder, or a file that a folder replaces, so it goes to the trash first.
+	var replaced *files.TrashEntry
+	if old != nil && (old.Entry.IsDir || n.Entry.IsDir) {
+		// files.transfer refuses this too, but only after the trash would have taken the source along.
+		from := n.Entry.Path
+		if n.Entry.StorageID == par.Entry.StorageID && (from == "" || target == from || strings.HasPrefix(target, from+"/") || strings.HasPrefix(from, target+"/")) {
+			return nil, false, &files.Reason{Err: files.ErrInvalid, Text: "an item cannot be moved or copied onto itself or into its own subfolder"}
+		}
+		contains, err := s.hasRoots(ctx, u, dst)
+		if err != nil {
+			return nil, false, err
+		}
+		if contains {
+			return nil, false, forbid("the folder at the destination contains a mount, group folder or share root, which cannot be replaced")
+		}
+		if replaced, err = s.Files.Trash(ctx, old.Entry, u.ID, dst); err != nil {
+			return nil, false, err
+		}
+		overwrite = false
+	}
 	var created bool
 	if move && !takeOut {
-		_, created, err = s.Files.MoveTo(ctx, n.Entry, par.Entry.StorageID, physicalChild(par, dst), overwrite)
+		_, created, err = s.Files.MoveTo(ctx, n.Entry, par.Entry.StorageID, target, overwrite)
 	} else {
-		_, created, err = s.Files.CopyTo(ctx, n.Entry, par.Entry.StorageID, physicalChild(par, dst), overwrite)
+		_, created, err = s.Files.CopyTo(ctx, n.Entry, par.Entry.StorageID, target, overwrite)
+	}
+	if err != nil && replaced != nil {
+		// If the path is taken again meanwhile, the item stays in the trash.
+		_, restoreErr := s.Files.RestoreItem(context.WithoutCancel(ctx), u.ID, replaced)
+		err = errors.Join(err, restoreErr)
 	}
 	if err == nil && takeOut {
 		_, err = s.Files.Trash(ctx, n.Entry, u.ID, src)
@@ -840,7 +953,7 @@ func (s *Service) transfer(ctx context.Context, u *users.User, src, dst string, 
 		return nil, false, err
 	}
 	got, err := s.stat(ctx, u, dst)
-	return got, created, err
+	return got, created && replaced == nil, err
 }
 
 type backgroundKey struct{}

@@ -71,6 +71,10 @@ type Service struct {
 	Mirror     func(context.Context, *Entry) error
 	Changes    chan Change
 	readCache  *readCache
+	clock      func() time.Time // times the check of a mirror copy and the trust in it
+
+	trustMu sync.Mutex
+	trusted map[replicaKey]replicaTrust // mirror copies served without a new check, see replicatrust.go
 
 	// Lock, when set, holds one storage's lock; Prune calls it around each removal. Set by vfs.New.
 	Lock func(ctx context.Context, sid int64) (unlock func(), err error)
@@ -80,6 +84,13 @@ type Service struct {
 
 	skipMu  sync.Mutex
 	skipped map[skipRef]bool // folders cached empty until RetrySkipped reads them
+
+	mirrorMu sync.Mutex
+	// shortcut: a restart loses this list, the log names the files; store it in the database if that matters
+	unmirrored map[int64]bool // file IDs of saved uploads whose mirror copy could not be queued
+
+	busyMu sync.Mutex
+	busy   map[string]operation // running here only, like the path locks: a command line rescan does not see them
 }
 
 type skipRef struct {
@@ -92,7 +103,8 @@ func New(ctx context.Context, d *db.DB, dataDir string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{DB: d, DataDir: dataDir, InstanceID: id, backends: map[int64]storage.Backend{}, readCache: newReadCache(64 << 20)}, nil
+	return &Service{DB: d, DataDir: dataDir, InstanceID: id, backends: map[int64]storage.Backend{}, readCache: newReadCache(64 << 20),
+		clock: time.Now, trusted: map[replicaKey]replicaTrust{}}, nil
 }
 
 func randHex(n int) string {
@@ -227,26 +239,12 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 	if err := s.DB.QueryRow(ctx, `SELECT size, sha256 FROM slm_generations WHERE id = ?`, generation).Scan(&expectedSize, &expectedHash); err != nil {
 		return nil, err
 	}
-	rows, err := s.DB.Query(ctx, `SELECT c.id, c.storage_id, c.object_key FROM slm_copies c
-		JOIN slm_generations g ON g.id=c.generation_id JOIN slm_generations latest ON latest.id=?
-		LEFT JOIN slm_jobs j ON j.generation_id=g.id AND j.destination_id=c.storage_id
-			AND j.object_key=c.object_key AND j.action='copy' AND j.policy_id IS NOT NULL
-		LEFT JOIN slm_policies p ON p.id=j.policy_id AND p.enabled AND p.approved_revision IS NOT NULL
-		LEFT JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=c.storage_id AND d.prefix=j.destination_prefix
-		WHERE c.state='verified' AND c.deleted_at=0 AND (j.policy_id IS NULL OR d.policy_id IS NOT NULL) AND (g.id=latest.id OR
-			(latest.source_etag<>'' AND g.source_etag=latest.source_etag AND g.source_storage_id=latest.source_storage_id
-			AND g.source_path=latest.source_path AND g.sha256=latest.sha256 AND g.size=latest.size))
-		GROUP BY g.id,c.id,c.storage_id,c.object_key ORDER BY g.id DESC,MIN(d.priority) NULLS LAST,c.id`, generation)
+	copies, err := s.replicaCopies(ctx, generation)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var copyID, replicaStorage int64
-		var objectKey string
-		if err := rows.Scan(&copyID, &replicaStorage, &objectKey); err != nil {
-			return nil, err
-		}
+	for _, c := range copies {
+		copyID, replicaStorage, objectKey := c.id, c.storage, c.objectKey
 		if data, ok := s.readCache.get(cacheKey{generation: generation, path: p}); ok {
 			slog.Debug("served from mirror replica", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "cache", true)
 			return &memoryFile{data: data}, nil
@@ -255,6 +253,17 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 		if err != nil {
 			continue
 		}
+		key := replicaKey{copyID, objectKey}
+		if f, ok := s.openTrusted(ctx, b, key); ok {
+			slog.Debug("served from mirror replica", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "cache", false, "rechecked", false)
+			return f, nil
+		}
+		// Taken before the check, so a change during it is noticed. A copy that fits the cache needs none.
+		var before storage.Info
+		statErr := errors.ErrUnsupported
+		if expectedSize == 0 || expectedSize > s.readCache.limit {
+			before, statErr = b.Stat(ctx, objectKey)
+		}
 		f, err := b.Open(ctx, objectKey)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -262,7 +271,9 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 		if err == nil {
 			// Verify by streaming: only a replica small enough for the cache is held in memory.
 			hash, head := sha256.New(), &cappedBuffer{limit: s.readCache.limit}
+			start := s.clock()
 			n, readErr := io.Copy(io.MultiWriter(hash, head), f)
+			took := s.clock().Sub(start)
 			if readErr != nil {
 				f.Close()
 				continue
@@ -278,17 +289,53 @@ func (s *Service) openVerifiedReplica(ctx context.Context, sid int64, p string) 
 					f.Close()
 					return nil, err
 				}
+				// A local disk that read slowly is probably a network mount or a slow USB disk.
+				_, local := b.(*storage.Local)
+				if statErr == nil && (!local || float64(n) < took.Seconds()*replicaSlowRead) {
+					s.trustReplica(key, before)
+				}
 				return f, nil
 			}
 			f.Close()
 		}
 		slog.Warn("mirror replica failed verification, quarantined", "source_storage", sid, "path", p, "replica_storage", replicaStorage, "generation", generation, "copy", copyID)
+		s.forgetReplica(replicaKey{copyID, objectKey})
 		_, _ = s.DB.Exec(ctx, `UPDATE slm_copies SET state='quarantined' WHERE id=? AND object_key=? AND state='verified'`, copyID, objectKey)
 	}
-	if err := rows.Err(); err != nil {
+	return nil, fs.ErrNotExist
+}
+
+type replicaCopy struct {
+	id, storage int64
+	objectKey   string
+}
+
+// replicaCopies lists the copies that may serve generation, best first. It reads them all before returning,
+// so no database connection is held while a copy is checked.
+func (s *Service) replicaCopies(ctx context.Context, generation int64) ([]replicaCopy, error) {
+	rows, err := s.DB.Query(ctx, `SELECT c.id, c.storage_id, c.object_key FROM slm_copies c
+		JOIN slm_generations g ON g.id=c.generation_id JOIN slm_generations latest ON latest.id=?
+		LEFT JOIN slm_jobs j ON j.generation_id=g.id AND j.destination_id=c.storage_id
+			AND j.object_key=c.object_key AND j.action='copy' AND j.policy_id IS NOT NULL
+		LEFT JOIN slm_policies p ON p.id=j.policy_id AND p.enabled AND p.approved_revision IS NOT NULL
+		LEFT JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=c.storage_id AND d.prefix=j.destination_prefix
+		WHERE c.state='verified' AND c.deleted_at=0 AND (j.policy_id IS NULL OR d.policy_id IS NOT NULL) AND (g.id=latest.id OR
+			(latest.source_etag<>'' AND g.source_etag=latest.source_etag AND g.source_storage_id=latest.source_storage_id
+			AND g.source_path=latest.source_path AND g.sha256=latest.sha256 AND g.size=latest.size))
+		GROUP BY g.id,c.id,c.storage_id,c.object_key ORDER BY g.id DESC,MIN(d.priority) NULLS LAST,c.id`, generation)
+	if err != nil {
 		return nil, err
 	}
-	return nil, fs.ErrNotExist
+	defer rows.Close()
+	var copies []replicaCopy
+	for rows.Next() {
+		var c replicaCopy
+		if err := rows.Scan(&c.id, &c.storage, &c.objectKey); err != nil {
+			return nil, err
+		}
+		copies = append(copies, c)
+	}
+	return copies, rows.Err()
 }
 
 func (s *Service) recordAccess(ctx context.Context, sid int64, p string) error {
@@ -360,6 +407,31 @@ func row(ctx context.Context, q querier, sid int64, p string) (*Entry, error) {
 
 func (s *Service) ByID(ctx context.Context, id int64) (*Entry, error) {
 	return scanEntry(s.DB.QueryRow(ctx, `SELECT `+cols+` FROM filecache WHERE id = ?`, id))
+}
+
+// ByIDs is ByID for many files in one query; an ID without a row is left out of the map.
+func (s *Service) ByIDs(ctx context.Context, ids []int64) (map[int64]*Entry, error) {
+	out := make(map[int64]*Entry, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := s.DB.Query(ctx, `SELECT `+cols+` FROM filecache WHERE id IN (?`+strings.Repeat(", ?", len(ids)-1)+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		e, err := scanEntry(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[e.ID] = e
+	}
+	return out, rows.Err()
 }
 
 // internal reports whether p is inside the storage's reserved folder.
@@ -578,8 +650,10 @@ func (s *Service) noteSkipped(sid int64, paths []string) {
 
 // RetrySkipped reads again the folders that were skipped as unreadable. A folder that reads now is reconciled
 // (its children are indexed); one still unreadable stays queued. It also reads the folders EnsureFolder indexed
-// without their contents, which the mirror and folder sizes would miss otherwise. Called from the background janitor.
+// without their contents, which the mirror and folder sizes would miss otherwise, and queues the mirror copies that
+// Put could not. Called from the background janitor.
 func (s *Service) RetrySkipped(ctx context.Context) {
+	s.retryMirror(ctx)
 	if err := s.queueUnread(ctx); err != nil && ctx.Err() == nil {
 		slog.Warn("list folders not read yet", "err", err)
 	}
@@ -637,6 +711,61 @@ func (s *Service) forgetSkip(r skipRef) {
 	s.skipMu.Lock()
 	defer s.skipMu.Unlock()
 	delete(s.skipped, r)
+}
+
+func (s *Service) rememberMirror(id int64) {
+	s.mirrorMu.Lock()
+	defer s.mirrorMu.Unlock()
+	if s.unmirrored == nil {
+		s.unmirrored = map[int64]bool{}
+	}
+	s.unmirrored[id] = true
+}
+
+func (s *Service) forgetMirror(id int64) {
+	s.mirrorMu.Lock()
+	defer s.mirrorMu.Unlock()
+	delete(s.unmirrored, id)
+}
+
+// retryMirror queues again the mirror copies that Put could not queue. The row is read by ID, so a renamed file is
+// mirrored under its current path.
+func (s *Service) retryMirror(ctx context.Context) {
+	s.mirrorMu.Lock()
+	todo := make([]int64, 0, len(s.unmirrored))
+	for id := range s.unmirrored {
+		todo = append(todo, id)
+	}
+	s.mirrorMu.Unlock()
+	for _, id := range todo {
+		if ctx.Err() != nil {
+			return
+		}
+		// Taken out first: a Put that fails meanwhile adds the file again, and a success here cannot drop that.
+		s.forgetMirror(id)
+		e, err := s.ByID(ctx, id)
+		if errors.Is(err, ErrNotExist) { // deleted for good
+			continue
+		}
+		if err != nil {
+			s.rememberMirror(id)
+			slog.Warn("retry mirror copy", "file_id", id, "err", err)
+			continue
+		}
+		if internal(e.Path) { // in the trash, from where it can be restored
+			s.rememberMirror(id)
+			continue
+		}
+		if s.Mirror == nil {
+			continue
+		}
+		if err := s.Mirror(ctx, e); err != nil {
+			s.rememberMirror(id)
+			slog.Warn("retry mirror copy", "storage", e.StorageID, "path", e.Path, "err", err)
+			continue
+		}
+		slog.Info("mirror copy queued", "storage", e.StorageID, "path", e.Path)
+	}
 }
 
 // Children lists a folder after reconciling the cache with the backend.
@@ -775,16 +904,28 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 			return err
 		}
 		var delta int64
-		for _, name := range gone {
-			p := path.Join(dir.Path, name)
-			// The listing ran before the lock: a file saved since is on disk now, and its row must stay.
-			if _, err := be.Stat(ctx, p); err == nil {
-				continue
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				return err
+		wrote := false
+		// The listing ran before the lock: a file saved since is on disk now, and its row must stay.
+		infos, missing := make([]storage.Info, len(gone)), make([]bool, len(gone))
+		// Read before and after the Stats, for an operation undone while they run and for one that begins then.
+		busy := s.busyPaths(dir.StorageID)
+		for n, name := range gone {
+			info, statErr := be.Stat(ctx, path.Join(dir.Path, name))
+			if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+				return statErr
 			}
-			if c, err := row(ctx, tx, dir.StorageID, p); err == nil {
+			infos[n], missing[n] = info, statErr != nil
+		}
+		busy = append(busy, s.busyPaths(dir.StorageID)...)
+		for n, name := range gone {
+			p := path.Join(dir.Path, name)
+			if covered(p, busy) {
+				continue
+			}
+			// A file that became a folder, or the reverse, is a new item: its old row goes.
+			if c, err := row(ctx, tx, dir.StorageID, p); err == nil && (missing[n] || c.IsDir != infos[n].IsDir) {
 				delta -= c.Size
+				wrote = true
 				if err := deleteTree(ctx, tx, dir.StorageID, p); err != nil {
 					return err
 				}
@@ -793,7 +934,7 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 		for _, i := range changed {
 			p := path.Join(dir.Path, i.Name)
 			c, err := row(ctx, tx, dir.StorageID, p)
-			if err != nil {
+			if err != nil || covered(p, busy) {
 				continue
 			}
 			mt := i.MTime.Unix()
@@ -801,22 +942,28 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 			if err := tx.QueryRow(ctx, `SELECT sha256 FROM filecache WHERE id = ?`, c.ID).Scan(&prev); err != nil {
 				return err
 			}
+			etag := newETag()
 			if _, err := tx.Exec(ctx, `UPDATE filecache SET size = ?, mtime = ?, storage_mtime = ?, etag = ?, checksum = '', sha256 = '' WHERE id = ?`,
-				i.Size, mt, mt, newETag(), c.ID); err != nil {
+				i.Size, mt, mt, etag, c.ID); err != nil {
 				return err
 			}
-			changedFiles = append(changedFiles, changedFile{path: p, id: c.ID, oldSize: c.Size, oldMTime: c.StorageMTime, size: i.Size, mtime: mt, prev: prev})
+			changedFiles = append(changedFiles, changedFile{path: p, id: c.ID, etag: etag, oldSize: c.Size, oldMTime: c.StorageMTime, size: i.Size, mtime: mt, prev: prev})
 			delta += i.Size - c.Size
+			wrote = true
 		}
 		for _, t := range added {
 			p := path.Join(dir.Path, t.info.Name)
-			if _, err := row(ctx, tx, dir.StorageID, p); err == nil {
+			if _, err := row(ctx, tx, dir.StorageID, p); err == nil || covered(p, busy) {
 				continue
 			}
 			if err := insertTree(ctx, tx, dir.StorageID, dir.ID, p, t); err != nil {
 				return err
 			}
 			delta += t.size
+			wrote = true
+		}
+		if !wrote { // a new ETag would make every client sync the folder and its parents again
+			return nil
 		}
 		return bump(ctx, tx, dir.StorageID, dir.Path, delta)
 	})
@@ -831,6 +978,7 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 type changedFile struct {
 	path            string
 	id              int64
+	etag            string
 	oldSize, size   int64
 	oldMTime, mtime int64
 	prev            string // sha256 recorded before the change, "" if none
@@ -851,8 +999,13 @@ func (s *Service) hashChanged(ctx context.Context, be storage.Backend, sid int64
 			slog.Warn("scan: hash of changed file failed", "storage", sid, "path", f.path, "err", err)
 			continue
 		}
-		if _, err := s.DB.Exec(ctx, `UPDATE filecache SET sha256 = ? WHERE id = ?`, sum, f.id); err != nil {
+		res, err := s.DB.Exec(ctx, `UPDATE filecache SET sha256 = ? WHERE id = ? AND etag = ?`, sum, f.id, f.etag)
+		if err != nil {
 			slog.Warn("scan: store hash of changed file failed", "storage", sid, "path", f.path, "err", err)
+			continue
+		}
+		// A save since the listing changed the ETag: these bytes are no longer the file's.
+		if n, err := res.RowsAffected(); err == nil && n == 0 {
 			continue
 		}
 		slog.Debug("scan: file changed on disk", "storage", sid, "path", f.path,
@@ -868,10 +1021,23 @@ func sha256File(ctx context.Context, be storage.Backend, p string) (string, erro
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, ctxReader{ctx, f}); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ctxReader stops a long read on cancel: a local file does not watch the context.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 func (s *Service) parentDir(ctx context.Context, sid int64, p string) (*Entry, error) {
@@ -970,7 +1136,11 @@ func (s *Service) Put(ctx context.Context, sid int64, p string, r io.Reader, siz
 	}
 	if err == nil && s.Mirror != nil {
 		if mirrorErr := s.Mirror(context.WithoutCancel(ctx), e); mirrorErr != nil {
-			return e, created, mirrorErr
+			// The upload is saved: an error would make the client send it again and add a version.
+			s.rememberMirror(e.ID)
+			slog.Error("upload saved, but its mirror copy is not queued and will be retried", "storage", sid, "path", p, "err", mirrorErr)
+		} else {
+			s.forgetMirror(e.ID)
 		}
 	}
 	return e, created, err
