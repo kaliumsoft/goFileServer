@@ -317,6 +317,8 @@ type copyState struct {
 	dst           storage.Backend
 	written       string // where the checked bytes are; differs from the job's key until publish renames them
 	prefix        string
+	// reused is set when written is a file that already lay at the job's key: it is not ours to remove.
+	reused *storage.Info
 }
 
 func (w Worker) newCopyBatch(ctx context.Context) *copyBatch {
@@ -436,6 +438,15 @@ func (w Worker) copyStage(ctx context.Context, job *Job) (copyState, error) {
 			return copyState{}, err
 		}
 		if !flatKey(job.ObjectKey, prefix, job.GenerationID) {
+			if job.Action == "copy" {
+				seen, digest, err := w.reusable(ctx, job, dst, src, expectedSize, expectedHash)
+				if err != nil {
+					return copyState{}, err
+				}
+				if seen != nil {
+					return copyState{sourceStorage: sourceStorage, sourcePath: sourcePath, expectedHash: digest, tag: tag, expectedSize: expectedSize, dst: dst, written: written, prefix: prefix, reused: seen}, nil
+				}
+			}
 			written = stagingKey(prefix, job.ID)
 		}
 	}
@@ -463,6 +474,67 @@ func (w Worker) copyStage(ctx context.Context, job *Job) (copyState, error) {
 		return copyState{}, err
 	}
 	return copyState{sourceStorage: sourceStorage, sourcePath: sourcePath, expectedHash: expectedHash, tag: tag, expectedSize: expectedSize, dst: dst, written: written, prefix: prefix}, nil
+}
+
+// reusable looks for a file at the job's key that no copy records and that holds exactly the content to be copied.
+// It returns nil when the normal copy has to run. digest may be empty; src is then read and rewound.
+func (w Worker) reusable(ctx context.Context, job *Job, dst storage.Backend, src io.ReadSeeker, size int64, digest string) (*storage.Info, string, error) {
+	var taken bool
+	if err := w.Queue.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM slm_copies WHERE storage_id=? AND object_key=?)
+		OR EXISTS(SELECT 1 FROM slm_job_uploads WHERE job_id=?)`, job.DestinationID, job.ObjectKey, job.ID).Scan(&taken); err != nil || taken {
+		return nil, "", err
+	}
+	// An existing file that cannot be read is no reason to fail: a real outage fails the copy that follows.
+	// Raw: the tier view would answer for a moved file with bytes that are not at this name.
+	dst = files.Raw(dst)
+	info, err := dst.Stat(ctx, job.ObjectKey)
+	if err != nil || info.IsDir || info.Size != size {
+		return nil, "", nil
+	}
+	if digest == "" {
+		hash := sha256.New()
+		n, err := io.Copy(hash, src)
+		if err == nil {
+			_, err = src.Seek(0, io.SeekStart)
+		}
+		if err != nil || n != size {
+			return nil, "", err
+		}
+		digest = hex.EncodeToString(hash.Sum(nil))
+	}
+	if verify(ctx, dst, job.ObjectKey, size, digest) != nil {
+		return nil, "", nil
+	}
+	return &info, digest, nil
+}
+
+// adopt records a reused file. It was compared without moveMu, so it must still be there, unchanged, under the job's
+// key and unrecorded; otherwise the retried job starts over.
+func adopt(ctx context.Context, d *db.DB, job *Job, st copyState, check func(*db.Tx, bool) error, record func(*db.Tx, string) error) error {
+	moveMu.Lock()
+	defer moveMu.Unlock()
+	now, err := files.Raw(st.dst).Stat(ctx, st.written)
+	if err != nil {
+		return err
+	}
+	if now.IsDir || now.Size != st.reused.Size || !now.MTime.Equal(st.reused.MTime) {
+		return fmt.Errorf("the existing file %q changed while it was compared", st.written)
+	}
+	return d.InTx(ctx, func(tx *db.Tx) error {
+		if err := check(tx, true); err != nil {
+			return err
+		}
+		var key string
+		var recorded bool
+		if err := tx.QueryRow(ctx, `SELECT object_key, EXISTS(SELECT 1 FROM slm_copies WHERE storage_id=? AND object_key=?)
+			FROM slm_jobs WHERE id=?`, job.DestinationID, st.written, job.ID).Scan(&key, &recorded); err != nil {
+			return err
+		}
+		if key != st.written || recorded {
+			return fmt.Errorf("the destination name %q changed while the existing file was compared", st.written)
+		}
+		return record(tx, key)
+	})
 }
 
 // commit records a staged copy as verified in the database. Its file must already be flushed.
@@ -547,7 +619,9 @@ func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 		return err
 	}
 	var err error
-	if st.written != job.ObjectKey {
+	if st.reused != nil {
+		err = adopt(ctx, w.Queue.DB, job, st, check, record)
+	} else if st.written != job.ObjectKey {
 		err = publish(ctx, w.Queue.DB, job, st.dst, st.written, st.prefix, check, record)
 	} else {
 		err = w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
@@ -558,16 +632,29 @@ func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 		})
 	}
 	// A staged copy of a tree key is never published; removing it cannot touch a verified copy.
-	if errors.Is(err, errSuperseded) || errors.Is(err, ErrStaleJob) && st.written != job.ObjectKey {
+	if st.reused == nil && (errors.Is(err, errSuperseded) || errors.Is(err, ErrStaleJob) && st.written != job.ObjectKey) {
 		if cleanupErr := st.dst.Remove(ctx, st.written); cleanupErr != nil {
 			return cleanupErr
 		}
 	}
-	if err == nil {
-		job.ObjectKey = final
-		slmBytes.Add(ctx, st.expectedSize, metric.WithAttributes(attribute.String("action", job.Action)))
+	if err != nil {
+		return err
 	}
-	return err
+	job.ObjectKey = final
+	if st.reused == nil {
+		slmBytes.Add(ctx, st.expectedSize, metric.WithAttributes(attribute.String("action", job.Action)))
+		return nil
+	}
+	// A run that stopped between placing its copy and recording it can leave its staged object on an object store.
+	staging := stagingKey(st.prefix, job.ID)
+	left, err := exists(ctx, st.dst, staging)
+	if err == nil && left {
+		err = st.dst.Remove(ctx, staging)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "mirror staged object left", "object", staging, "err", err)
+	}
+	return nil
 }
 
 func (w Worker) replicaSource(ctx context.Context, job *Job, size int64, digest string, sourceErr error) (io.ReadSeekCloser, error) {
