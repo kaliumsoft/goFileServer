@@ -25,6 +25,10 @@ A 4-hour stress test of 1.1 found four problems that 1.0 had too (#158 in 1.1). 
 - A folder listing looks up mounts and shares twice instead of four times.
 - The mirror follower pauses ten times as long as its last run took, at most a minute. The README says that mirrors are eventually consistent.
 
+### Mirror and tier mounts in Admin (not released, not deployed)
+
+In Admin > Mounts, a mount marked for mirror and tier jobs only shows no "Visible to" or name fields, and the mounts list shows `SLM_Internal` as its "Visible to". The saved scope is kept for when it is unmarked; a marked mount saved with an empty user or group name gets "Everyone". Test: `TestSLMOnlyMountHidesScope`.
+
 ### Superseded copy jobs are a warning (not released, not deployed)
 
 On the admin Performance tab, copy jobs that ended with "source superseded" are now a warning with a count. They are no longer in the failed count or under Latest errors. Job states and stored data do not change. Test: `TestPerformanceTabSupersededJobsAreAWarning`.

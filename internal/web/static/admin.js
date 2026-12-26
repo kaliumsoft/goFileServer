@@ -243,12 +243,14 @@ document.querySelectorAll("form [name=grace_days]").forEach(function (input) {
 // The user or group name only matters when a mount is not visible to everyone.
 document.querySelectorAll("form .scope-name input").forEach(function (input) {
   const scope = input.form.elements.namedItem("scope");
+  const slm = input.form.elements.namedItem("slm_only");
   function refresh() {
     const everyone = scope.value === "all";
     input.closest(".field").hidden = everyone;
-    input.required = !everyone;
+    input.required = !everyone && !slm.checked; // a hidden field must not block saving
   }
   scope.addEventListener("change", refresh);
+  slm.addEventListener("change", refresh);
   refresh();
 });
 
