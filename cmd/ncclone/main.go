@@ -41,12 +41,18 @@ const usage = `usage: ncclone [-config FILE] <command>
   mount           List or rescan mounts
   scan            Read all files, pick up outside changes and record or check their hashes
   db migrate-sqlite -from PATH [-dry-run]
-                  Copy SQLite data to PostgreSQL`
+                  Copy SQLite data to PostgreSQL
+  -version        Print version, commit and build time`
 
 func main() {
 	flag.Usage = func() { fmt.Fprintln(flag.CommandLine.Output(), usage) }
 	cfgPath := flag.String("config", os.Getenv("NCCLONE_CONFIG"), "path to config.yaml")
+	showVersion := flag.Bool("version", false, "print version, commit and build time")
 	flag.Parse()
+	if *showVersion {
+		fmt.Print(versionText())
+		return
+	}
 	var err error
 	switch flag.Arg(0) {
 	case "", "help":

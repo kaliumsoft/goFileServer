@@ -26,6 +26,8 @@ For deployment, set `NCCLONE_BASE_URL` to the public HTTPS URL and put a TLS rev
 
 Run admin commands with `docker exec ncclone /usr/local/bin/ncclone user list`. Verify a local image with `bash scripts/test-docker.sh ncclone:local` (requires Docker, Bash and curl).
 
+`ncclone -version` prints the version, commit, build time (UTC), Go version and platform. Administrators also see the version, commit and build time at the foot of the web pages.
+
 CI tests Go on Linux (with PostgreSQL and the race detector). It does not build or test the Docker image; run `scripts/test-docker.sh` locally before a release. CI never publishes images, on pull requests or on pushes to `master`.
 
 To release, run the **Release** workflow from the default branch in GitHub Actions, or use `gh workflow run release.yml --ref master`. Like KyroTerm, it starts at `0.0.0` and then increments the patch of the highest stable tag (existing `v` prefixes are accepted). Concurrent release runs are serialized. It runs the same CI checks. The server binary is provided only inside the Docker image (Linux amd64); the GitHub release has notes and no binary files. The workflow publishes the image with version, major/minor, SHA and `latest` tags, then creates the GitHub release with commit notes and the pull command. Tag creation alone does not publish an image. Published images can replace `ncclone:local` in the command above. GHCR package visibility is managed in GitHub; private images require `docker login ghcr.io`.
