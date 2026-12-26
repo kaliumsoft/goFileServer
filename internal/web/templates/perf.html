@@ -12,6 +12,7 @@
 <p class="muted">Queries from this process. p95 means 95 of 100 queries were faster; times are up to 25% high and exclude reading further rows.</p>
 <h3>Copy jobs</h3>
 <p><strong>{{.Running}}</strong> running · <strong>{{.Pending}}</strong> waiting · <strong>{{.Done}}</strong> done · <strong>{{.Failed}}</strong> failed{{if .Remaining}} · about <strong>{{.Remaining}}</strong> left{{end}}</p>
+{{if .Superseded}}<p class="notice">Warning: {{.Superseded}} {{if eq .Superseded 1}}copy{{else}}copies{{end}} skipped because the source file changed or was deleted before it was copied. No action is needed.</p>{{end}}
 <div class="table-wrap slm-table"><table class="data-table"><thead><tr><th>Period</th><th>Files</th><th>Files/s</th><th>Data/s</th></tr></thead><tbody>
 {{range .Rates}}<tr><td data-label="Period">{{.Window}}</td><td data-label="Files">{{.Files}}</td><td data-label="Files/s">{{.FilesPerSecond}}</td><td data-label="Data/s">{{.BytesPerSecond}}</td></tr>{{end}}
 </tbody></table></div>
