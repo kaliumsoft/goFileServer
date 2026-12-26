@@ -9,6 +9,7 @@ Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git
 
 ## Current state
 
+- 2026-12-26: a change to documentation only (`docs/` and root Markdown files) no longer runs the tests in CI. The required `test` check still reports success. `scripts/docs-only.sh` decides; releases and manual runs always test.
 - 2026-12-26, not released, not deployed: `ncclone -version` (or `--version`) prints the version, commit, build time (UTC), Go version and platform, without reading a configuration. Administrators see version, commit and build time at the foot of the web pages, as in 1.1. The Dockerfile and the release script set the build time.
 
 ### Data safety fixes taken from 1.1 (for 1.0.5, not released, not deployed)

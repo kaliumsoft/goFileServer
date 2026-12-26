@@ -37,18 +37,34 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.ref }}
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+          fetch-depth: 2
+      # "test" is a required check, so a change to documentation only still runs the job, but skips its steps.
+      # Anything unclear runs the tests. Release and manual runs always do.
+      - name: Look for changes outside the documentation
+        id: changes
+        if: github.event_name == 'pull_request' || github.event_name == 'push' # a release may test a tag without the script
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: bash scripts/docs-only.sh >> "$GITHUB_OUTPUT"
+      - if: steps.changes.outputs.docs_only != 'true'
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
       - name: gofmt
+        if: steps.changes.outputs.docs_only != 'true'
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: Test release version selection
+        if: steps.changes.outputs.docs_only != 'true'
         run: bash scripts/test-release-version.sh
-      - run: go vet ./...
+      - if: steps.changes.outputs.docs_only != 'true'
+        run: go vet ./...
       - name: Raise Postgres connection limit
+        if: steps.changes.outputs.docs_only != 'true'
         run: |
           id=$(docker ps -q --filter ancestor=public.ecr.aws/docker/library/postgres:17-alpine | head -1)
           docker exec "$id" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
           docker restart "$id"
           until docker exec "$id" pg_isready -U postgres; do sleep 1; done
-      - run: go test -race -count=1 ./...
+      - if: steps.changes.outputs.docs_only != 'true'
+        run: go test -race -count=1 ./...
