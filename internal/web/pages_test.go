@@ -1625,3 +1625,59 @@ func TestMountKeysForm(t *testing.T) {
 		t.Fatalf("empty form: %d", w.Code)
 	}
 }
+
+func TestSLMOnlyMountHidesScope(t *testing.T) {
+	e := browserServer(t, "")
+	ctx := context.Background()
+	if err := e.users.Update(ctx, e.user.ID, "Alice", "", true, false, -1); err != nil {
+		t.Fatal(err)
+	}
+	post := func(path string, kv ...string) int { return e.request("POST", path, form(kv...), true).Code }
+	if c := post("/admin/groups", "name", "staff"); c != http.StatusSeeOther {
+		t.Fatalf("create group: %d", c)
+	}
+	dir := t.TempDir()
+	if c := post("/admin/mounts", "point", "Team", "root", dir, "scope", "group", "scope_name", "staff"); c != http.StatusSeeOther {
+		t.Fatalf("add mount: %d", c)
+	}
+	ms, err := e.web.FS.Mounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/admin/mounts/%d", ms[0].ID)
+	check := func(scope, shown string) {
+		t.Helper()
+		if ms, err := e.web.FS.Mounts(ctx); err != nil || ms[0].Scope != scope {
+			t.Fatalf("scope in database: %+v %v, want %s", ms, err, scope)
+		}
+		if body := e.request("GET", "/admin?tab=mounts", nil, true).Body.String(); !strings.Contains(body, `<span class="hide-sm">`+shown+`</span>`) {
+			t.Fatalf("list lacks %s", shown)
+		}
+	}
+	check("group:staff", "group:staff")
+	for _, sc := range [][2]string{{"group", "staff"}, {"user", e.user.Username}} {
+		scope := sc[0] + ":" + sc[1]
+		if c := post(path, "point", "Team", "path", dir, "scope", sc[0], "scope_name", sc[1], "slm_only", "on"); c != http.StatusSeeOther {
+			t.Fatalf("mark: %d", c)
+		}
+		check(scope, "SLM_Internal")
+		if c := post(path, "point", "Team", "path", dir, "scope", sc[0], "scope_name", sc[1]); c != http.StatusSeeOther {
+			t.Fatalf("unmark: %d", c)
+		}
+		check(scope, scope)
+	}
+	if c := post(path, "point", "Team", "path", dir, "scope", "user", "scope_name", ""); c != http.StatusBadRequest {
+		t.Fatalf("empty name accepted on save: %d", c)
+	}
+	if c := post(path, "point", "Team", "path", dir, "scope", "user", "scope_name", "", "slm_only", "on"); c != http.StatusSeeOther {
+		t.Fatalf("marked save with empty name: %d", c)
+	}
+	check("everyone", "SLM_Internal")
+	other := t.TempDir()
+	if c := post("/admin/mounts", "point", "Backup", "root", other, "scope", "user", "scope_name", ""); c != http.StatusBadRequest {
+		t.Fatalf("empty name accepted on add: %d", c)
+	}
+	if c := post("/admin/mounts", "point", "Backup", "root", other, "scope", "user", "scope_name", "", "slm_only", "on"); c != http.StatusSeeOther {
+		t.Fatalf("add marked mount with empty name: %d", c)
+	}
+}
