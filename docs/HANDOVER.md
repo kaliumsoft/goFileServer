@@ -9,6 +9,8 @@ Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git
 
 ## Current state
 
+- 2026-12-26, not released, not deployed: `ncclone -version` (or `--version`) prints the version, commit, build time (UTC), Go version and platform, without reading a configuration. Administrators see version, commit and build time at the foot of the web pages, as in 1.1. The Dockerfile and the release script set the build time.
+
 ### Superseded copy jobs are a warning (not released, not deployed)
 
 On the admin Performance tab, copy jobs that ended with "source superseded" are now a warning with a count. They are no longer in the failed count or under Latest errors. Job states and stored data do not change. Test: `TestPerformanceTabSupersededJobsAreAWarning`.

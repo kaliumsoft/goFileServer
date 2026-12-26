@@ -37,6 +37,28 @@ func form(kv ...string) *strings.Reader {
 	return strings.NewReader(v.Encode())
 }
 
+func TestBuildFooterRequiresAdmin(t *testing.T) {
+	e := browserServer(t, "")
+	e.web.Version, e.web.Commit, e.web.BuildDate = "v1.2.3", "abcde42", "2026-12-23T12:34:56Z"
+	for _, path := range []string{"/login", "/s/bad-link", "/", "/account"} {
+		body := e.request("GET", path, nil, path == "/" || path == "/account").Body.String()
+		for _, private := range []string{`<footer class="build-meta">`, e.web.Version, e.web.Commit, e.web.BuildDate} {
+			if strings.Contains(body, private) {
+				t.Errorf("%s exposed build information to a non-admin", path)
+			}
+		}
+	}
+	if _, err := e.files.DB.Exec(t.Context(), `UPDATE users SET is_admin = TRUE WHERE id = ?`, e.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/", "/admin?tab=mounts", "/account"} {
+		body := e.request("GET", path, nil, true).Body.String()
+		if !strings.Contains(body, "Version v1.2.3 · Commit abcde42 · Built 2026-12-23T12:34:56Z") {
+			t.Errorf("%s missing admin build info", path)
+		}
+	}
+}
+
 func TestPagesRequireLoginAndAdminRole(t *testing.T) {
 	e := browserServer(t, "")
 	for _, p := range []string{"/shares", "/trash", "/versions?path=a", "/admin"} {

@@ -6,11 +6,12 @@ version=$1 commit=$2 out=$3
 mkdir -p "$out"
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
+build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 for arch in amd64 arm64; do
     name="ncclone_${version}_linux_$arch"
     mkdir "$stage/$name"
     CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
-        -ldflags="-s -w -X main.version=$version -X main.commit=$commit" -o "$stage/$name/ncclone" ./cmd/ncclone
+        -ldflags="-s -w -X main.version=$version -X main.commit=$commit -X main.buildDate=$build_date" -o "$stage/$name/ncclone" ./cmd/ncclone
     cp LICENSE README.md config.example.yaml "$stage/$name/"
     tar -C "$stage" --owner=0 --group=0 -czf "$out/$name.tar.gz" "$name"
 done
