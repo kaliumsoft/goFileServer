@@ -1,13 +1,21 @@
 package files
 
 import (
+	"bytes"
 	"context"
+	"os"
+	"path/filepath"
+
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"ncclone/internal/db"
 	"ncclone/internal/dbtest"
+	"ncclone/internal/storage"
 )
 
 func TestScan(t *testing.T) {
@@ -66,5 +74,126 @@ func TestScan(t *testing.T) {
 	}
 	if _, err := s.Scan(ctx, sid, "missing.txt", report); err == nil {
 		t.Fatal("missing path: no error")
+	}
+}
+
+// A file replaced on disk by a folder of the same name, or the reverse, must be re-indexed, not kept stale.
+func TestListingFollowsTypeChange(t *testing.T) {
+	for _, toDir := range []bool{true, false} {
+		ctx := context.Background()
+		s, sid, _ := lifecycleService(t)
+		p := filepath.Join(s.DataDir, "home/test/x")
+		if toDir {
+			putText(t, s, sid, "x", "file")
+		} else {
+			if _, err := s.Mkdir(ctx, sid, "x"); err != nil {
+				t.Fatal(err)
+			}
+			putText(t, s, sid, "x/photo.raw", "raw")
+		}
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+		content := p
+		if toDir {
+			if err := os.Mkdir(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			content = filepath.Join(p, "photo.raw")
+		}
+		if err := os.WriteFile(content, []byte("replaced"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var etag string
+		for i := range 3 {
+			root, err := s.Get(ctx, sid, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			kids, err := s.Children(ctx, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(kids) != 1 || kids[0].IsDir != toDir || kids[0].Size != 8 {
+				t.Fatalf("toDir=%v listing %d: %+v", toDir, i, kids)
+			}
+			if toDir {
+				sub, err := s.Children(ctx, kids[0])
+				if err != nil || len(sub) != 1 || sub[0].Name != "photo.raw" {
+					t.Fatalf("folder content: %+v %v", sub, err)
+				}
+			} else if _, err := s.Get(ctx, sid, "x/photo.raw"); err == nil {
+				t.Fatal("row of the removed folder's child remains")
+			}
+			if root, err = s.Get(ctx, sid, ""); err != nil {
+				t.Fatal(err)
+			}
+			if root.Size != 8 || i > 0 && root.ETag != etag {
+				t.Fatalf("toDir=%v listing %d: root size %d, etag %s, previous %s", toDir, i, root.Size, root.ETag, etag)
+			}
+			etag = root.ETag
+		}
+	}
+}
+
+// openHook runs during() once, after the opened file has been read, as a save during a rescan would.
+type openHook struct {
+	storage.Backend
+	during func()
+}
+
+func (h *openHook) Open(ctx context.Context, p string) (io.ReadSeekCloser, error) {
+	f, err := h.Backend.Open(ctx, p)
+	if err != nil || h.during == nil {
+		return f, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	during := h.during
+	h.during = nil
+	during()
+	return memFile{bytes.NewReader(b)}, err
+}
+
+type memFile struct{ *bytes.Reader }
+
+func (memFile) Close() error { return nil }
+
+func TestRescanHashAndConcurrentSave(t *testing.T) {
+	for _, save := range []string{"", "saved by user"} {
+		t.Run("save="+save, func(t *testing.T) {
+			ctx := context.Background()
+			s, sid, _ := lifecycleService(t)
+			e := putText(t, s, sid, "a.raw", "one")
+			want := "edited outside"
+			if err := os.WriteFile(filepath.Join(s.DataDir, "home/test/a.raw"), []byte(want), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			be, err := s.Backend(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hook := &openHook{Backend: be}
+			if save != "" {
+				want = save
+				hook.during = func() { putText(t, s, sid, "a.raw", save) }
+			}
+			s.backends[sid] = hook
+			if _, err := s.Rescan(ctx, sid); err != nil {
+				t.Fatal(err)
+			}
+			s.backends[sid] = be
+			var got string
+			if err := s.DB.QueryRow(ctx, `SELECT sha256 FROM filecache WHERE id = ?`, e.ID).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if sum := sha256.Sum256([]byte(want)); got != hex.EncodeToString(sum[:]) {
+				t.Errorf("recorded sha256 %q is not that of %q", got, want)
+			}
+			st, err := s.Scan(ctx, sid, "", func(p, problem string) { t.Log(p, problem) })
+			if err != nil || st.Mismatched != 0 {
+				t.Errorf("scan after rescan: %+v %v", st, err)
+			}
+		})
 	}
 }

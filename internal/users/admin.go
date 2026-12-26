@@ -112,22 +112,27 @@ func (s *Service) DeleteGroup(ctx context.Context, id int64) error {
 	return err
 }
 
-// MembershipsByUser returns every user's group ids in one query, for pages that list all users.
-func (s *Service) MembershipsByUser(ctx context.Context) (map[int64][]int64, error) {
-	rows, err := s.DB.Query(ctx, `SELECT user_id, group_id FROM group_members`)
+// MembershipsByUser returns every user's group ids in one query, for pages that list all users. local holds those
+// set here, which SetGroups replaces; all also holds those the sign-in service gives.
+func (s *Service) MembershipsByUser(ctx context.Context) (local, all map[int64][]int64, err error) {
+	rows, err := s.DB.Query(ctx, `SELECT user_id, group_id, source = 'local' FROM group_members`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
-	out := map[int64][]int64{}
+	local, all = map[int64][]int64{}, map[int64][]int64{}
 	for rows.Next() {
 		var uid, gid int64
-		if err := rows.Scan(&uid, &gid); err != nil {
-			return nil, err
+		var here bool
+		if err := rows.Scan(&uid, &gid, &here); err != nil {
+			return nil, nil, err
 		}
-		out[uid] = append(out[uid], gid)
+		all[uid] = append(all[uid], gid)
+		if here {
+			local[uid] = append(local[uid], gid)
+		}
 	}
-	return out, rows.Err()
+	return local, all, rows.Err()
 }
 
 func (s *Service) Memberships(ctx context.Context, userID int64) ([]Group, error) {

@@ -120,9 +120,9 @@ func userRun(ctx context.Context, us *users.Service, args []string, in io.Reader
 	case "delete":
 		return us.Delete(ctx, u.ID)
 	case "enable":
-		return update(u.IsAdmin, false)
+		return update(u.LocalAdmin, false)
 	case "disable":
-		return update(u.IsAdmin, true)
+		return update(u.LocalAdmin, true)
 	case "admin":
 		return update(rest[1] == "on", u.Disabled)
 	}

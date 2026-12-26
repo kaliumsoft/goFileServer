@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -27,6 +28,8 @@ const (
 	thumbSize      = 96
 	thumbMaxBytes  = 20 << 20
 	thumbMaxPixels = 12_000_000 // decoding is O(pixels) in memory and time; bigger images just show the generic icon
+	// thumbBuildTimeout ends a build, including the wait for a slot, so a hung backend cannot hold a read slot for ever.
+	thumbBuildTimeout = 2 * time.Minute
 )
 
 // decodeSlots limits parallel decodes: each holds the whole decoded image in memory (up to ~50 MB).
@@ -103,7 +106,10 @@ func (h *Handler) thumb(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// One decode per file at a time: users opening the same new folder share the result.
 		v, ferr, _ := h.thumbFlight.Do(cache, func() (any, error) {
-			return h.makeThumb(r, n.Entry.StorageID, n.Entry.Path, cache, prior)
+			// Other visitors wait for this build, so it must not end when the first one leaves.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), thumbBuildTimeout)
+			defer cancel()
+			return h.makeThumb(ctx, n.Entry.StorageID, n.Entry.Path, cache, prior)
 		})
 		jpg, err = nil, ferr
 		if err == nil {
@@ -120,15 +126,15 @@ func (h *Handler) thumb(w http.ResponseWriter, r *http.Request) {
 }
 
 // makeThumb decodes the image, shrinks it and saves the JPEG at cache (best effort) while returning it.
-func (h *Handler) makeThumb(r *http.Request, sid int64, p, cache string, prior *thumbFail) ([]byte, error) {
+func (h *Handler) makeThumb(ctx context.Context, sid int64, p, cache string, prior *thumbFail) ([]byte, error) {
 	raw, err := func() ([]byte, error) {
 		select {
 		case readSlots <- struct{}{}:
 			defer func() { <-readSlots }()
-		case <-r.Context().Done():
-			return nil, r.Context().Err()
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		f, err := h.Files.Open(r.Context(), sid, p)
+		f, err := h.Files.Open(ctx, sid, p)
 		if err != nil {
 			return nil, err
 		}
@@ -141,8 +147,8 @@ func (h *Handler) makeThumb(r *http.Request, sid int64, p, cache string, prior *
 	select {
 	case decodeSlots <- struct{}{}:
 		defer func() { <-decodeSlots }()
-	case <-r.Context().Done():
-		return nil, r.Context().Err()
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width*cfg.Height > thumbMaxPixels || len(raw) > thumbMaxBytes {

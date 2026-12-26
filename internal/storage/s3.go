@@ -40,7 +40,7 @@ func (s *S3) UploadPart(ctx context.Context, p, uploadID string, number int, r i
 	}
 	part, err := s.core.PutObjectPart(ctx, s.bucket, k, uploadID, number, r, size, minio.PutObjectPartOptions{Sha256Hex: digest})
 	if err != nil {
-		return "", err
+		return "", uploadErr(err)
 	}
 	return part.ETag, nil
 }
@@ -55,6 +55,13 @@ func (s *S3) CompleteMultipart(ctx context.Context, p, uploadID string, parts []
 		complete[i] = minio.CompletePart{PartNumber: part.Number, ETag: part.ETag}
 	}
 	_, err = s.core.CompleteMultipartUpload(ctx, s.bucket, k, uploadID, complete, minio.PutObjectOptions{})
+	return uploadErr(err)
+}
+
+func uploadErr(err error) error {
+	if err != nil && minio.ToErrorResponse(err).Code == "NoSuchUpload" {
+		return fmt.Errorf("%w: %w", ErrUploadGone, err)
+	}
 	return err
 }
 
@@ -63,7 +70,15 @@ func (s *S3) AbortMultipart(ctx context.Context, p, uploadID string) error {
 	if err != nil {
 		return err
 	}
-	return s.core.AbortMultipartUpload(ctx, s.bucket, k, uploadID)
+	err = s.core.AbortMultipartUpload(ctx, s.bucket, k, uploadID)
+	// The bucket may have dropped the upload already, and then nothing is left to abort.
+	if s3Err(err) != fs.ErrNotExist {
+		return err
+	}
+	if err := s.missing(ctx, p); err != fs.ErrNotExist {
+		return err
+	}
+	return nil
 }
 
 type s3Config struct {
@@ -164,7 +179,7 @@ func (s *S3) Stat(ctx context.Context, p string) (Info, error) {
 	defer cancel()
 	for o := range s.c.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: k + "/", MaxKeys: 1}) {
 		if o.Err != nil {
-			return Info{}, s3Err(o.Err)
+			return Info{}, o.Err
 		}
 		return Info{Name: path.Base(k), IsDir: true, MTime: o.LastModified}, nil
 	}
@@ -185,7 +200,7 @@ func (s *S3) List(ctx context.Context, dir string) ([]Info, error) {
 	var out []Info
 	for o := range s.c.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: pre, WithMetadata: true}) {
 		if o.Err != nil {
-			return nil, s3Err(o.Err)
+			return nil, o.Err
 		}
 		if o.Key == pre {
 			continue // the dir's own marker
@@ -218,13 +233,27 @@ func (s *S3) Open(ctx context.Context, p string) (io.ReadSeekCloser, error) {
 	}
 	o, err := s.c.GetObject(ctx, s.bucket, k, minio.GetObjectOptions{})
 	if err != nil {
-		return nil, s3Err(err)
+		if s3Err(err) == fs.ErrNotExist {
+			return nil, s.missing(ctx, p)
+		}
+		return nil, err
 	}
 	if _, err := o.Stat(); err != nil { // GetObject is lazy; surface NoSuchKey now
 		o.Close()
-		return nil, s3Err(err)
+		if s3Err(err) == fs.ErrNotExist {
+			return nil, s.missing(ctx, p)
+		}
+		return nil, err
 	}
 	return o, nil
+}
+
+// missing tells a missing object from a missing bucket, which a bodyless 404 cannot: only the listing in Stat can.
+func (s *S3) missing(ctx context.Context, p string) error {
+	if _, err := s.Stat(ctx, p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return fs.ErrNotExist
 }
 
 func (s *S3) Write(ctx context.Context, p string, r io.Reader, size int64, mtime time.Time) (Info, error) {
@@ -271,7 +300,7 @@ func (s *S3) keysUnder(ctx context.Context, p string) ([]string, error) {
 	pre, _ := s.dirPrefix(p)
 	for o := range s.c.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: pre, Recursive: true}) {
 		if o.Err != nil {
-			return nil, s3Err(o.Err)
+			return nil, o.Err
 		}
 		keys = append(keys, o.Key)
 	}
@@ -346,7 +375,10 @@ func (s *S3) Rename(ctx context.Context, from, to string) error {
 	if err := s.Copy(ctx, from, to); err != nil {
 		return err
 	}
-	return s.Remove(ctx, from)
+	if err := s.Remove(ctx, from); err != nil {
+		return errors.Join(ErrSourceLeft, err)
+	}
+	return nil
 }
 
 func openS3(config string) (Backend, error) {

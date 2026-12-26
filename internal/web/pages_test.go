@@ -12,17 +12,20 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"ncclone/internal/db"
+	"ncclone/internal/users"
 	"ncclone/internal/vfs"
 )
 
@@ -105,6 +108,129 @@ func TestShareLinkLifecycleOnWeb(t *testing.T) {
 	}
 	if w := e.request("GET", m, nil, false); !strings.Contains(w.Body.String(), "not found") && !strings.Contains(w.Body.String(), "Link not found") {
 		t.Fatalf("deleted link still served: %s", w.Body)
+	}
+}
+
+// Each password link has its own cookie: unlocking a second one must not lock the first again.
+func TestSeveralPasswordLinksStayUnlocked(t *testing.T) {
+	e := browserServer(t, "/cloud")
+	ctx := context.Background()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	visit := func(method, p string, body io.Reader) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://example.test"+p, body)
+		for _, c := range jar.Cookies(r.URL) {
+			r.AddCookie(c)
+		}
+		if method == "POST" {
+			r.Header.Set("Origin", "http://example.test")
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		jar.SetCookies(r.URL, w.Result().Cookies())
+		return w
+	}
+	var links []string
+	for _, dir := range []string{"one", "two", "three"} {
+		if _, err := e.web.FS.Mkdir(ctx, e.user, dir); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := e.web.FS.Put(ctx, e.user, dir+"/a.txt", strings.NewReader("in "+dir), int64(len("in "+dir)), 0, "", vfsNoCond); err != nil {
+			t.Fatal(err)
+		}
+		created := e.request("POST", "/cloud/shares", form("path", dir, "type", "link", "password", "sesame-pass"), true)
+		link := regexp.MustCompile(`/cloud/s/[0-9a-f]+`).FindString(created.Body.String())
+		if link == "" {
+			t.Fatalf("create: %d %s", created.Code, created.Body)
+		}
+		links = append(links, link)
+	}
+	for _, link := range links[:2] {
+		if w := visit("POST", link, form("password", "sesame-pass")); w.Code != http.StatusSeeOther {
+			t.Fatalf("unlock: %d %s", w.Code, w.Body)
+		}
+	}
+	for i, dir := range []string{"one", "two"} {
+		if w := visit("GET", links[i], nil); !strings.Contains(w.Body.String(), links[i]+"/a.txt") {
+			t.Fatalf("%s asks again: %s", dir, w.Body)
+		}
+		if w := visit("GET", links[i]+"/a.txt", nil); w.Body.String() != "in "+dir {
+			t.Fatalf("download from %s: %d %s", dir, w.Code, w.Body)
+		}
+	}
+	for _, p := range []string{links[2], links[2] + "/a.txt"} {
+		if w := visit("GET", p, nil); !strings.Contains(w.Body.String(), "Password required") {
+			t.Fatalf("locked link served: %s", w.Body)
+		}
+	}
+}
+
+// A build is shared by everyone who asks for the image, so it must not end when the first visitor leaves.
+func TestThumbnailBuildOutlivesFirstVisitor(t *testing.T) {
+	e := browserServer(t, "")
+	var img bytes.Buffer
+	if err := png.Encode(&img, image.NewRGBA(image.Rect(0, 0, 200, 100))); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.web.FS.Put(context.Background(), e.user, "pic.png", &img, int64(img.Len()), 0, "", vfsNoCond); err != nil {
+		t.Fatal(err)
+	}
+	held := 0
+	release := func() {
+		for ; held > 0; held-- {
+			<-readSlots
+		}
+	}
+	defer release()
+	for ; held < cap(readSlots); held++ {
+		readSlots <- struct{}{}
+	}
+	// waitFor blocks until one goroutine's stack holds all the parts; singleflight has no hook to wait on.
+	waitFor := func(parts ...string) {
+		t.Helper()
+		buf := make([]byte, 1<<20)
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		next:
+			for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+				for _, p := range parts {
+					if !strings.Contains(g, p) {
+						continue next
+					}
+				}
+				return
+			}
+		}
+		t.Fatalf("no goroutine reached %v", parts)
+	}
+	get := func(ctx context.Context) <-chan *httptest.ResponseRecorder {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			r := httptest.NewRequest("GET", "http://example.test/thumb?path=pic.png", nil).WithContext(ctx)
+			r.AddCookie(e.cookie)
+			w := httptest.NewRecorder()
+			e.h.ServeHTTP(w, r)
+			done <- w
+		}()
+		return done
+	}
+	ctx, leave := context.WithCancel(context.Background())
+	defer leave()
+	first := get(ctx)
+	waitFor(" [select", ").makeThumb")
+	second := get(context.Background())
+	waitFor("sync.(*WaitGroup).Wait", "singleflight.(*Group).Do(")
+	leave() // wakes a build that listens to the first request before the slots are free
+	release()
+	<-first
+	w := <-second
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("second visitor: %d %s", w.Code, w.Body)
+	}
+	if _, err := jpeg.Decode(w.Body); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -1331,5 +1457,51 @@ func TestJobStopsForDisabledAccount(t *testing.T) {
 	}
 	if _, err := e.files.Get(ctx, e.user.HomeStorageID, "a"); err != nil { // vfs refuses a disabled user, so ask files
 		t.Fatalf("source moved: %v", err)
+	}
+}
+
+// A refused password or group must leave the whole user unchanged, not only the refused part.
+func TestAdminUserSaveIsNotHalfDone(t *testing.T) {
+	e := browserServer(t, "")
+	ctx := context.Background()
+	if err := e.users.Update(ctx, e.user.ID, "Alice", "", true, false, -1); err != nil {
+		t.Fatal(err)
+	}
+	carol, err := e.users.Create(ctx, "carol", "Carol", "", "carols-long-password", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := e.users.CreateGroup(ctx, "staff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/admin/users/" + strconv.FormatInt(carol.ID, 10)
+	gid := strconv.FormatInt(g.ID, 10)
+	for _, tc := range []struct{ group, password, want string }{
+		{gid, "9-chars!!", users.ErrWeakPassword.Error()},
+		{"9999", "a-new-long-password", users.ErrNotFound.Error()},
+		{"x", "a-new-long-password", errBadForm.Error()},
+	} {
+		res := e.request("POST", path, form("display_name", "Changed", "disabled", "on", "group", tc.group, "password", tc.password), true)
+		if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), tc.want) {
+			t.Fatalf("%q: status %d without %q", tc.group, res.Code, tc.want)
+		}
+		u, err := e.users.ByID(ctx, carol.ID)
+		if err != nil || u.Disabled || u.DisplayName != "Carol" || !u.CredentialsEqual(carol) {
+			t.Fatalf("%q: user half saved: %+v, %v", tc.group, u, err)
+		}
+	}
+	res := e.request("POST", path, form("display_name", "Changed", "disabled", "on", "group", gid, "password", "a-new-long-password"), true)
+	if res.Code != http.StatusSeeOther {
+		t.Fatalf("valid save: %d", res.Code)
+	}
+	old := *carol
+	old.Disabled = true // CredentialsEqual then differs only by the password
+	u, err := e.users.ByID(ctx, carol.ID)
+	if err != nil || !u.Disabled || u.DisplayName != "Changed" || u.CredentialsEqual(&old) {
+		t.Fatalf("valid save not applied: %+v, %v", u, err)
+	}
+	if groups, err := e.users.Memberships(ctx, carol.ID); err != nil || len(groups) != 1 || groups[0].ID != g.ID {
+		t.Fatalf("groups not saved: %+v, %v", groups, err)
 	}
 }

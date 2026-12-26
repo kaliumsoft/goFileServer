@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"os"
+	"path"
 	"sync"
 	"sync/atomic"
 )
@@ -75,6 +76,17 @@ func (b *SyncBatch) flush() error {
 			f.Close()
 		}
 		if err != nil && first == nil {
+			first = err
+		}
+	}
+	synced := map[syncItem]bool{} // each folder once, after its files
+	for _, it := range b.items {
+		dir := syncItem{it.l, path.Dir(it.p)}
+		if synced[dir] {
+			continue
+		}
+		synced[dir] = true
+		if err := dir.l.syncDir(dir.p); err != nil && first == nil {
 			first = err
 		}
 	}

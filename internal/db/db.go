@@ -197,7 +197,9 @@ func (d *DB) migrate(ctx context.Context) error {
 	cur := 0
 	var v string
 	if err := d.QueryRow(ctx, `SELECT v FROM meta WHERE k = 'schema_version'`).Scan(&v); err == nil {
-		cur, _ = strconv.Atoi(v)
+		if cur, err = strconv.Atoi(v); err != nil {
+			return fmt.Errorf("the database has an invalid schema version %q: %w", v, err)
+		}
 	} else if err != sql.ErrNoRows {
 		return err
 	}
@@ -206,9 +208,17 @@ func (d *DB) migrate(ctx context.Context) error {
 		return err
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Name() < files[j].Name() })
+	number := func(name string) int {
+		n, _ := strconv.Atoi(strings.SplitN(name, "_", 2)[0]) // 0, so never applied, without a number
+		return n
+	}
+	// An older program on a newer database can destroy data: it does not know what the newer rows mean.
+	if latest := number(files[len(files)-1].Name()); cur > latest {
+		return fmt.Errorf("the database has schema version %d, but this program knows only up to %d: start the newer version of ncclone, or restore the database backup made before the update", cur, latest)
+	}
 	for _, f := range files {
-		n, err := strconv.Atoi(strings.SplitN(f.Name(), "_", 2)[0])
-		if err != nil || n <= cur {
+		n := number(f.Name())
+		if n <= cur {
 			continue
 		}
 		body, err := schemaFS.ReadFile("schema/" + dialect + "/" + f.Name())

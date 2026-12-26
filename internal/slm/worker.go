@@ -139,21 +139,27 @@ func (w Worker) CleanupAbandoned(ctx context.Context, older time.Duration) error
 	if err := rows.Close(); err != nil {
 		return err
 	}
+	var errs []error
 	for _, a := range jobs {
-		b, err := w.Files.Backend(ctx, a.destinationID)
-		if err != nil {
-			return err
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		if multipart, ok := b.(storage.Multipart); ok {
-			if err := multipart.AbortMultipart(ctx, a.objectKey, a.uploadID); err != nil {
+		if err := func() error {
+			b, err := w.Files.Backend(ctx, a.destinationID)
+			if err != nil {
 				return err
 			}
-		}
-		if _, err := w.Queue.DB.Exec(ctx, `DELETE FROM slm_job_uploads WHERE job_id = ?`, a.jobID); err != nil {
-			return err
+			if multipart, ok := b.(storage.Multipart); ok {
+				if err := multipart.AbortMultipart(ctx, a.objectKey, a.uploadID); err != nil {
+					return err
+				}
+			}
+			return w.Queue.DeleteUpload(ctx, a.jobID)
+		}(); err != nil {
+			errs = keepError(errs, fmt.Errorf("SLM job %d: %w", a.jobID, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // RunOnce runs one ready job and commits it before it returns.
@@ -221,11 +227,60 @@ func (w Worker) delete(ctx context.Context, job *Job) error {
 	if err != nil {
 		return err
 	}
+	if err := w.keepLastCopy(ctx, b, job); err != nil {
+		return err
+	}
 	if err := b.Remove(ctx, job.ObjectKey); err != nil {
 		return err
 	}
 	_, err = w.Queue.DB.Exec(ctx, `DELETE FROM slm_copies WHERE storage_id = ? AND object_key = ?`, job.DestinationID, job.ObjectKey)
 	return err
+}
+
+// keepLastCopy returns an error, which delays the job, when its replica may be the last good copy of a file.
+func (w Worker) keepLastCopy(ctx context.Context, dst storage.Backend, job *Job) error {
+	if _, err := dst.Stat(ctx, job.ObjectKey); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var sid, file int64
+	var name string
+	var other bool
+	// A replica with its own delete still open does not count: the two jobs would each rely on the other.
+	err := w.Queue.DB.QueryRow(ctx, `SELECT COALESCE(g.source_storage_id,0), g.source_path, g.source_file_id,
+		EXISTS(SELECT 1 FROM slm_copies o WHERE o.generation_id=c.generation_id AND o.role='replica' AND o.state='verified' AND o.deleted_at=0
+			AND NOT EXISTS(SELECT 1 FROM slm_jobs j WHERE j.generation_id=o.generation_id AND j.destination_id=o.storage_id
+				AND j.object_key=o.object_key AND j.action IN ('break','delete') AND j.state<>'done'))
+		FROM slm_copies c JOIN slm_generations g ON g.id=c.generation_id
+		WHERE c.storage_id=? AND c.object_key=? AND c.generation_id=? AND c.deleted_at=0`,
+		job.DestinationID, job.ObjectKey, job.GenerationID).Scan(&sid, &name, &file, &other)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && other {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	// The file ID follows renames and the trash, which the generation's path may not have caught up with.
+	if file != 0 {
+		err := w.Queue.DB.QueryRow(ctx, "SELECT storage_id, path FROM filecache WHERE id=?", file).Scan(&sid, &name)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	if sid == 0 {
+		return nil
+	}
+	src, err := w.Files.Backend(ctx, sid)
+	if err == nil {
+		if _, err = src.Stat(ctx, name); err == nil {
+			return nil
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("kept: the original %q is missing, so this copy is the last one; restore the file from it, or delete the copy by hand", name)
+		}
+	}
+	// %v, not %w: this error only delays the job, whatever the cause, and an unreachable source can come back.
+	return fmt.Errorf("copy not deleted, the original %q cannot be checked: %v", name, err)
 }
 
 var errSuperseded = errors.New("source superseded")
@@ -522,6 +577,10 @@ const multipartPartSize int64 = 16 << 20
 func (w Worker) copyMultipart(ctx context.Context, job *Job, key string, src io.ReadSeeker, dst storage.Multipart, size int64) (string, error) {
 	upload, err := w.Queue.Upload(ctx, job.ID)
 	if errors.Is(err, sql.ErrNoRows) {
+		// Older versions dropped an upload's row and left its parts: they must not count for this one.
+		if err := w.Queue.DeleteUpload(ctx, job.ID); err != nil {
+			return "", err
+		}
 		uploadID, beginErr := dst.BeginMultipart(ctx, key)
 		if beginErr != nil {
 			return "", beginErr
@@ -558,7 +617,7 @@ func (w Worker) copyMultipart(ctx context.Context, job *Job, key string, src io.
 		if !exists || part.Offset != offset || part.Size != partSize || part.SHA256 != hexDigest {
 			etag, err := dst.UploadPart(ctx, key, upload.UploadID, number, bytes.NewReader(data), partSize, hexDigest)
 			if err != nil {
-				return "", err
+				return "", w.forgetGoneUpload(ctx, job.ID, err)
 			}
 			part = Part{Number: number, Offset: offset, Size: partSize, ETag: etag, SHA256: hexDigest}
 			if err := w.Queue.SavePart(ctx, job.ID, part); err != nil {
@@ -568,17 +627,18 @@ func (w Worker) copyMultipart(ctx context.Context, job *Job, key string, src io.
 		complete = append(complete, storage.MultipartPart{Number: number, ETag: part.ETag})
 	}
 	if err := dst.CompleteMultipart(ctx, key, upload.UploadID, complete); err != nil {
-		return "", err
+		return "", w.forgetGoneUpload(ctx, job.ID, err)
 	}
 	// A completed upload ID cannot be resumed on a later repair or verification retry.
-	err = w.Queue.DB.InTx(ctx, func(tx *db.Tx) error {
-		if _, err := tx.Exec(ctx, "DELETE FROM slm_job_parts WHERE job_id=?", job.ID); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, "DELETE FROM slm_job_uploads WHERE job_id=?", job.ID)
-		return err
-	})
-	return hex.EncodeToString(fullHash.Sum(nil)), err
+	return hex.EncodeToString(fullHash.Sum(nil)), w.Queue.DeleteUpload(ctx, job.ID)
+}
+
+// forgetGoneUpload drops the saved state of an upload the store no longer knows, so that the retry starts a new one.
+func (w Worker) forgetGoneUpload(ctx context.Context, jobID int64, err error) error {
+	if errors.Is(err, storage.ErrUploadGone) {
+		return errors.Join(err, w.Queue.DeleteUpload(ctx, jobID))
+	}
+	return err
 }
 
 func verify(ctx context.Context, b interface {

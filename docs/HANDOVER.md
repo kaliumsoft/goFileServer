@@ -9,6 +9,52 @@ Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git
 
 ## Current state
 
+### Data safety fixes taken from 1.1 (for 1.0.5, not released, not deployed)
+
+Fixes from the 1.1 line are now in 1.0. The numbers are the pull requests of 1.1; fixes without a number have none yet. There is no database change.
+
+- A save during a background move is kept (#122).
+- A replaced folder goes to the trash (#123).
+- A rescan stores a checksum only for a file that did not change meanwhile (#124).
+- The server refuses to start on a newer database (#126).
+- A missing S3 bucket is not an empty folder (#127).
+- A file that was replaced by a folder is indexed, and the reverse (#128).
+- A sign-in service has a time limit of 10 seconds (#129).
+- An invalid group name does not stop a sign-in (#130).
+- The admin user form checks the password and the groups before it saves anything (#131). A database failure between the writes can still leave a part saved.
+- Deleting a mirror keeps the last good copy (#132).
+- A listing during a move keeps the file history (#134).
+- Received shares need a fixed number of queries (#135).
+- An S3 rename that stops halfway loses no file (#139).
+- A move to a local disk compares the content before it deletes the original (#140). Moves take longer.
+- A chunked upload to a local disk is stored without a temporary copy (#136). A chunk that is uploaded again during assembly fails the request and the old file stays. S3 targets keep the temporary copy.
+- The cleanup of abandoned S3 uploads goes on when one cannot be aborted (#133). An upload that the bucket has already dropped counts as cleaned up.
+- Files that move on S3 keep their dates, ETags and checksums (#141). This covers renames, moves to S3, the trash and restoring from it. After a crash or an undone move, and for items that were already in the trash, the files still get a new date.
+- The admin user form and `ncclone user enable|disable` no longer store rights and groups from the sign-in service as local ones. Rights that were stored that way before stay until an administrator removes them.
+- Auto-recover does not overwrite a file that was saved during the copy, keeps the date in the index, and looks up the parent folder again under the lock.
+- An upload that is saved succeeds when its mirror copy cannot be queued. The error is logged and the copy is queued again by the background janitor. A restart loses the list of pending copies; the log names the files.
+- A local disk syncs the folder after a rename. A failed sync after a rename is only logged.
+- The mirror check reads the longest unchecked copies first, so that none is starved.
+- A multipart upload that S3 no longer knows starts again. Part records are deleted together with the upload record.
+- The staging sweep also removes old plain files.
+- A finished background job does not reload the page during an upload or another operation. The filter is disabled meanwhile.
+- Emptying the trash goes on after an item fails and after the browser is gone.
+- The delete dialog says that items go to the trash.
+- Items can be selected while files are being copied into the open folder.
+- Each password link has its own cookie, so unlocking a second link does not lock the first.
+- A thumbnail build goes on when the first visitor leaves. It ends after 2 minutes.
+
+The user form, the delete dialog, the filter, an upload during a background job and two password links were checked in headless Chromium on 2026-12-26, the first three also at phone width.
+
+What an administrator notices:
+
+- After a database upgrade, the older program refuses to start. To go back, you need the backup from before the upgrade (#126).
+- Opening a file that really is missing in S3 costs two extra requests (#127).
+- A user can sign in without a group whose name is invalid. The log has a warning (#130).
+- Moves, copies, the trash and restoring list the new folder on S3 once more (#141).
+- The admin user form no longer ticks rights and groups given by the sign-in service.
+- Deleting a mirror waits when a copy is the last good one (#132).
+
 - 2026-12-24: A delete or restore whose rename fails on a local disk no longer leaves a journal row, because nothing has moved (S3 keeps the row, as before). A leftover row whose two paths are both missing is dropped with a warning, but only when `.ncc/trash` exists on the storage and neither the index nor the trash knows the file or either path. Else the row stays and the start still logs "lost both paths". Before, such a row was reported at every start for good.
 
 - 2026-12-24: For release 1.0.1, users create app passwords on their account page (Account > App passwords). The admin page only lists and revokes them; `ncclone user apppassword` stays.
@@ -70,11 +116,11 @@ From reading the code:
 - 6. Fixed: `vfs.children` builds ordinary child nodes from the already listed entries, avoiding one DB lookup per file. Mount/share roots still use full path resolution; listings with added roots still sort.
 - 8. Fixed: guesses at one link are serialised, so parallel requests cannot all pass the count.
 - 9. Fixed: OCS and web recipient searches require exact usernames and share a limit of 30 per minute per user. A counter outage returns no matches. Group searches still allow partial names and return at most 25 matches.
-- 10. `EmptyTrash` stops at the first failing item and runs on the request context.
-- 11. `files.Put` returns the `slm.mirror_storages` scheduling error although the file is stored.
+- 10. Fixed (for 1.0.5): `EmptyTrash` goes on after a failing item and after the request is cancelled.
+- 11. Fixed (for 1.0.5): `files.Put` succeeds when the `slm.mirror_storages` copy cannot be queued, logs the error and queues it again in the background; a restart loses the pending list.
 - 12. An SLM copy batch (64 jobs) can outlast its 10-minute lease.
-- 13. One `ncc_link` cookie for all links: unlocking a second link locks the first.
-- 14. A thumbnail build uses the first request's context; if it disconnects, the others waiting get 404.
+- 13. Fixed (for 1.0.5): the `ncc_link` cookie has the path of its own link, so unlocking a second link keeps the first.
+- 14. Fixed (for 1.0.5): a thumbnail build no longer ends when the first request disconnects; it has its own limit of 2 minutes.
 - 15. Fixed on `feature/server-logging`. Routine mirror jobs log at DEBUG. When filtered, they skip the source-path query. Retries with an error log at WARN.
 - 16. `Browse` loads all children of a folder before paging.
 - Log a warning before the zip abort. Large mirror replicas are read in full on every request.
@@ -94,10 +140,11 @@ From reading the code:
 
 ## Decisions
 
-- Mirror check (2026-12-19): one hourly pass reads back each verified replica at most once per `slm.recheck_after` (default 24h), up to 2000 per pass (`slm.check_interval`, default 1h). A replica written by a job counts as checked at its write. Files opened through vfs are checked on open (`openVerifiedReplica`); source files are not re-hashed on open.
+- Mirror check (2026-12-19): one hourly pass reads back each verified replica at most once per `slm.recheck_after` (default 24h), up to 2000 per pass (`slm.check_interval`, default 1h), the longest unchecked first. Copies that cannot be read stay first in line, so 2000 of them on an unreachable mirror stop the check of the others. A replica written by a job counts as checked at its write. Files opened through vfs are checked on open (`openVerifiedReplica`); source files are not re-hashed on open.
 - Repairs of quarantined copies run once per check pass, not in the worker loop. Admin tab "Quarantine" lists bad copies with reason and good copies left; actions: requeue repairs, discard copy (state `discarded`, bytes kept). Restoring a source from a mirror is not built: it overwrites the main disk and needs a separate yes.
 - Browser sessions are checked in the `sessions` table only (14-day age check); the `kv` session entry is gone.
-- Still open, needs owner yes: a mirror failure after a saved upload returns an error and makes the client retry (creates a duplicate version). Config `slm.grace_days` and the "Retirement grace days" field do nothing today (source retirement deleted).
+- 2026-12-26, owner: a mirror copy that cannot be queued after a saved upload does not fail the upload. It is logged and retried, because an error made the client upload again and add a version.
+- Still open, needs owner yes: config `slm.grace_days` and the "Retirement grace days" field do nothing today (source retirement deleted).
 
 - No lock in `files.Put`: `vfs` serializes writes to one path, and a transaction held during an upload exhausted the PostgreSQL connections.
 - ETags stay random.
@@ -108,7 +155,7 @@ From reading the code:
 - Plan digests cover the policy settings. Only one mirror policy may own a file at one destination.
 - Deleting a mirror policy needs a break first, or "delete with mirrors", or "keep files". Deleted policies stay listed until Purge.
 - A local storage without `.ncc`, or with nothing in its root and in the subfolders of `.ncc`, is refused while the index or verified mirror copies name files on it. Only that storage fails, and each request checks it again. The admin accepts an emptied disk with `.ncc/accept-empty`, which is deleted on opening. The check runs only when a storage is opened. A bare mount point that already received files in an earlier boot is not detected.
-- After a crash, `Recover` deletes the source of a saved move only if the index has no row at that path and names and sizes still match. A source that was listed before the restart therefore stays as a visible duplicate. A destination that changed since a failed undo is kept, and the item that the transfer had set aside returns as `name (recovered <operation id>).ext`. Local sources are renamed into `.ncc/tmp` before they are deleted; on S3 a crash during a folder delete leaves the remaining files at the old path.
+- After a crash, `Recover` deletes the source of a saved move only if the index has no row at that path and either names and sizes still match or everything left there is also at the destination with the same SHA-256. A source that was listed before the restart therefore stays as a visible duplicate. A destination that changed since a failed undo is kept, and the item that the transfer had set aside returns as `name (recovered <operation id>).ext`. Local sources are renamed into `.ncc/tmp` before they are deleted. On S3, where a rename copies and then deletes, a copy is deleted only when the other one is known to be complete (`settleHalfRename`, `sourceWhole`). If neither is, both stay and the operation is logged at every start.
 - A delete or restore that cannot be recorded in the database is moved back on disk at once (`files.finishOrUndo`).
 - `Recover` puts a deleted item whose index rows were dropped into the trash of the user who deleted it, with new IDs and dated at the repair. A newer file at the old path is kept. An interrupted restore gets its original rows back if names and sizes match and the newly listed rows have no shares or versions. Otherwise the new rows stay, and a file also keeps its old versions; a folder does not.
 - `Recover` continues after a failed operation. One that lost both paths keeps its row and is logged at every start, because a wrong bucket looks the same.
@@ -125,7 +172,7 @@ From reading the code:
 ## Known gaps (by design or deferred)
 
 - **Single node:** path locks, login attempt locks, quota reservations, jobs and rescan status live in memory. WebDAV lock snapshots and chunk staging are on local disk.
-- **Chunked upload:** assembly writes the file a second time, so peak disk is about twice the file.
+- **Chunked upload:** the chunks stay staged while the file is stored, so peak disk is about twice the file on a local target. An S3 target also needs the temporary copy, once more the file size.
 - **WebDAV LOCK** on a missing name creates an empty file that stays after the lock expires.
 - **Quota:** uploads during a copy can overshoot. Trash and versions are not counted.
 - **Group folders and mounts:** deleting one keeps its files on disk. A mount path edit creates a new storage, so shares and trash of the old path stop working. A single-mount rescan runs inside the request; use the CLI for big buckets. No CLI `mount add`. Mount secrets cannot be edited in place.

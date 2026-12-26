@@ -4,11 +4,15 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
+	"syscall"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -130,6 +134,9 @@ func (l *Local) Write(ctx context.Context, p string, r io.Reader, size int64, mt
 		err = l.root.Rename(tmp, p)
 		span.End()
 	}
+	if err == nil && batch == nil {
+		err = l.syncDir(path.Dir(p)) // the file is in place and stays on error: Remove(tmp) below finds nothing
+	}
 	if err == nil && batch != nil {
 		err = batch.add(l, p)
 	}
@@ -144,7 +151,33 @@ func (l *Local) Mkdir(_ context.Context, p string) error { return l.root.Mkdir(p
 
 func (l *Local) Remove(_ context.Context, p string) error { return l.root.RemoveAll(p) }
 
-func (l *Local) Rename(_ context.Context, from, to string) error { return l.root.Rename(from, to) }
+func (l *Local) Rename(ctx context.Context, from, to string) error {
+	if err := l.root.Rename(from, to); err != nil {
+		return err
+	}
+	// Not returned: callers take a failed local rename to have moved nothing.
+	if err := l.syncDir(path.Dir(to)); err != nil {
+		slog.WarnContext(ctx, "folder sync after rename", "path", to, "err", err)
+	}
+	return nil
+}
+
+// syncDir makes a rename into dir survive a power cut. Windows cannot fsync a folder.
+func (l *Local) syncDir(dir string) error {
+	if runtime.GOOS == "windows" || !fsyncOn.Load() {
+		return nil
+	}
+	f, err := l.root.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	err = f.Sync()
+	if errors.Is(err, syscall.EINVAL) || errors.Is(err, errors.ErrUnsupported) {
+		return nil // this filesystem cannot sync folders
+	}
+	return err
+}
 
 func (l *Local) Copy(ctx context.Context, from, to string) error {
 	if err := ctx.Err(); err != nil { // a cancelled copy stops at the next file

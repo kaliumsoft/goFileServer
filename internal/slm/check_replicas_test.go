@@ -1,6 +1,8 @@
 package slm
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +38,7 @@ func TestSampleReplicaQuarantinesSameSizeCorruption(t *testing.T) {
 	if _, err := f.d.Exec(f.ctx, "UPDATE slm_copies SET checked_at = 0"); err != nil { // as if the last check was days ago
 		t.Fatal(err)
 	}
-	if _, err := w.sampleReplica(f.ctx, 0); err != nil {
+	if err := w.sampleReplica(f.ctx, copyID); err != nil {
 		t.Fatal(err)
 	}
 	var state string
@@ -74,7 +76,7 @@ func TestSampleReplicaQuarantinesMissingObject(t *testing.T) {
 	if _, err := f.d.Exec(f.ctx, "UPDATE slm_copies SET checked_at = 0"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.sampleReplica(f.ctx, copyID-1); err != nil {
+	if err := w.sampleReplica(f.ctx, copyID); err != nil {
 		t.Fatal(err)
 	}
 	var state string
@@ -113,10 +115,47 @@ func TestSampleReplicaSkipsCopiesWithoutLivePolicy(t *testing.T) {
 	if _, err := f.d.Exec(f.ctx, `UPDATE slm_policies SET enabled=FALSE WHERE id=?`, p.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (Worker{Queue: Queue{DB: f.d}, Files: f.fs}).sampleReplica(f.ctx, 0); err != nil {
+	if err := (Worker{Queue: Queue{DB: f.d}, Files: f.fs}).checkDue(f.ctx); err != nil {
 		t.Fatal(err)
 	}
 	if n := f.verifiedCopies(t, f.destA); n != 1 {
 		t.Fatalf("copy of a disabled policy was sampled: verified=%d", n)
+	}
+}
+
+// A bucket that answers 404 to everything says nothing about one object, so the copy must stay.
+func TestSampleReplicaKeepsCopyWhenBucketIsMissing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte(`<Error><Code>NoSuchBucket</Code></Error>`))
+	}))
+	defer srv.Close()
+	f := newMirrorFixture(t)
+	f.put(t, "sample", "data", 10)
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", DestinationID: f.destA, DestinationPrefix: "photos"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runMirror(t, p); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"Endpoint":"` + strings.TrimPrefix(srv.URL, "http://") + `","Bucket":"photos","AccessKey":"a","SecretKey":"b","PathStyle":true,"Region":"us-east-1"}`
+	if _, err := f.d.Exec(f.ctx, `UPDATE storages SET kind = 's3', config = ? WHERE id = ?`, cfg, f.destA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.Exec(f.ctx, "UPDATE slm_copies SET checked_at = 0"); err != nil {
+		t.Fatal(err)
+	}
+	// A new files service: the fixture's one has the local backend cached.
+	w := Worker{Queue: Queue{DB: f.d}, Files: mustFiles(t, f.d)}
+	ids, err := w.dueReplicas(f.ctx)
+	if err != nil || len(ids) == 0 {
+		t.Fatalf("no copy is due: %v, %v", ids, err)
+	}
+	if err := w.sampleReplica(f.ctx, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.verifiedCopies(t, f.destA); n != 1 {
+		t.Fatalf("verified copies %d, want 1", n)
 	}
 }

@@ -53,7 +53,7 @@ func (s *Service) sweepStaging(ctx context.Context, sid int64, maxAge time.Durat
 	}
 	var stale []string
 	for _, d := range dirs {
-		if d.IsDir && time.Since(d.MTime) > maxAge {
+		if time.Since(d.MTime) > maxAge { // also plain files: what a stopped upload left
 			stale = append(stale, d.Name)
 		}
 	}
@@ -207,6 +207,9 @@ func (s *Service) forgetGone(ctx context.Context, be storage.Backend, o operatio
 func (s *Service) recoverTrash(ctx context.Context, be storage.Backend, o operation, moved tree, srcExists bool) error {
 	_, local := be.(*storage.Local)
 	if srcExists && !local && fingerprint(moved) != o.Details.Fingerprint { // the copy stopped halfway
+		if err := sourceWhole(ctx, be, o); err != nil {
+			return err
+		}
 		if err := be.Remove(ctx, o.DstPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
@@ -229,6 +232,22 @@ func (s *Service) recoverTrash(ctx context.Context, be storage.Backend, o operat
 	return s.finishTrash(ctx, o)
 }
 
+// sourceWhole allows the removal of a partial destination: never delete a copy unless the other one is complete.
+func sourceWhole(ctx context.Context, be storage.Backend, o operation) error {
+	src, err := backendTree(ctx, be, o.SrcPath)
+	if err != nil {
+		return err
+	}
+	if fingerprint(src) != o.Details.Fingerprint {
+		return bothIncomplete(o)
+	}
+	return nil
+}
+
+func bothIncomplete(o operation) error {
+	return fmt.Errorf("%q and %q are both incomplete or changed; both are kept", o.SrcPath, o.DstPath)
+}
+
 // recoverRestore finishes a restore whose target path holds moved. srcExists says the bytes are still in the trash too.
 func (s *Service) recoverRestore(ctx context.Context, be storage.Backend, o operation, moved tree, srcExists bool) error {
 	if _, err := s.parentDir(ctx, o.DstSID, o.DstPath); err != nil { // before the lookup: it may index the target
@@ -246,6 +265,9 @@ func (s *Service) recoverRestore(ctx context.Context, be storage.Backend, o oper
 		// S3: finish or undo the copy.
 		stale := o.SrcPath
 		if !same {
+			if err := sourceWhole(ctx, be, o); err != nil {
+				return err
+			}
 			stale = o.DstPath
 		}
 		if err := be.Remove(ctx, stale); err != nil && !errors.Is(err, fs.ErrNotExist) {
