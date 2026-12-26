@@ -84,6 +84,10 @@ type Service struct {
 	skipMu  sync.Mutex
 	skipped map[skipRef]bool // folders cached empty until RetrySkipped reads them
 
+	mirrorMu sync.Mutex
+	// shortcut: a restart loses this list, the log names the files; store it in the database if that matters
+	unmirrored map[int64]bool // file IDs of saved uploads whose mirror copy could not be queued
+
 	busyMu sync.Mutex
 	busy   map[string]operation // running here only, like the path locks: a command line rescan does not see them
 }
@@ -655,8 +659,10 @@ func (s *Service) noteSkipped(sid int64, paths []string) {
 
 // RetrySkipped reads again the folders that were skipped as unreadable. A folder that reads now is reconciled
 // (its children are indexed); one still unreadable stays queued. It also reads the folders EnsureFolder indexed
-// without their contents, which the mirror and folder sizes would miss otherwise. Called from the background janitor.
+// without their contents, which the mirror and folder sizes would miss otherwise, and queues the mirror copies that
+// Put could not. Called from the background janitor.
 func (s *Service) RetrySkipped(ctx context.Context) {
+	s.retryMirror(ctx)
 	if err := s.queueUnread(ctx); err != nil && ctx.Err() == nil {
 		slog.WarnContext(ctx, "list folders not read yet", "err", err)
 	}
@@ -714,6 +720,61 @@ func (s *Service) forgetSkip(r skipRef) {
 	s.skipMu.Lock()
 	defer s.skipMu.Unlock()
 	delete(s.skipped, r)
+}
+
+func (s *Service) rememberMirror(id int64) {
+	s.mirrorMu.Lock()
+	defer s.mirrorMu.Unlock()
+	if s.unmirrored == nil {
+		s.unmirrored = map[int64]bool{}
+	}
+	s.unmirrored[id] = true
+}
+
+func (s *Service) forgetMirror(id int64) {
+	s.mirrorMu.Lock()
+	defer s.mirrorMu.Unlock()
+	delete(s.unmirrored, id)
+}
+
+// retryMirror queues again the mirror copies that Put could not queue. The row is read by ID, so a renamed file is
+// mirrored under its current path.
+func (s *Service) retryMirror(ctx context.Context) {
+	s.mirrorMu.Lock()
+	todo := make([]int64, 0, len(s.unmirrored))
+	for id := range s.unmirrored {
+		todo = append(todo, id)
+	}
+	s.mirrorMu.Unlock()
+	for _, id := range todo {
+		if ctx.Err() != nil {
+			return
+		}
+		// Taken out first: a Put that fails meanwhile adds the file again, and a success here cannot drop that.
+		s.forgetMirror(id)
+		e, err := s.ByID(ctx, id)
+		if errors.Is(err, ErrNotExist) { // deleted for good
+			continue
+		}
+		if err != nil {
+			s.rememberMirror(id)
+			slog.WarnContext(ctx, "retry mirror copy", "file_id", id, "err", err)
+			continue
+		}
+		if internal(e.Path) { // in the trash, from where it can be restored
+			s.rememberMirror(id)
+			continue
+		}
+		if s.Mirror == nil {
+			continue
+		}
+		if err := s.Mirror(ctx, e); err != nil {
+			s.rememberMirror(id)
+			slog.WarnContext(ctx, "retry mirror copy", "storage", e.StorageID, "path", e.Path, "err", err)
+			continue
+		}
+		slog.InfoContext(ctx, "mirror copy queued", "storage", e.StorageID, "path", e.Path)
+	}
 }
 
 // Children lists a folder after reconciling the cache with the backend.
@@ -1093,7 +1154,11 @@ func (s *Service) Put(ctx context.Context, sid int64, p string, r io.Reader, siz
 	}
 	if err == nil && s.Mirror != nil {
 		if mirrorErr := s.Mirror(context.WithoutCancel(ctx), e); mirrorErr != nil {
-			return e, created, mirrorErr
+			// The upload is saved: an error would make the client send it again and add a version.
+			s.rememberMirror(e.ID)
+			slog.ErrorContext(ctx, "upload saved, but its mirror copy is not queued and will be retried", "storage", sid, "path", p, "err", mirrorErr)
+		} else {
+			s.forgetMirror(e.ID)
 		}
 	}
 	return e, created, err

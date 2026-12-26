@@ -53,7 +53,7 @@ func (s *Service) sweepStaging(ctx context.Context, sid int64, maxAge time.Durat
 	}
 	var stale []string
 	for _, d := range dirs {
-		if d.IsDir && time.Since(d.MTime) > maxAge {
+		if time.Since(d.MTime) > maxAge { // also plain files: what a stopped upload left
 			stale = append(stale, d.Name)
 		}
 	}

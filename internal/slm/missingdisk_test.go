@@ -30,7 +30,7 @@ func TestMissingDiskWithMirror(t *testing.T) {
 		t.Fatalf("the refused mirror folder was created: %v", err)
 	}
 	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
-	if _, err := w.sampleReplica(f.ctx, 0); err != nil {
+	if err := w.checkDue(f.ctx); err != nil {
 		t.Fatal(err)
 	}
 	if n := f.verifiedCopies(t, f.destA); n != 1 {

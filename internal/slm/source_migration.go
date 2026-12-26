@@ -204,7 +204,7 @@ func (w Worker) progressTierSourceMigration(ctx context.Context) error {
 	}
 	var objects, bytes int64
 	if m.State == "running" {
-		objects, bytes, _, err = migrateStorageTree(ctx, files.Raw(source), dst, progress)
+		objects, bytes, _, err = migrateStorageTree(ctx, files.Raw(source), dst, progress, nil, nil, false)
 		if err != nil {
 			return w.blockTierSourceMigration(ctx, m.ID, err)
 		}
@@ -216,13 +216,26 @@ func (w Worker) progressTierSourceMigration(ctx context.Context) error {
 	if w.Files.Lock == nil {
 		return w.blockTierSourceMigration(ctx, m.ID, errors.New("source migration requires the shared VFS storage lock"))
 	}
+	// Read and verify everything while sync still works, so the locked pass only copies what changed since.
+	// The ETags are read first: a save during the pass then shows as a changed ETag.
+	etags, err := fileETags(ctx, d, m.SourceStorageID)
+	if err != nil {
+		return err
+	}
+	seen := map[string]verifiedCopy{}
+	if _, _, _, err := migrateStorageTree(ctx, files.Raw(source), dst, progress, etags, seen, true); err != nil {
+		return w.blockTierSourceMigration(ctx, m.ID, err)
+	}
 	unlock, err := w.Files.Lock(ctx, m.SourceStorageID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	// Repeat the copy while the whole storage is locked. The source remains authoritative until this pass verifies.
-	objects, bytes, times, err := migrateStorageTree(ctx, files.Raw(source), dst, progress)
+	// Bring the copy up to date while the whole storage is locked. The source remains authoritative until this pass verifies.
+	if etags, err = fileETags(ctx, d, m.SourceStorageID); err != nil {
+		return err
+	}
+	objects, bytes, times, err := migrateStorageTree(ctx, files.Raw(source), dst, progress, etags, seen, false)
 	if err != nil {
 		return w.blockTierSourceMigration(ctx, m.ID, err)
 	}
@@ -263,8 +276,36 @@ type retimed struct {
 	was, now int64
 }
 
+// verifiedCopy is a file that the pass before the lock copied and verified.
+type verifiedCopy struct {
+	size          int64
+	mtime, copied time.Time // on the source and on the destination
+	etag          string    // of the file cache before that pass; "" for files without a row, such as versions
+}
+
+// fileETags maps the paths of a storage to their ETags. Every save through the server gives a new one.
+func fileETags(ctx context.Context, d *db.DB, sid int64) (map[string]string, error) {
+	rows, err := d.Query(ctx, `SELECT path,etag FROM filecache WHERE storage_id=?`, sid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	etags := map[string]string{}
+	for rows.Next() {
+		var p, etag string
+		if err := rows.Scan(&p, &etag); err != nil {
+			return nil, err
+		}
+		etags[p] = etag
+	}
+	return etags, rows.Err()
+}
+
 // migrateStorageTree makes dst equal to src. dst holds nothing but what an earlier pass wrote.
-func migrateStorageTree(ctx context.Context, src, dst storage.Backend, progress func(int64, int64) error) (objects, bytes int64, times []retimed, err error) {
+// With record it is the pass before the lock: it notes each verified file in seen, and a file that fails to copy
+// (deleted or changed meanwhile) is left out for the locked pass. Without record, a file in seen whose size, source
+// time and ETag are unchanged and whose copy still has its size is not read again. seen and etags may be nil.
+func migrateStorageTree(ctx context.Context, src, dst storage.Backend, progress func(int64, int64) error, etags map[string]string, seen map[string]verifiedCopy, record bool) (objects, bytes int64, times []retimed, err error) {
 	staging := path.Join(storage.Internal, "tmp")
 	var sinceUpdate int
 	var walk func(string) error
@@ -284,12 +325,16 @@ func migrateStorageTree(ctx context.Context, src, dst storage.Backend, progress 
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
+		// Sizes of the files already copied, from the listing to save a request per file.
+		sizes := map[string]int64{}
 		for _, c := range copied { // deleted, renamed or replaced on the source since the last pass
 			name := path.Join(dir, c.Name)
 			if was, ok := isDir[c.Name]; name != staging && (!ok || was != c.IsDir) {
 				if err := dst.Remove(ctx, name); err != nil {
 					return fmt.Errorf("remove %s: %w", name, err)
 				}
+			} else if ok && !c.IsDir {
+				sizes[c.Name] = c.Size
 			}
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
@@ -318,9 +363,18 @@ func migrateStorageTree(ctx context.Context, src, dst storage.Backend, progress 
 				}
 				continue
 			}
-			i, err := copyReplacingVerified(ctx, src, name, dst, e.Size, e.MTime)
-			if err != nil {
+			var i storage.Info
+			v, known := seen[name]
+			size, there := sizes[e.Name]
+			if !record && known && v.size == e.Size && v.mtime.Equal(e.MTime) && v.etag == etags[name] && there && size == e.Size {
+				i.MTime = v.copied
+			} else if i, err = copyReplacingVerified(ctx, src, name, dst, e.Size, e.MTime); err != nil {
+				if record && ctx.Err() == nil {
+					continue
+				}
 				return fmt.Errorf("copy %s: %w", name, err)
+			} else if record {
+				seen[name] = verifiedCopy{e.Size, e.MTime, i.MTime, etags[name]}
 			}
 			if i.MTime.Unix() != e.MTime.Unix() {
 				times = append(times, retimed{name, e.MTime.Unix(), i.MTime.Unix()})

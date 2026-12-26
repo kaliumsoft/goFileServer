@@ -747,9 +747,9 @@ func (s *Service) cleanupTransfer(ctx context.Context, o operation, keepSource b
 	return s.forgetOperation(ctx, o)
 }
 
-// SweepStaging removes staging folders under .ncc/tmp of local storages that no file_operations row owns (a rollback
-// that failed while the storage was down, or a crash before the row was written). Folders with a row belong to
-// Recover and are never touched; folders younger than maxAge may be about to get their row and are kept.
+// SweepStaging removes files and folders under .ncc/tmp of local storages that no file_operations row owns (a rollback
+// that failed while the storage was down, a crash before the row was written, or a crash during an upload). Folders
+// with a row belong to Recover and are never touched; anything younger than maxAge may still be in use and is kept.
 func (s *Service) underLock(ctx context.Context, sid int64, fn func() error) error {
 	if s.Lock == nil {
 		return fn()

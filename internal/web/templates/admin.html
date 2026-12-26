@@ -183,10 +183,11 @@
         <div class="field"><label for="pw{{.ID}}">New password (empty = keep)</label><input id="pw{{.ID}}" name="password" type="password" autocomplete="new-password"></div>
       </div>
       <div class="checks">
-        <label class="check"><input type="checkbox" name="admin"{{if .IsAdmin}} checked{{end}}> Administrator</label>
+        <label class="check"><input type="checkbox" name="admin"{{if .LocalAdmin}} checked{{end}}> Administrator</label>
         <label class="check"><input type="checkbox" name="disabled"{{if .Disabled}} checked{{end}}> Disabled</label>
-        {{range $.Groups}}<label class="check"><input type="checkbox" name="group" value="{{.ID}}"{{if index $u.Groups .ID}} checked{{end}}> Group {{.Name}}</label>{{end}}
+        {{range $.Groups}}<label class="check"><input type="checkbox" name="group" value="{{.ID}}"{{if index $u.LocalGroups .ID}} checked{{end}}> Group {{.Name}}</label>{{end}}
       </div>
+      <p class="muted field-help">Rights and groups given by the sign-in service are not ticked here and are managed there.</p>
       <div class="form-actions"><button type="submit">Save {{.Username}}</button></div>
     </form>
 {{if .AppPasswords}}    <table class="data-table"><caption>App passwords of {{.Username}}</caption><thead><tr><th>Name</th><th>Last used</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>

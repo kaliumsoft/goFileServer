@@ -183,10 +183,22 @@ func (p Policy) tierIdleStart(entered, last, mtime int64) int64 {
 }
 
 func queueOrderedTier(ctx context.Context, d *db.DB, p Policy, pins pinSet, now int64) error {
+	targets := p.targets()
+	// next is the storage a file moves to from the one it is on, as tierLevel has it; 0 after the last tier. A mirror
+	// there is no copy of its own once the file has moved.
+	next := "CASE COALESCE(c.storage_id,f.storage_id)"
+	for i, dst := range targets {
+		var after int64
+		if i+1 < len(targets) {
+			after = targets[i+1].StorageID
+		}
+		next += fmt.Sprintf(" WHEN %d THEN %d", dst.StorageID, after)
+	}
+	next += fmt.Sprintf(" ELSE %d END", targets[0].StorageID)
 	query := `SELECT f.id,f.storage_id,f.path,f.size,f.mtime,f.etag,COALESCE(t.entered_at,0),
 		COALESCE(c.storage_id,f.storage_id),COALESCE(MAX(b.last_at),0),
 		1+(SELECT COUNT(DISTINCT m.storage_id) FROM slm_copies m JOIN slm_generations g ON g.id=m.generation_id
-		WHERE g.source_storage_id=f.storage_id AND g.source_path=f.path AND g.source_etag=f.etag AND m.role='replica' AND m.state='verified' AND m.deleted_at=0)
+		WHERE g.source_storage_id=f.storage_id AND g.source_path=f.path AND g.source_etag=f.etag AND m.role='replica' AND m.state='verified' AND m.deleted_at=0 AND m.storage_id<>` + next + `)
 		FROM filecache f JOIN storages s ON s.id=f.storage_id
 		LEFT JOIN slm_tiered t ON t.storage_id=f.storage_id AND t.path=f.path AND t.released
 		LEFT JOIN slm_copies c ON c.id=t.copy_id
@@ -200,7 +212,6 @@ func queueOrderedTier(ctx context.Context, d *db.DB, p Policy, pins pinSet, now 
 		query += fmt.Sprintf(" AND f.storage_id=%d", p.StorageID)
 	}
 	query += " GROUP BY f.id,t.entered_at,c.storage_id ORDER BY f.id LIMIT " + fmt.Sprint(tierPage)
-	targets := p.targets()
 	for after := int64(0); ; {
 		rows, err := d.Query(ctx, query, after)
 		if err != nil {

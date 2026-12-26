@@ -33,21 +33,54 @@ func (w Worker) checkReplicas(ctx context.Context) {
 }
 
 // checkPassLimit caps the read-backs of one pass, so a big mirror is spread over several hours instead of one burst.
-const checkPassLimit = 2000
+// A variable for tests.
+// shortcut: copies that cannot be read stay first in line, so 2000 of them on an unreachable mirror stop the check of
+// the others; skip that storage if it happens.
+var checkPassLimit = 2000
 
-// checkDue reads back up to checkPassLimit due replicas in id order, then queues repairs for the bad ones and warns
-// about files left with no good copy.
-func (w Worker) checkDue(ctx context.Context) error {
-	var cursor int64
-	for n := 0; ctx.Err() == nil && n < checkPassLimit; n++ {
-		next, err := w.sampleReplica(ctx, cursor)
-		if err != nil {
-			return err
+// dueReplica selects the replicas that are due, its argument being the latest check time that is due again.
+const dueReplica = ` FROM slm_copies b JOIN slm_generations g ON g.id=b.generation_id
+ WHERE b.checked_at<? AND b.deleted_at=0 AND g.sha256<>''
+ AND (b.role='tier' AND b.state IN ('verified','quarantined') OR b.state='verified' AND EXISTS(SELECT 1 FROM slm_jobs j JOIN slm_policies p ON p.id=j.policy_id JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=b.storage_id AND d.prefix=j.destination_prefix
+  WHERE j.generation_id=b.generation_id AND j.destination_id=b.storage_id AND j.object_key=b.object_key AND j.action='copy'
+  AND p.enabled AND p.action='mirror' AND p.approved_revision IS NOT NULL))`
+
+func (w Worker) dueBefore(now time.Time) int64 {
+	return now.Add(-cmp.Or(w.RecheckAfter, 24*time.Hour)).Unix()
+}
+
+// dueReplicas returns up to checkPassLimit due copies, the longest unchecked first, so that none is starved.
+func (w Worker) dueReplicas(ctx context.Context) ([]int64, error) {
+	rows, err := w.Queue.DB.Query(ctx, "SELECT b.id"+dueReplica+" ORDER BY b.checked_at, b.id LIMIT ?", w.dueBefore(time.Now()), checkPassLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
 		}
-		if next == 0 {
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// checkDue reads back up to checkPassLimit due replicas, then queues repairs for the bad ones and warns about files
+// left with no good copy.
+func (w Worker) checkDue(ctx context.Context) error {
+	ids, err := w.dueReplicas(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if ctx.Err() != nil {
 			break
 		}
-		cursor = next
+		if err := w.sampleReplica(ctx, id); err != nil {
+			return err
+		}
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -70,51 +103,44 @@ func (w Worker) warnNoGoodCopy(ctx context.Context) error {
 	return err
 }
 
-// sampleReplica reads one due replica in full and quarantines it when its size or sha256 differ from the generation.
-// A quarantined tier copy has no repair, so it is read again and serves files once it is good.
+// sampleReplica reads the replica id in full, if it is still due, and quarantines it when its size or sha256 differ
+// from the generation. A quarantined tier copy has no repair, so it is read again and serves files once it is good.
 // A checked replica is marked with the time, so it is not due again until RecheckAfter has passed.
-func (w Worker) sampleReplica(ctx context.Context, after int64) (int64, error) {
+func (w Worker) sampleReplica(ctx context.Context, id int64) error {
 	now := time.Now()
-	due := now.Add(-cmp.Or(w.RecheckAfter, 24*time.Hour)).Unix()
-	var id, sid, size int64
+	var sid, size int64
 	var key, want string
-	err := w.Queue.DB.QueryRow(ctx, `SELECT b.id,b.storage_id,b.object_key,g.size,g.sha256
- FROM slm_copies b JOIN slm_generations g ON g.id=b.generation_id
- WHERE b.id>? AND b.checked_at<? AND b.deleted_at=0 AND g.sha256<>''
- AND (b.role='tier' AND b.state IN ('verified','quarantined') OR b.state='verified' AND EXISTS(SELECT 1 FROM slm_jobs j JOIN slm_policies p ON p.id=j.policy_id JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=b.storage_id AND d.prefix=j.destination_prefix
-  WHERE j.generation_id=b.generation_id AND j.destination_id=b.storage_id AND j.object_key=b.object_key AND j.action='copy'
-  AND p.enabled AND p.action='mirror' AND p.approved_revision IS NOT NULL))
- ORDER BY b.id LIMIT 1`, after, due).Scan(&id, &sid, &key, &size, &want)
+	err := w.Queue.DB.QueryRow(ctx, "SELECT b.storage_id,b.object_key,g.size,g.sha256"+dueReplica+" AND b.id=?", w.dueBefore(now), id).Scan(&sid, &key, &size, &want)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+		return nil
 	}
 	if err != nil {
-		return after, err
+		return err
 	}
 	backend, err := w.Files.Backend(ctx, sid)
 	if err != nil {
-		return id, nil
+		return nil
 	}
 	f, err := backend.Open(ctx, key)
 	if errors.Is(err, fs.ErrNotExist) {
-		return id, w.quarantine(ctx, id, sid, key, "missing")
+		return w.quarantine(ctx, id, sid, key, "missing")
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "mirror replica read failed, retry next pass", "copy", id, "storage", sid, "object", key, "err", err)
-		return id, nil // transient: not marked, so the next pass tries it again
+		return nil // transient: not marked, so the next pass tries it again
 	}
 	h := sha256.New()
 	n, copyErr := io.Copy(h, f)
 	f.Close()
 	if copyErr != nil {
 		slog.WarnContext(ctx, "mirror replica read failed, retry next pass", "copy", id, "storage", sid, "object", key, "err", copyErr)
-		return id, nil
+		return nil
 	}
 	if n != size || hex.EncodeToString(h.Sum(nil)) != want {
-		return id, w.quarantine(ctx, id, sid, key, "checksum mismatch")
+		return w.quarantine(ctx, id, sid, key, "checksum mismatch")
 	}
 	_, err = w.Queue.DB.Exec(ctx, "UPDATE slm_copies SET checked_at=?, state='verified', quarantine_reason='' WHERE id=?", now.Unix(), id)
-	return id, err
+	return err
 }
 
 // quarantine takes a bad copy out of use. A tier copy that is still bad only gets its check time.

@@ -64,20 +64,23 @@ func (s *Service) PurgeTrash(ctx context.Context, u *users.User, trashID int64) 
 }
 
 // EmptyTrash permanently deletes everything TrashItems lists for u, except what only another user may purge.
+// An item that fails does not stop the rest, and neither does a client that goes away.
 func (s *Service) EmptyTrash(ctx context.Context, u *users.User) error {
+	ctx = context.WithoutCancel(ctx)
 	items, err := s.TrashItems(ctx, u)
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, t := range items {
 		if t.NoPurge {
 			continue
 		}
 		if err := s.PurgeTrash(ctx, u, t.ID); err != nil && !errors.Is(err, files.ErrNotExist) {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // canPurge: everything deleted from the user's own home is theirs, whoever deleted it; elsewhere the user needs delete

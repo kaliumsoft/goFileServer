@@ -41,7 +41,7 @@ func TestSampleReplicaQuarantinesSameSizeCorruption(t *testing.T) {
 	if _, err := f.d.Exec(f.ctx, "UPDATE slm_copies SET checked_at = 0"); err != nil { // as if the last check was days ago
 		t.Fatal(err)
 	}
-	if _, err := w.sampleReplica(f.ctx, 0); err != nil {
+	if err := w.sampleReplica(f.ctx, copyID); err != nil {
 		t.Fatal(err)
 	}
 	var state string
@@ -79,7 +79,7 @@ func TestSampleReplicaQuarantinesMissingObject(t *testing.T) {
 	if _, err := f.d.Exec(f.ctx, "UPDATE slm_copies SET checked_at = 0"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.sampleReplica(f.ctx, copyID-1); err != nil {
+	if err := w.sampleReplica(f.ctx, copyID); err != nil {
 		t.Fatal(err)
 	}
 	var state string
@@ -118,7 +118,7 @@ func TestSampleReplicaSkipsCopiesWithoutLivePolicy(t *testing.T) {
 	if _, err := f.d.Exec(f.ctx, `UPDATE slm_policies SET enabled=FALSE WHERE id=?`, p.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (Worker{Queue: Queue{DB: f.d}, Files: f.fs}).sampleReplica(f.ctx, 0); err != nil {
+	if err := (Worker{Queue: Queue{DB: f.d}, Files: f.fs}).checkDue(f.ctx); err != nil {
 		t.Fatal(err)
 	}
 	if n := f.verifiedCopies(t, f.destA); n != 1 {
@@ -149,7 +149,7 @@ func TestSampleReplicaKeepsCopyWhenBucketIsMissing(t *testing.T) {
 	if _, err := d.Exec(ctx, `INSERT INTO slm_copies (generation_id, storage_id, object_key, object_version, role, state, verified_at, method, checked_at) VALUES (?, ?, 'k', '', 'tier', 'verified', 1, 'x', 0)`, g, sid); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (Worker{Queue: Queue{DB: d}, Files: mustFiles(t, d)}).sampleReplica(ctx, 0); err != nil {
+	if err := (Worker{Queue: Queue{DB: d}, Files: mustFiles(t, d)}).checkDue(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var state string

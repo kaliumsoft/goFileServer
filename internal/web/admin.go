@@ -85,7 +85,8 @@ type userRow struct {
 	*users.User
 	AppPasswords []users.AppPassword
 	QuotaGB      string
-	Groups       map[int64]bool
+	Groups       map[int64]bool // all memberships, for the badges
+	LocalGroups  map[int64]bool // those the form saves
 }
 
 type slmStorageRow struct {
@@ -261,14 +262,14 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		oidcRows = append(oidcRows, oidcRow{c, h.basePath()})
 	}
 	aps, _ := h.Auth.Users.AppPasswords(ctx)
-	memberships, err := h.Auth.Users.MembershipsByUser(ctx)
+	local, memberships, err := h.Auth.Users.MembershipsByUser(ctx)
 	if err != nil {
 		http.Error(w, "could not load group memberships", http.StatusInternalServerError)
 		return
 	}
 	rows := make([]userRow, 0, len(us))
 	for _, u := range us {
-		row := userRow{User: u, Groups: map[int64]bool{}}
+		row := userRow{User: u, Groups: map[int64]bool{}, LocalGroups: map[int64]bool{}}
 		if u.Quota >= 0 {
 			row.QuotaGB = strconv.FormatFloat(float64(u.Quota)/(1<<30), 'f', -1, 64)
 		}
@@ -279,6 +280,9 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		}
 		for _, gid := range memberships[u.ID] {
 			row.Groups[gid] = true
+		}
+		for _, gid := range local[u.ID] {
+			row.LocalGroups[gid] = true
 		}
 		rows = append(rows, row)
 	}

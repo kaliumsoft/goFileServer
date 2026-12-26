@@ -351,50 +351,24 @@ type MirrorScheduler struct {
 }
 
 func (m MirrorScheduler) Schedule(ctx context.Context, e *files.Entry) error {
-	return scheduleCopies(ctx, m.DB, e, m.Destinations, m.PolicyRevision, "copy", "slm-mirror")
-}
-
-// TierScheduler queues verified tier copies; source retirement remains a separate approved operation.
-type TierScheduler struct {
-	DB             *db.DB
-	Destination    int64
-	PolicyRevision int64
-}
-
-func (t TierScheduler) Schedule(ctx context.Context, e *files.Entry) error {
-	return scheduleCopies(ctx, t.DB, e, []int64{t.Destination}, t.PolicyRevision, "tier", "slm-tier")
-}
-
-func scheduleCopies(ctx context.Context, d *db.DB, e *files.Entry, destinations []int64, revision int64, action, prefix string) error {
-	if len(destinations) == 0 || e.IsDir {
+	if len(m.Destinations) == 0 || e.IsDir {
 		return nil
 	}
 	now := time.Now().Unix()
-	return d.InTx(ctx, func(tx *db.Tx) error {
+	return m.DB.InTx(ctx, func(tx *db.Tx) error {
 		var generation int64
 		if err := tx.QueryRow(ctx, `INSERT INTO slm_generations
 			(size, sha256, created_at, state, source_storage_id, source_path, source_file_id)
 			VALUES (?, '', ?, 'ready', ?, ?, ?) RETURNING id`, e.Size, e.MTime, e.StorageID, e.Path, e.ID).Scan(&generation); err != nil {
 			return err
 		}
-		label := ""
-		if action == "tier" {
-			labels, err := sourceLabels(ctx, tx, []any{e.StorageID})
-			if err != nil {
-				return err
-			}
-			label = cmp.Or(labels[e.StorageID], fmt.Sprintf("storage-%d", e.StorageID))
-		}
-		for _, destination := range destinations {
+		for _, destination := range m.Destinations {
 			key := fmt.Sprintf("%d:%d:%s", generation, destination, e.Path)
-			objectKey := fmt.Sprintf("%s-%d-%s", prefix, generation, path.Base(e.Path))
-			if action == "tier" {
-				objectKey = path.Join(label, e.Path)
-			}
+			objectKey := fmt.Sprintf("slm-mirror-%d-%s", generation, path.Base(e.Path))
 			if _, err := tx.Exec(ctx, `INSERT INTO slm_jobs
 				(dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run, object_key)
-				VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
-				ON CONFLICT (dedupe_key) DO NOTHING`, key, generation, action, destination, revision, now, objectKey); err != nil {
+				VALUES (?, ?, 'copy', ?, ?, 'pending', ?, ?)
+				ON CONFLICT (dedupe_key) DO NOTHING`, key, generation, destination, m.PolicyRevision, now, objectKey); err != nil {
 				return err
 			}
 		}

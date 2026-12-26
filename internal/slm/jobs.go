@@ -103,6 +103,18 @@ func (q Queue) SavePart(ctx context.Context, jobID int64, p Part) error {
 	return err
 }
 
+// DeleteUpload forgets a job's multipart upload and its parts together: parts left behind would be taken for those
+// of the next upload.
+func (q Queue) DeleteUpload(ctx context.Context, jobID int64) error {
+	return q.DB.InTx(ctx, func(tx *db.Tx) error {
+		if _, err := tx.Exec(ctx, "DELETE FROM slm_job_parts WHERE job_id=?", jobID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "DELETE FROM slm_job_uploads WHERE job_id=?", jobID)
+		return err
+	})
+}
+
 const mirrorTarget = ` FROM slm_jobs j
 	LEFT JOIN slm_policies p ON p.id=j.policy_id
 	LEFT JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=j.destination_id AND d.prefix=j.destination_prefix `
