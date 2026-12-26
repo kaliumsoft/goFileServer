@@ -340,7 +340,8 @@ func retargetJobs(ctx context.Context, tx *db.Tx, s sourceFile, label, target st
 	return nil
 }
 
-// makeRoom moves another file's copy at to into .versions, as when a file is renamed over another one.
+// makeRoom moves another file's copy, or an unrecorded file, at to into .versions, as when a file is renamed over
+// another one. The caller holds moveMu.
 func makeRoom(ctx context.Context, d *db.DB, dst storage.Backend, c mirrored, to, prefix string) error {
 	if to == c.key {
 		return nil
@@ -349,7 +350,12 @@ func makeRoom(ctx context.Context, d *db.DB, dst storage.Backend, c mirrored, to
 	err := d.QueryRow(ctx, "SELECT id,generation_id,deleted_at FROM slm_copies WHERE storage_id=? AND object_key=? AND generation_id<>? ORDER BY id LIMIT 1", c.dst, to, c.generation).
 		Scan(&other.id, &other.generation, &other.deletedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		// With c.key gone, an interrupted run already moved c's own file to to.
+		present, err := exists(ctx, dst, c.key)
+		if err != nil || !present {
+			return err
+		}
+		return keepUnknown(ctx, d, dst, c.dst, prefix, to, fmt.Sprintf("existing-r%d", c.id))
 	}
 	if err != nil {
 		return err
