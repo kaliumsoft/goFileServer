@@ -333,3 +333,22 @@ func TestRunJobDisabledWhilePolicyPaused(t *testing.T) {
 		t.Error("Run job of a paused policy is not disabled with a reason")
 	}
 }
+
+func TestPerformanceTabStoppedTierJobsAreNotFailures(t *testing.T) {
+	e := browserServer(t, "")
+	for _, q := range []string{
+		`UPDATE users SET is_admin = TRUE`,
+		`INSERT INTO storages (id, kind, config) VALUES (91, 'local', '{}')`,
+		`INSERT INTO slm_generations (id, size, sha256, created_at, state, source_path) VALUES (901, 1, '', 1, 'ready', 'f')`,
+		`INSERT INTO slm_jobs (dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run, object_key, last_error)
+			VALUES ('a', 901, 'tier', 91, 1, 'failed', 0, 'a', '` + slm.TierStoppedMessage + `'), ('b', 901, 'tier', 91, 1, 'failed', 0, 'b', 'disk broke')`,
+	} {
+		if _, err := e.files.DB.Exec(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := e.request("GET", "/admin/perf", nil, true).Body.String()
+	if !strings.Contains(body, "<strong>1</strong> failed") || strings.Contains(body, slm.TierStoppedMessage) || !strings.Contains(body, "disk broke") || strings.Contains(body, "skipped because") {
+		t.Error(body)
+	}
+}

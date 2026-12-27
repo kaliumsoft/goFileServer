@@ -681,3 +681,51 @@ func TestSLMAdminTierStatus(t *testing.T) {
 	}
 	check("Paused", `title="Continues with files that are still idle.">Resume policy</button>`, "Paused")
 }
+
+// A job of a paused policy is refused before anything is written, and can be run after a resume.
+func TestSLMAdminApprovePaused(t *testing.T) {
+	for _, action := range []string{"mirror", "tier"} {
+		t.Run(action, func(t *testing.T) {
+			e := browserServer(t, "")
+			if err := e.users.Update(t.Context(), e.user.ID, "Alice", "", true, false, -1); err != nil {
+				t.Fatal(err)
+			}
+			count := func(q string) (n int) {
+				t.Helper()
+				if err := e.files.DB.QueryRow(t.Context(), q).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			if _, err := e.files.DB.Exec(t.Context(), `INSERT INTO storages (id,kind,config,slm_only) VALUES (91,'local','{}',TRUE)`); err != nil {
+				t.Fatal(err)
+			}
+			p, err := slm.SavePolicy(t.Context(), e.files.DB, slm.Policy{Action: action, DestinationID: 91})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := slm.CreatePlan(t.Context(), e.files.DB, p, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := slm.SetPolicyEnabled(t.Context(), e.files.DB, p.ID, false); err != nil {
+				t.Fatal(err)
+			}
+			approve := "/api/admin/slm/plans/" + strconv.FormatInt(plan.ID, 10) + "/approve"
+			w := e.request("POST", approve, nil, true)
+			if w.Code != 400 || !strings.Contains(w.Body.String(), "the policy is paused: resume it first, then run the job") {
+				t.Fatalf("approve while paused: %d %s", w.Code, w.Body.String())
+			}
+			if n := count(`SELECT (SELECT COUNT(*) FROM slm_plans WHERE approved_at IS NOT NULL) + (SELECT COUNT(*) FROM slm_jobs)
+				+ (SELECT COUNT(*) FROM slm_policies WHERE approved_revision IS NOT NULL)`); n != 0 {
+				t.Fatalf("%d rows written while paused", n)
+			}
+			if err := slm.SetPolicyEnabled(t.Context(), e.files.DB, p.ID, true); err != nil {
+				t.Fatal(err)
+			}
+			if w := e.request("POST", approve, nil, true); w.Code != 303 {
+				t.Fatalf("approve after resume: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}

@@ -172,7 +172,8 @@ func (q Queue) claim(ctx context.Context, cache *claimCache, owner string, lease
 // claimable selects ready jobs; its arguments are the current time, twice.
 const claimable = mirrorTarget + `
 	WHERE ((j.state='pending' AND j.next_run<=?) OR (j.state='running' AND j.lease_until<=?))
-	AND (j.action<>'copy' OR j.policy_id IS NULL OR (p.enabled AND ` + currentTarget + `))`
+	AND (j.action<>'copy' OR j.policy_id IS NULL OR (p.enabled AND ` + currentTarget + `))
+	AND (j.action<>'tier' OR j.policy_id IS NULL OR (p.revision=j.policy_revision AND ` + liveTier + `))`
 
 func (q Queue) refill(ctx context.Context, cache *claimCache) error {
 	now := time.Now().Unix()

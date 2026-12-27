@@ -211,15 +211,15 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 		Goroutines:    runtime.NumGoroutine(), DBInUse: pool.InUse, DBOpen: pool.OpenConnections,
 		Uptime: time.Since(perfStarted).Round(time.Second).String(),
 	}
-	rows, err := base.Query(ctx, `SELECT state, COUNT(*), SUM(CASE WHEN last_error=? THEN 1 ELSE 0 END) FROM slm_jobs GROUP BY state`, slm.SupersededMessage)
+	rows, err := base.Query(ctx, `SELECT state, COUNT(*), SUM(CASE WHEN last_error=? THEN 1 ELSE 0 END), SUM(CASE WHEN last_error=? THEN 1 ELSE 0 END) FROM slm_jobs GROUP BY state`, slm.SupersededMessage, slm.TierStoppedMessage)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var state string
-		var n, superseded int64
-		if err := rows.Scan(&state, &n, &superseded); err != nil {
+		var n, superseded, stopped int64
+		if err := rows.Scan(&state, &n, &superseded, &stopped); err != nil {
 			return nil, err
 		}
 		switch state {
@@ -230,7 +230,7 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 		case "done":
 			d.Done = n
 		case "failed":
-			d.Failed, d.Superseded = n-superseded, superseded
+			d.Failed, d.Superseded = n-superseded-stopped, superseded
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -305,7 +305,7 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 	if d.Active, err = list(`j.state='running'`, `j.id`, 20, false); err != nil {
 		return nil, err
 	}
-	if d.Errors, err = list(`j.state IN ('failed','pending') AND j.last_error<>'' AND j.last_error<>?`, `j.finished_at DESC, j.id DESC`, 10, true, slm.SupersededMessage); err != nil {
+	if d.Errors, err = list(`j.state IN ('failed','pending') AND j.last_error<>'' AND j.last_error NOT IN (?,?)`, `j.finished_at DESC, j.id DESC`, 10, true, slm.SupersededMessage, slm.TierStoppedMessage); err != nil {
 		return nil, err
 	}
 	return d, nil

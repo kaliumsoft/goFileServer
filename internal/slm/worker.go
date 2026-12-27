@@ -473,6 +473,11 @@ const SupersededMessage = "source superseded"
 
 var errSuperseded = errors.New(SupersededMessage)
 
+// TierStoppedMessage is the stored error of a tier job ended because its policy stopped. It is not a failure.
+const TierStoppedMessage = "tier policy paused, changed or deleted"
+
+var errTierStopped = errors.New(TierStoppedMessage)
+
 // copyBatchSize is how many staged copies share one fsync flush.
 const copyBatchSize = 64
 
@@ -524,6 +529,14 @@ func (w Worker) stage(ctx context.Context, h *held, batch *copyBatch) error {
 		}
 		// An error is left to the copy and its commit, which checks again.
 	}
+	if job.Action == "tier" && job.PolicyID != 0 {
+		var wanted bool
+		err := w.Queue.DB.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM slm_policies p WHERE p.id=? AND p.revision=? AND "+liveTier+")", job.PolicyID, job.PolicyRevision).Scan(&wanted)
+		if err == nil && !wanted {
+			h.release()
+			return w.Queue.updateClaim(ctx, job, StatePending, "")
+		}
+	}
 	st, err := w.copyStage(h.ctx, job)
 	if err != nil {
 		h.release()
@@ -566,7 +579,7 @@ func (w Worker) commitBatch(ctx context.Context, batch *copyBatch) error {
 
 // failCopy records a failed copy. A superseded source ends the job without a retry.
 func (w Worker) failCopy(ctx context.Context, job *Job, err error) error {
-	if errors.Is(err, errSuperseded) {
+	if errors.Is(err, errSuperseded) || errors.Is(err, errTierStopped) {
 		return w.Queue.updateClaim(ctx, job, StateFailed, err.Error())
 	}
 	slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
@@ -845,7 +858,7 @@ func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 				return err
 			}
 			if !valid {
-				return errSuperseded
+				return errTierStopped
 			}
 		}
 		if job.PolicyID != 0 && job.Action == "copy" {
@@ -924,7 +937,7 @@ func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 	}
 	// A staged copy of a tree key is never published; removing it cannot touch a verified copy.
 	// The staged object is named after the job: once another owner claimed it, the object is theirs.
-	if st.reused == nil && (errors.Is(err, errSuperseded) || errors.Is(err, ErrStaleJob) && st.written != job.ObjectKey) && !takenOver(ctx, w.Queue.DB, job) {
+	if st.reused == nil && (errors.Is(err, errSuperseded) || errors.Is(err, errTierStopped) || errors.Is(err, ErrStaleJob) && st.written != job.ObjectKey) && !takenOver(ctx, w.Queue.DB, job) {
 		if cleanupErr := st.dst.Remove(ctx, st.written); cleanupErr != nil {
 			return cleanupErr
 		}
