@@ -302,6 +302,8 @@ form:has([name="slm_only"]:checked) :is(fieldset:has([name="scope"]), .field:has
 /* Table cells break anywhere; a status must keep its words whole. */
 :is(.slm-table, .slm-jobs) .badge { white-space: nowrap; }
 :is(.slm-table, .slm-jobs) td[data-label="Status"] { overflow-wrap: normal; }
+.slm-jobs .badge { white-space: normal; overflow-wrap: normal; max-width: 12rem; text-align: left; border-radius: var(--radius-md); }
+.slm-jobs button, .slm-jobs td:nth-child(4) { white-space: nowrap; }
 .slm-table small, .slm-jobs small { display: block; margin-top: .35rem; color: var(--color-text-muted); }
 .perf-grid { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); margin-bottom: var(--space-5); }
 .perf-card { margin: 0; padding: var(--space-4); border: 1px solid var(--panel-border); border-radius: var(--input-radius); background: var(--color-surface); }

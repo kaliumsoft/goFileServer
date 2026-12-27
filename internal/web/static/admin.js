@@ -601,7 +601,8 @@ document.querySelectorAll("form.slm-purge").forEach(function (form) {
 // Only those spans are replaced, so open error lists and row controls stay as they are.
 (function () {
   const running = function () {
-    return Array.from(document.querySelectorAll("[data-job-status]")).some(function (el) { return el.textContent.trim().endsWith("Running"); });
+    // The server marks what is still being worked on; the mark is replaced with the badge on every reload.
+    return document.querySelector("[data-job-status] [data-active]") !== null;
   };
   let loading = false;
   setInterval(function () {

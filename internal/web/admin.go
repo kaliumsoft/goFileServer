@@ -178,6 +178,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 	saved, _ := h.Auth.Users.OIDCProviders(ctx)
 	var slmPolicies []slm.Policy
 	var slmPlans []slm.StoredPlan
+	var slmStatus map[int64]slm.Status
 	var slmStorages []slmStorageRow
 	var slmSourceStorages []slmStorageRow
 	slmDrains, err := slm.ListTierDrains(ctx, h.Files.DB)
@@ -196,6 +197,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		slmPolicies, _ = slm.ListAllPolicies(ctx, h.Files.DB)
 		slmPlans, _ = slm.ListPlans(ctx, h.Files.DB)
 		slmSourceMigrations, _ = slm.ListTierSourceMigrations(ctx, h.Files.DB)
+		slmStatus, _ = slm.PolicyStatuses(ctx, h.Files.DB, slmPolicies)
 		if rows, err := h.Files.DB.Query(ctx, `SELECT s.id, s.kind, s.config, COALESCE((SELECT MIN(m.mount_point) FROM mounts m WHERE m.storage_id=s.id), ''), s.slm_only,
 			EXISTS(SELECT 1 FROM mounts WHERE storage_id=s.id) OR EXISTS(SELECT 1 FROM users WHERE home_storage_id=s.id)
 			OR EXISTS(SELECT 1 FROM group_folders WHERE storage_id=s.id) OR EXISTS(SELECT 1 FROM slm_policy_destinations WHERE storage_id=s.id)
@@ -298,7 +300,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		}
 		rows = append(rows, row)
 	}
-	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStorages": slmStorages, "SLMSourceStorages": slmSourceStorages, "SLMNames": slmNames, "SLMWorker": h.SLMWorker, "SLMDrains": slmDrains, "SLMSourceMigrations": slmSourceMigrations, "Quarantine": quarantine, "QuarantinePager": quarantinePager, "Pending": pending, "PendingCount": pendingCount + len(pending), "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
+	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStatus": slmStatus, "SLMStorages": slmStorages, "SLMSourceStorages": slmSourceStorages, "SLMNames": slmNames, "SLMWorker": h.SLMWorker, "SLMDrains": slmDrains, "SLMSourceMigrations": slmSourceMigrations, "Quarantine": quarantine, "QuarantinePager": quarantinePager, "Pending": pending, "PendingCount": pendingCount + len(pending), "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
 }
 
 func pathID(r *http.Request) (int64, error) {

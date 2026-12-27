@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"ncclone/internal/db"
@@ -29,12 +30,39 @@ import (
 
 var (
 	slmJobs  = counter("ncclone.slm.jobs", metric.WithDescription("SLM jobs completed or failed"))
-	slmBytes = counter("ncclone.slm.bytes", metric.WithUnit("By"), metric.WithDescription("bytes copied by SLM jobs"))
+	slmBytes = counter("ncclone.slm.bytes", metric.WithUnit("By"), metric.WithDescription("bytes sent to destinations by SLM jobs"))
 )
 
 func counter(name string, options ...metric.Int64CounterOption) metric.Int64Counter {
 	c, _ := otel.Meter("ncclone/slm").Int64Counter(name, options...)
 	return c
+}
+
+var copiedBytes atomic.Int64
+
+// TakeCopiedBytes returns the bytes sent to destinations since the last call and starts again. It has one caller, the sampler.
+func TakeCopiedBytes() int64 { return copiedBytes.Swap(0) }
+
+// countingReader counts bytes as a destination reads them. It has no other method, so it stays not seekable.
+type countingReader struct {
+	ctx    context.Context
+	r      io.Reader
+	action string
+}
+
+func (c countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 {
+		copiedBytes.Add(int64(n))
+		slmBytes.Add(c.ctx, int64(n), metric.WithAttributes(attribute.String("action", c.action)))
+	}
+	return n, err
+}
+
+// countingPart also seeks, because the S3 client rewinds a part to send it again. Bytes sent again count again.
+type countingPart struct {
+	countingReader
+	io.Seeker
 }
 
 // Worker copies one queued generation and publishes only a verified replica.
@@ -651,7 +679,7 @@ func (w Worker) copyStage(ctx context.Context, job *Job) (copyState, error) {
 		}
 	} else {
 		hash, sum := sha256.New(), md5.New()
-		if info, err = dst.Write(ctx, written, io.TeeReader(src, io.MultiWriter(hash, sum)), expectedSize, time.Time{}); err != nil {
+		if info, err = dst.Write(ctx, written, countingReader{ctx, io.TeeReader(src, io.MultiWriter(hash, sum)), job.Action}, expectedSize, time.Time{}); err != nil {
 			return copyState{}, err
 		}
 		sums = digests{sha256: hex.EncodeToString(hash.Sum(nil)), md5: hex.EncodeToString(sum.Sum(nil))}
@@ -906,7 +934,6 @@ func (w Worker) commit(ctx context.Context, job *Job, st copyState) error {
 	}
 	job.ObjectKey = final
 	if st.reused == nil {
-		slmBytes.Add(ctx, st.expectedSize, metric.WithAttributes(attribute.String("action", job.Action)))
 		return nil
 	}
 	// A run that stopped between placing its copy and recording it can leave its staged object on an object store.
@@ -1006,7 +1033,8 @@ func (w Worker) copyMultipart(ctx context.Context, job *Job, key string, src io.
 		partSums = append(partSums, partSum[:]...)
 		part, exists := parts[number]
 		if !exists || part.Offset != offset || part.Size != partSize || part.SHA256 != hexDigest {
-			etag, err := dst.UploadPart(ctx, key, upload.UploadID, number, bytes.NewReader(data), partSize, hexDigest)
+			sent := bytes.NewReader(data)
+			etag, err := dst.UploadPart(ctx, key, upload.UploadID, number, countingPart{countingReader{ctx, sent, job.Action}, sent}, partSize, hexDigest)
 			if err != nil {
 				return digests{}, w.forgetGoneUpload(ctx, job.ID, err)
 			}

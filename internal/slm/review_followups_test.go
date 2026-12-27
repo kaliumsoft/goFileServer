@@ -151,3 +151,32 @@ func TestDeletingLastFolderIsMirrored(t *testing.T) {
 		t.Fatalf("copies marked deleted = %d, %v", marked, err)
 	}
 }
+
+// Pausing must not let the job an edited mirror resumes with be removed.
+func TestPausedMirrorJobCannotBeRemoved(t *testing.T) {
+	f, _, p := followupMirror(t, "keep")
+	var job int64
+	if err := f.d.QueryRow(f.ctx, `SELECT MAX(id) FROM slm_plans WHERE policy_id=?`, p.ID).Scan(&job); err != nil {
+		t.Fatal(err)
+	}
+	p.TrashDays = 7
+	if _, err := SavePolicy(f.ctx, f.d, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetPolicyEnabled(f.ctx, f.d, p.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if live, err := liveMirrors(f.ctx, f.d); err != nil || len(live) != 0 {
+		t.Fatalf("paused mirror is live: %+v %v", live, err)
+	}
+	removed := DeletePlan(f.ctx, f.d, job)
+	if err := SetPolicyEnabled(f.ctx, f.d, p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if live, err := liveMirrors(f.ctx, f.d); err != nil || len(live) != 1 {
+		t.Fatalf("mirror no longer runs after resume: %+v %v", live, err)
+	}
+	if !errors.Is(removed, ErrPlanLive) {
+		t.Fatalf("job of a paused mirror removed: %v", removed)
+	}
+}
