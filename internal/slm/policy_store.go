@@ -17,14 +17,15 @@ import (
 )
 
 func ListPolicies(ctx context.Context, d *db.DB) ([]Policy, error) {
-	return listPolicies(ctx, d, true)
+	return listPolicies(ctx, d, true, false)
 }
 
 func ListAllPolicies(ctx context.Context, d *db.DB) ([]Policy, error) {
-	return listPolicies(ctx, d, false)
+	return listPolicies(ctx, d, false, true)
 }
 
-func listPolicies(ctx context.Context, d *db.DB, enabledOnly bool) ([]Policy, error) {
+// listPolicies loads the policies; details adds what only the admin pages show (health and break progress).
+func listPolicies(ctx context.Context, d *db.DB, enabledOnly, details bool) ([]Policy, error) {
 	query := `SELECT id FROM slm_policies ORDER BY priority DESC, id`
 	if enabledOnly {
 		query = `SELECT id FROM slm_policies WHERE enabled = TRUE ORDER BY priority DESC, id`
@@ -44,12 +45,12 @@ func listPolicies(ctx context.Context, d *db.DB, enabledOnly bool) ([]Policy, er
 		if err != nil {
 			return nil, err
 		}
-		if !enabledOnly {
+		if details {
 			if err := populateDeleteState(ctx, d, &p); err != nil {
 				return nil, err
 			}
 		}
-		if !enabledOnly && p.Action == "mirror" {
+		if details && p.Action == "mirror" {
 			if err := cachedMirrorHealth(ctx, d, &p); err != nil {
 				return nil, err
 			}
@@ -75,39 +76,41 @@ type StoredPlan struct {
 	JobSkipped    int
 	JobErrors     []string
 	RunDate       string `json:"run_date"`
+	Status        Status `json:"-"`
+	PolicyPaused  bool   `json:"-"`
 }
 
 // ErrPlanLive refuses to remove the job a live mirror runs on: its settings exist only in that job.
 var ErrPlanLive = errors.New("this job is the one the mirror runs on; run a newer job first")
 
-// DeletePlan removes a job, unless it is the approved job a running mirror was started from. What runs is decided by
-// liveMirrors, not by the policy as edited since.
+// DeletePlan removes a job, unless it is the approved job a mirror runs on, or resumes with when paused. That is decided
+// by mirrorJobs, not by the policy as edited since.
 func DeletePlan(ctx context.Context, d *db.DB, id int64) error {
-	live, err := liveMirrors(ctx, d)
+	jobs, err := mirrorJobs(ctx, d)
 	if err != nil {
 		return err
 	}
-	for _, p := range live {
-		var job int64
-		err := d.QueryRow(ctx, `SELECT id FROM slm_plans WHERE policy_id=? AND policy_revision=? AND approved_at IS NOT NULL
-			ORDER BY id DESC LIMIT 1`, p.ID, p.ApprovedRevision).Scan(&job)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if err == nil && job == id {
-			return ErrPlanLive
-		}
+	if _, ok := jobs[id]; ok {
+		return ErrPlanLive
 	}
 	_, err = d.Exec(ctx, `DELETE FROM slm_plans WHERE id = ?`, id)
 	return err
 }
 
 func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
+	jobs, err := mirrorJobs(ctx, d)
+	if err != nil {
+		return nil, err
+	}
 	// A plan is obsolete once a newer plan exists or the policy was edited.
 	rows, err := d.Query(ctx, `SELECT l.id, l.policy_id, l.policy_revision, l.scope_digest, l.approved_at, l.decision_count,
 		CASE WHEN l.obsolete_at<>0 OR p.revision<>l.policy_revision THEN 1 ELSE 0 END,
 		CASE WHEN l.approved_at IS NOT NULL AND p.enabled AND NOT p.deleting AND p.approved_revision=l.policy_revision
-			AND l.id=(SELECT MAX(a.id) FROM slm_plans a WHERE a.policy_id=l.policy_id AND a.approved_at IS NOT NULL) THEN 1 ELSE 0 END
+			AND l.id=(SELECT MAX(a.id) FROM slm_plans a WHERE a.policy_id=l.policy_id AND a.approved_at IS NOT NULL) THEN 1 ELSE 0 END,
+		CASE WHEN NOT p.enabled AND NOT p.deleting THEN 1 ELSE 0 END,
+		COALESCE(p.revision, 0), COALESCE(p.action, ''),
+		CASE WHEN l.id=(SELECT MAX(a.id) FROM slm_plans a WHERE a.policy_id=l.policy_id AND a.approved_at IS NOT NULL) THEN 1 ELSE 0 END,
+		CASE WHEN p.deleting THEN 1 ELSE 0 END
 		FROM slm_plans l LEFT JOIN slm_policies p ON p.id=l.policy_id ORDER BY l.id DESC`)
 	if err != nil {
 		return nil, err
@@ -117,13 +120,15 @@ func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
 	for rows.Next() {
 		var p StoredPlan
 		var approved sql.NullInt64
-		var obsolete, continuous int64
-		if err := rows.Scan(&p.ID, &p.PolicyID, &p.PolicyRevision, &p.ScopeDigest, &approved, &p.DecisionCount, &obsolete, &continuous); err != nil {
+		var obsolete, continuous, paused, revision, latest, deleting int64
+		var action string
+		if err := rows.Scan(&p.ID, &p.PolicyID, &p.PolicyRevision, &p.ScopeDigest, &approved, &p.DecisionCount, &obsolete, &continuous, &paused, &revision, &action, &latest, &deleting); err != nil {
 			return nil, err
 		}
 		p.ApprovedAt = approved.Int64
 		p.Obsolete = obsolete != 0
 		p.Continuous = continuous != 0
+		p.PolicyPaused = paused != 0
 		if approved.Valid {
 			p.RunDate = time.Unix(approved.Int64, 0).UTC().Format("2006-01-02 15:04 UTC")
 		}
@@ -177,6 +182,10 @@ func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
 		if p.JobSkipped < 0 {
 			p.JobSkipped = 0
 		}
+		_, inUse := jobs[p.ID]
+		p.Status = jobStatus(jobState{run: approved.Valid, obsolete: p.Obsolete, inUse: inUse,
+			paused: paused != 0, tier: action == "tier", latest: latest != 0, deleting: deleting != 0,
+			edited: revision != p.PolicyRevision, left: p.JobPending + p.JobRunning, failed: p.JobFailed})
 		plans = append(plans, p)
 	}
 	return plans, rows.Err()

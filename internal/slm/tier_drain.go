@@ -397,7 +397,7 @@ func copyVerified(ctx context.Context, src storage.Backend, from string, dst sto
 	}
 	defer r.Close()
 	h := sha256.New()
-	if i, err = dst.Write(ctx, to, io.TeeReader(r, h), size, mtime); err != nil {
+	if i, err = dst.Write(ctx, to, countingReader{ctx, io.TeeReader(r, h), "tier"}, size, mtime); err != nil {
 		return i, err
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != hash {
