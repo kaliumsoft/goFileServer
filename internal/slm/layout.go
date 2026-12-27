@@ -163,11 +163,38 @@ func exists(ctx context.Context, b storage.Backend, key string) (bool, error) {
 	return err == nil, err
 }
 
-// moveMu lets one mirror file move at a time. Copying and deleting objects is slow, so it must not happen inside a
-// transaction, which would block every other write on SQLite and uploads to the locked storage on PostgreSQL.
-var moveMu sync.Mutex
+// moveMu is held exclusively to move or delete an existing mirror object. It is held shared only to put a copy where
+// nothing is, or to record a file found there, together with a reservation of that name. Copying and deleting objects
+// is slow, so it must not happen inside a transaction, which would block every other write on SQLite and uploads to
+// the locked storage on PostgreSQL.
+var moveMu sync.RWMutex
 
-// moveObject moves an object and runs record in a short transaction; the caller holds moveMu. Except for a local
+var publishing = struct {
+	sync.Mutex
+	names map[string]bool
+}{names: map[string]bool{}}
+
+// reserve claims an object name for one holder of the shared moveMu, until release. Names below one another conflict,
+// because Remove is recursive.
+func reserve(name string) (release func(), ok bool) {
+	publishing.Lock()
+	defer publishing.Unlock()
+	// The destination is ignored on purpose: two storages may point at the same bucket and prefix.
+	for other := range publishing.names {
+		if other == name || strings.HasPrefix(other, name+"/") || strings.HasPrefix(name, other+"/") {
+			return nil, false
+		}
+	}
+	publishing.names[name] = true
+	return func() {
+		publishing.Lock()
+		defer publishing.Unlock()
+		delete(publishing.names, name)
+	}, true
+}
+
+// moveObject moves an object and runs record in a short transaction; the caller holds moveMu (shared only for a copy
+// put at a reserved name where nothing is). Except for a local
 // rename, the old object goes last, so the database always names one that exists. copied checks the new object before
 // that, where one was made by copying.
 // shortcut: a crash before that delete leaves the old object on the mirror; sweep unrecorded objects if they add up.
@@ -206,37 +233,108 @@ func moveObject(ctx context.Context, d *db.DB, dst storage.Backend, from, to str
 // copy under its key. checkFinal verifies what an object store made at the final name. Every step can be repeated, so a
 // crash in between is finished by the retried job.
 func publish(ctx context.Context, d *db.DB, job *Job, dst storage.Backend, written, prefix string, check func(tx *db.Tx, source bool) error, record func(*db.Tx, string) error, checkFinal func(string) error) error {
-	moveMu.Lock()
-	defer moveMu.Unlock()
 	// The source may have been renamed while this job copied it: take the key as it is now.
 	var key string
 	var older []int64
-	newer := false
-	if err := d.InTx(ctx, func(tx *db.Tx) error {
-		if err := check(tx, true); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(ctx, "SELECT object_key FROM slm_jobs WHERE id=?", job.ID).Scan(&key); err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, `SELECT DISTINCT generation_id FROM slm_copies WHERE storage_id=? AND object_key=? AND generation_id<>?`, job.DestinationID, key, job.GenerationID)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var g int64
-			if err := rows.Scan(&g); err != nil {
+	var newer bool
+	look := func() error {
+		older, newer = nil, false
+		return d.InTx(ctx, func(tx *db.Tx) error {
+			if err := check(tx, true); err != nil {
 				return err
 			}
-			if g > job.GenerationID {
-				newer = true
-			} else {
-				older = append(older, g)
+			if err := tx.QueryRow(ctx, "SELECT object_key FROM slm_jobs WHERE id=?", job.ID).Scan(&key); err != nil {
+				return err
+			}
+			rows, err := tx.Query(ctx, `SELECT DISTINCT generation_id FROM slm_copies WHERE storage_id=? AND object_key=? AND generation_id<>?`, job.DestinationID, key, job.GenerationID)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var g int64
+				if err := rows.Scan(&g); err != nil {
+					return err
+				}
+				if g > job.GenerationID {
+					newer = true
+				} else {
+					older = append(older, g)
+				}
+			}
+			return rows.Err()
+		})
+	}
+	// place moves the staged copy to final, records it, and takes it back if it is wrong or no longer wanted.
+	place := func(final string) error {
+		wrong := false
+		err := moveObject(ctx, d, dst, written, final, func(tx *db.Tx) error {
+			// The source may have changed during the move. The copy is still a true one of its version, so it is kept.
+			if err := check(tx, false); err != nil {
+				return err
+			}
+			if final != key {
+				if err := repoint(ctx, tx, mirrored{generation: job.GenerationID, dst: job.DestinationID, key: key}, final); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.Exec(ctx, "UPDATE slm_jobs SET object_key=? WHERE id=?", final, job.ID); err != nil {
+				return err
+			}
+			return record(tx, final)
+		}, func() error {
+			err := checkFinal(final)
+			wrong = err != nil
+			return err
+		})
+		if wrong {
+			return errors.Join(err, dropWrongCopy(ctx, d, dst, job.DestinationID, final))
+		}
+		if errors.Is(err, ErrStaleJob) { // the mirror was removed during the move: take back an object nothing names
+			var used bool
+			if qerr := d.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM slm_copies WHERE storage_id=? AND object_key=?)", job.DestinationID, final).Scan(&used); qerr != nil {
+				return errors.Join(err, qerr)
+			}
+			if !used && !takenOver(ctx, d, job) {
+				err = errors.Join(err, dst.Remove(ctx, final))
 			}
 		}
-		return rows.Err()
-	}); err != nil {
+		return err
+	}
+	// A copy to an object store where nothing is yet runs beside others of unrelated names. A local rename is fast and
+	// would overwrite, so it stays exclusive.
+	if _, local := files.Raw(dst).(*storage.Local); job.Action == "copy" && !local {
+		done, err := func() (bool, error) {
+			moveMu.RLock()
+			defer moveMu.RUnlock()
+			if err := look(); err != nil {
+				return true, err
+			}
+			if newer || len(older) > 0 {
+				return false, nil
+			}
+			release, ok := reserve(key)
+			if !ok {
+				return false, nil
+			}
+			defer release()
+			// Raw, as keepUnknown looks: a moved file of the tier view is not an object at this name.
+			switch info, err := files.Raw(dst).Stat(ctx, key); {
+			case err == nil && !info.IsDir:
+				return false, nil
+			case err != nil && !errors.Is(err, fs.ErrNotExist):
+				return true, err
+			}
+			return true, place(key)
+		}()
+		if done {
+			return err
+		}
+	}
+	moveMu.Lock()
+	defer moveMu.Unlock()
+	// Things may have changed since the look under the shared lock.
+	if err := look(); err != nil {
 		return err
 	}
 	final := key
@@ -271,39 +369,7 @@ func publish(ctx context.Context, d *db.DB, job *Job, dst storage.Backend, writt
 			return err
 		}
 	}
-	wrong := false
-	err := moveObject(ctx, d, dst, written, final, func(tx *db.Tx) error {
-		// The source may have changed during the move. The copy is still a true one of its version, so it is kept.
-		if err := check(tx, false); err != nil {
-			return err
-		}
-		if final != key {
-			if err := repoint(ctx, tx, mirrored{generation: job.GenerationID, dst: job.DestinationID, key: key}, final); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(ctx, "UPDATE slm_jobs SET object_key=? WHERE id=?", final, job.ID); err != nil {
-			return err
-		}
-		return record(tx, final)
-	}, func() error {
-		err := checkFinal(final)
-		wrong = err != nil
-		return err
-	})
-	if wrong {
-		return errors.Join(err, dropWrongCopy(ctx, d, dst, job.DestinationID, final))
-	}
-	if errors.Is(err, ErrStaleJob) { // the mirror was removed during the move: take back an object nothing names
-		var used bool
-		if qerr := d.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM slm_copies WHERE storage_id=? AND object_key=?)", job.DestinationID, final).Scan(&used); qerr != nil {
-			return errors.Join(err, qerr)
-		}
-		if !used && !takenOver(ctx, d, job) {
-			err = errors.Join(err, dst.Remove(ctx, final))
-		}
-	}
-	return err
+	return place(final)
 }
 
 // dropWrongCopy removes the object that failed its check at final, so that the retry does not keep it as an unknown
