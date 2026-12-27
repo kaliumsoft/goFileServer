@@ -17,7 +17,7 @@ SLM moves file bytes between local and S3-compatible storage without changing th
 | 2 | Durable jobs, verified copies, manifests, multipart checkpoints and recovery | #20–#30 |
 | 3 | Asynchronous mirrors, backlog recovery and verified-replica failover | #31, #32, #34 |
 | 4 | Persisted policy evaluation, selectors, CLI previews, pins and minimum copies | #36, #40, #50, #52, #53, #54 |
-| 5 | Guarded tiering, transparent reads, TierScheduler and identity-preserving retirement | #37, #43, #51, #55 |
+| 5 | Guarded tiering, transparent reads, TierScheduler and identity-preserving retirement (retirement has no production caller) | #37, #43, #51, #55 |
 | 6 | Reverse plans, materialization, cutover, reconciliation and guarded live S3 tests | #38, #41, #45–#48 |
 | 7 | Bounded generation-scoped read cache, seekable partial reads and explicit promotion | #60 |
 | 8 | Administrator dashboard, guarded JSON API and CLI policy controls | #52, #57, #58 |
@@ -32,8 +32,16 @@ Phases 9 and 10 describe observability and deferred capability priorities below;
 - Minimum verified-copy constraints block unsafe tier and retirement decisions.
 - Reads fail closed when no primary or verified newest-generation replica exists.
 - Source deletion is not automatic.
-- Approved retirement waits 14 days after the last recorded access by default. Missing access history uses a conservative 31-day grace from generation observation.
+- Source retirement has no production caller: the server removes no source after a tier copy, and the retirement grace days have no effect.
 - Cache promotion is explicit. Cache entries are keyed by generation and path.
+
+## Retire (not available)
+
+Retire is not implemented and cannot be chosen; existing policies with this action do nothing and can be deleted.
+
+If it is built, it moves files of the main storages to the user's trash once they are older than X days, counted from the later of last modification and upload. It has no destination and never selects files on mirror or tier storages. Files whose bytes were tiered away count as files of the main storage. Mirror and tier copies follow their normal deletion rules, so the mirror's keep days run at the same time as the trash days. A due retire goes before tiering, and pinned paths are never retired.
+
+Before it is built: sync clients also delete their local copy, a restored file must not be retired again at once, and age and pins must be checked again right before each deletion.
 
 ## Administration
 
@@ -199,4 +207,4 @@ Configure alerts outside ncclone. Alert on failed jobs for 15 minutes, five or m
 
 ## Phase 10: deferred capabilities and prioritization
 
-No deferred capability is enabled by this phase. Priority order for future design is: (1) encryption and key management, (2) immutability and recovery, (3) credential separation and independent workers, and (4) filesystem integration, audit retention and compression. Each item requires a separate threat model, migration plan, operational cost estimate and approval. Deduplication remains out of scope. Durable job records, verification, approval-bound retirement and unencrypted placement remain the supported contract.
+No deferred capability is enabled by this phase. Priority order for future design is: (1) encryption and key management, (2) immutability and recovery, (3) credential separation and independent workers, and (4) filesystem integration, audit retention and compression. Each item requires a separate threat model, migration plan, operational cost estimate and approval. Deduplication remains out of scope. Durable job records, verification and unencrypted placement remain the supported contract.

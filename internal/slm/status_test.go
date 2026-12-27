@@ -61,6 +61,8 @@ func TestPolicyStatus(t *testing.T) {
 		{paused, true, true, "Paused · edit not applied", "off"},
 		{paused, false, false, "Paused", "off"},
 		{tier, false, false, "Enabled", ""},
+		{Policy{Action: "retire", Enabled: true}, false, false, "No effect", "off"},
+		{Policy{Action: "retire", Enabled: true}, true, true, "Mirroring old settings", "badge-pending"},
 		{deleting, false, false, "Deleting", "badge-pending"},
 		{deleted, false, false, "Deleted", "off"},
 	} {

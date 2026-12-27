@@ -190,6 +190,9 @@ func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
 }
 
 func SavePolicy(ctx context.Context, d *db.DB, p Policy) (Policy, error) {
+	if p.Action != "mirror" && p.Action != "tier" {
+		return Policy{}, fmt.Errorf("policy action %q is not available: choose mirror or tier", p.Action)
+	}
 	if err := p.normalizeTargets(); err != nil {
 		return Policy{}, err
 	}
