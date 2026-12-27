@@ -12,8 +12,6 @@ import (
 	"strings"
 
 	"ncclone/internal/auth"
-	"ncclone/internal/db"
-	"ncclone/internal/files"
 	"ncclone/internal/logs"
 	"ncclone/internal/slm"
 )
@@ -646,13 +644,11 @@ func (h *Handler) slmPlanAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	entries, err := slmAdminEntries(r, h.Files.DB)
+	plan, err := slm.CreatePlan(r.Context(), h.Files.DB, p, slm.PolicyEntries(r.Context(), h.Files.DB, p))
 	if err != nil {
-		http.Error(w, "unavailable", http.StatusInternalServerError)
-		return
-	}
-	plan, err := slm.CreatePlan(r.Context(), h.Files.DB, p, entries)
-	if err != nil {
+		if slmUnavailable(w, err) {
+			return
+		}
 		if !jsonRequest {
 			h.renderAdmin(w, r, id, err.Error(), http.StatusBadRequest)
 			return
@@ -687,12 +683,10 @@ func (h *Handler) slmPlanApproveAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	entries, err := slmAdminEntries(r, h.Files.DB)
-	if err != nil {
-		http.Error(w, "unavailable", http.StatusInternalServerError)
-		return
-	}
-	if err := slm.ApprovePlan(r.Context(), h.Files.DB, planID, p, entries, id.User.ID); err != nil {
+	if err := slm.ApprovePlan(r.Context(), h.Files.DB, planID, p, slm.PolicyEntries(r.Context(), h.Files.DB, p), id.User.ID); err != nil {
+		if slmUnavailable(w, err) {
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -707,21 +701,14 @@ func (h *Handler) slmPlanApproveAPI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"approved": true, "plan_id": planID})
 }
 
-func slmAdminEntries(r *http.Request, d *db.DB) ([]files.Entry, error) {
-	rows, err := d.Query(r.Context(), `SELECT id, storage_id, path, is_dir, size FROM filecache WHERE is_dir = FALSE ORDER BY id`)
-	if err != nil {
-		return nil, err
+// slmUnavailable answers 500 when the file list of a plan could not be read.
+func slmUnavailable(w http.ResponseWriter, err error) bool {
+	var load slm.LoadError
+	if !errors.As(err, &load) {
+		return false
 	}
-	defer rows.Close()
-	var entries []files.Entry
-	for rows.Next() {
-		var e files.Entry
-		if err := rows.Scan(&e.ID, &e.StorageID, &e.Path, &e.IsDir, &e.Size); err != nil {
-			return nil, err
-		}
-		entries = append(entries, e)
-	}
-	return entries, rows.Err()
+	http.Error(w, "unavailable", http.StatusInternalServerError)
+	return true
 }
 
 // slmPolicySimulateAPI shows what a policy job would match. It reads only: no plan row, no job, no copy.
@@ -740,23 +727,17 @@ func (h *Handler) slmPolicySimulateAPI(w http.ResponseWriter, r *http.Request) {
 		h.renderAdmin(w, r, id, err.Error(), http.StatusBadRequest)
 		return
 	}
-	entries, err := slmAdminEntries(r, h.Files.DB)
+	plan, err := slm.BuildPinnedPlan(r.Context(), h.Files.DB, p, slm.PolicyEntries(r.Context(), h.Files.DB, p))
 	if err != nil {
-		http.Error(w, "unavailable", http.StatusInternalServerError)
-		return
-	}
-	sizes := make(map[int64]int64, len(entries))
-	for _, e := range entries {
-		sizes[e.ID] = e.Size
-	}
-	plan, err := slm.BuildPinnedPlan(r.Context(), h.Files.DB, p, entries)
-	if err != nil {
+		if slmUnavailable(w, err) {
+			return
+		}
 		h.renderAdmin(w, r, id, err.Error(), http.StatusBadRequest)
 		return
 	}
 	var bytes int64
 	for _, d := range plan.Decisions {
-		bytes += sizes[d.EntryID]
+		bytes += d.Size
 	}
 	msg := fmt.Sprintf("Simulated job for policy #%d: %d files match, %d bytes. Nothing was saved or changed.", policyID, len(plan.Decisions), bytes)
 	h.renderAdmin(w, r, id, msg, http.StatusOK)

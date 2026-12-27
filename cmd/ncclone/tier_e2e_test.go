@@ -59,11 +59,11 @@ func TestTierThroughWebDAV(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := slm.CreatePlan(ctx, d, p, []files.Entry{entry})
+	plan, err := slm.CreatePlan(ctx, d, p, slm.PolicyEntries(ctx, d, p))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := slm.ApprovePlan(ctx, d, plan.ID, p, []files.Entry{entry}, 0); err != nil {
+	if err := slm.ApprovePlan(ctx, d, plan.ID, p, slm.PolicyEntries(ctx, d, p), 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := slm.EnqueueApprovedPlan(ctx, d, plan.ID); err != nil {

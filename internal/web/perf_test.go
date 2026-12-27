@@ -317,7 +317,7 @@ func TestRunJobDisabledWhilePolicyPaused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := slm.CreatePlan(t.Context(), e.files.DB, p, nil); err != nil {
+	if _, err := slm.CreatePlan(t.Context(), e.files.DB, p, slm.PolicyEntries(t.Context(), e.files.DB, p)); err != nil {
 		t.Fatal(err)
 	}
 	page := func() string { return e.request("GET", "/admin?tab=slm", nil, true).Body.String() }
