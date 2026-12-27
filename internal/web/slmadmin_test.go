@@ -260,3 +260,85 @@ func TestSLMAdminWorkerOffWarning(t *testing.T) {
 		}
 	}
 }
+
+// A paused mirror must not look busy or done, and the page must not poll for it.
+func TestSLMAdminPausedMirrorStatus(t *testing.T) {
+	e := browserServer(t, "")
+	if err := e.users.Update(t.Context(), e.user.ID, "Alice", "", true, false, -1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.files.DB.Exec(t.Context(), `INSERT INTO storages (id,kind,config,slm_only) VALUES (91,'local','{}',TRUE)`); err != nil {
+		t.Fatal(err)
+	}
+	p, err := slm.SavePolicy(t.Context(), e.files.DB, slm.Policy{Action: "mirror", DestinationID: 91})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan int64
+	if err := e.files.DB.QueryRow(t.Context(), `INSERT INTO slm_plans (policy_id,policy_revision,scope_digest,summary,approved_at,decision_count)
+		VALUES (?,1,'digest','[]',1,1) RETURNING id`, p.ID).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`UPDATE slm_policies SET approved_revision=revision`,
+		`UPDATE slm_plans SET policy_json='{"Action":"mirror","DestinationID":91}'`,
+		`INSERT INTO slm_generations (id,size,sha256,created_at,state) VALUES (900,5,'',1,'ready')`,
+		`INSERT INTO slm_jobs (dedupe_key,generation_id,action,destination_id,policy_revision,state,next_run,object_key,policy_id,destination_prefix)
+			SELECT 'slm-plan-` + strconv.FormatInt(plan, 10) + `-1',900,'copy',91,1,'pending',0,'a',id,'' FROM slm_policies`,
+	} {
+		if _, err := e.files.DB.Exec(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := func() (policy, job string) {
+		t.Helper()
+		body := e.request("GET", "/admin?tab=slm", nil, true).Body.String()
+		policy = regexp.MustCompile(`(?s)<td data-label="Status">.*?</tr>`).FindString(body)
+		job = regexp.MustCompile(`(?s)<tr><td>` + strconv.FormatInt(plan, 10) + `</td>.*?</tr>`).FindString(body)
+		if policy == "" || job == "" {
+			t.Fatalf("rows missing: %s", body)
+		}
+		return
+	}
+	policy, job := rows()
+	for _, part := range []string{`>Mirroring</span>`, `title="Stops all copying`, `>Pause policy</button>`} {
+		if !strings.Contains(policy, part) {
+			t.Errorf("running policy: missing %s", part)
+		}
+	}
+	if !strings.Contains(job, `data-active>Initial copy running</span>`) {
+		t.Errorf("running job: %s", job)
+	}
+	if err := slm.SetPolicyEnabled(t.Context(), e.files.DB, p.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	policy, job = rows()
+	for _, part := range []string{`>Paused</span>`, `disabled title="Resume the policy`, `title="Continues with the waiting files and finds files that changed during the pause."`, `>Resume policy</button>`} {
+		if !strings.Contains(policy, part) {
+			t.Errorf("paused policy: missing %s", part)
+		}
+	}
+	if !strings.Contains(job, `>Initial copy paused</span>`) || strings.Contains(job, "Running") || strings.Contains(job, "Finished") || strings.Contains(job, "data-active") {
+		t.Errorf("paused job: %s", job)
+	}
+	p.TrashDays = 7
+	if _, err := slm.SavePolicy(t.Context(), e.files.DB, p); err != nil {
+		t.Fatal(err)
+	}
+	policy, job = rows()
+	for _, part := range []string{`>Paused · edit not applied</span>`, `during the pause. It uses the old settings until you run a new job."`} {
+		if !strings.Contains(policy, part) {
+			t.Errorf("paused edited policy: missing %s", part)
+		}
+	}
+	if !strings.Contains(job, `>Initial copy paused · old settings</span>`) {
+		t.Errorf("paused edited job: %s", job)
+	}
+	// A job from before policy snapshots must not empty the tables.
+	if _, err := e.files.DB.Exec(t.Context(), `UPDATE slm_plans SET policy_json=''`); err != nil {
+		t.Fatal(err)
+	}
+	if policy, _ = rows(); !strings.Contains(policy, `>Paused</span>`) {
+		t.Errorf("policy without a snapshot: %s", policy)
+	}
+}
