@@ -141,8 +141,8 @@ document.querySelectorAll(".slm-targets").forEach(function (list) {
     add.hidden = !mirror;
     rows.forEach(function (row, i) {
       row.hidden = row.disabled = !mirror && i > 0;
-      row.querySelector("legend").textContent = mirror ? "Destination " + (i + 1) : "Destination (unused for retire)";
-      row.querySelector("[name=destination_storage_id]").required = action.value !== "retire";
+      row.querySelector("legend").textContent = mirror ? "Destination " + (i + 1) : "Destination";
+      row.querySelector("[name=destination_storage_id]").required = mirror || action.value === "tier";
       row.querySelector(".slm-role").hidden = row.querySelector(".slm-order").hidden = !mirror;
       row.querySelector("[data-move=up]").disabled = i === 0;
       row.querySelector("[data-move=down]").disabled = i === rows.length - 1;

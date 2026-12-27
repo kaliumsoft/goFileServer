@@ -45,6 +45,10 @@ func policyStatus(p Policy, runs, old bool) Status {
 		s.Text, s.Badge = "Paused · edit not applied", "off"
 	case !p.Enabled:
 		s.Text, s.Badge = "Paused", "off"
+	case p.Action != "mirror" && p.Action != "tier" && old: // edited away from mirror: the job still mirrors
+		s.Text, s.Badge = "Mirroring old settings", "badge-pending"
+	case p.Action != "mirror" && p.Action != "tier":
+		s.Text, s.Badge = "No effect", "off"
 	case p.Action != "mirror":
 		s.Text = "Enabled"
 	case p.ApprovedRevision == p.Revision:

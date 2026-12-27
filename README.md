@@ -63,11 +63,11 @@ If you emptied or replaced the disk on purpose, or restored it without `.ncc`, c
 
 ## Storage Lifecycle Management
 
-SLM implementation status, phase checklists, operational limits and verification steps are in [`docs/STORAGE-LIFECYCLE.md`](docs/STORAGE-LIFECYCLE.md). The current implementation is on `devel/v1.0.0`; destructive retirement remains explicit and approval-bound.
+SLM implementation status, phase checklists, operational limits and verification steps are in [`docs/STORAGE-LIFECYCLE.md`](docs/STORAGE-LIFECYCLE.md). The current implementation is on `devel/v1.0.0`; source retirement is not available.
 
 ## Storage Lifecycle Management
 
-SLM implementation status, phase checklists, operational limits and verification steps are in [`docs/STORAGE-LIFECYCLE.md`](docs/STORAGE-LIFECYCLE.md). The current implementation is on `devel/v1.0.0`; destructive retirement remains explicit and approval-bound.
+SLM implementation status, phase checklists, operational limits and verification steps are in [`docs/STORAGE-LIFECYCLE.md`](docs/STORAGE-LIFECYCLE.md). The current implementation is on `devel/v1.0.0`; source retirement is not available.
 
 ## Database tests
 
@@ -171,11 +171,11 @@ Approved continuous mirrors react to uploads, copies, moves and restores as soon
 
 A mirror keeps the source folders and file names under `<destination prefix>/<mount name>/` (homes under `home/<user>/`, group folders under `groups/<name>/`), so files can be copied straight back. The full path on the storage is `<mount prefix>/<destination prefix>/<source name>/<path>`, where the source name is the mount name, `home/<user>` or `groups/<name>`. A file that already lies at that path with the same content is reused instead of copied again, and from then on belongs to the mirror like any copy. A different file there is kept in `.versions/`. When a file changes, the previous copy moves to `.versions/` with a number appended. Renaming or moving a file in ncclone renames its copy. Copies of deleted files move to `.trash/` and are removed after the job's "Keep deleted files" days (default 30; -1 removes them at once, 0 keeps them).
 
-Overwrites and renames create new replicas. Deleting a source keeps its backups. Monitor retained bytes in Admin because older replicas remain until explicit cleanup. Tiering and retirement stay manual.
+Overwrites and renames create new replicas. Deleting a source keeps its backups. Monitor retained bytes in Admin because older replicas remain until explicit cleanup. Tiering stays manual.
 
 ## SLM deferred scope
 
-Phase 10 keeps these capabilities out of the default product. Future priority is: encryption and key management; immutability and recovery; credential separation and independent workers; then filesystem integration, audit retention and compression. Each needs a separate design, threat model, migration plan, cost estimate and approval. Operational job records remain required. Deduplication is out of scope. Current placement remains unencrypted and source retirement remains explicit and approval-bound.
+Phase 10 keeps these capabilities out of the default product. Future priority is: encryption and key management; immutability and recovery; credential separation and independent workers; then filesystem integration, audit retention and compression. Each needs a separate design, threat model, migration plan, cost estimate and approval. Operational job records remain required. Deduplication is out of scope. Current placement remains unencrypted and source retirement is not available.
 
 ## License
 
