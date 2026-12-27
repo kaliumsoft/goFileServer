@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -424,15 +425,21 @@ func TestParallelDeleteRunsAlone(t *testing.T) {
 }
 
 func TestParallelFailingDestination(t *testing.T) {
-	f, w, u := queued(t, 5, true)
+	f, w, u := queued(t, 8, true)
+	var attempts atomic.Int32
 	useSlow(t, f, f.destA, u, 50*time.Millisecond).before = func(context.Context, string) error {
+		attempts.Add(1)
 		return errors.New("store is down")
 	}
 	useSlow(t, f, f.destB, u, 50*time.Millisecond)
 	w.Parallel = 3
 	w.drain(f.ctx, "test")
-	if a, b := f.verifiedCopies(t, f.destA), f.verifiedCopies(t, f.destB); a != 0 || b != 5 {
-		t.Fatalf("%d and %d copies, want 0 and 5", a, b)
+	if a, b := f.verifiedCopies(t, f.destA), f.verifiedCopies(t, f.destB); a != 0 || b != 8 {
+		t.Fatalf("%d and %d copies, want 0 and 8", a, b)
+	}
+	// The cached ids of the failed destination are dropped: only the uploads already under way are attempts on it.
+	if n := attempts.Load(); n > 3 {
+		t.Fatalf("%d attempts on a failed destination, want at most 3", n)
 	}
 }
 
