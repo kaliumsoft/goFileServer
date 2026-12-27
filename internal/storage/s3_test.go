@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -302,22 +303,35 @@ func TestS3CopyRequests(t *testing.T) {
 	for name, c := range map[string]struct {
 		size            int64
 		single, uploads int
+		heads           int  // ComposeObject asks for the source itself
+		below           bool // the source is a folder, so the size comes from the listing
 	}{
-		"small": {5, 1, 0},
-		"5 GiB": {5 << 30, 1, 0},
-		"over":  {5<<30 + 1, 0, 1},
+		"small":            {5, 1, 0, 1, false},
+		"5 GiB":            {5 << 30, 1, 0, 1, false},
+		"over":             {5<<30 + 1, 0, 1, 2, false},
+		"5 GiB in folder":  {5 << 30, 1, 0, 1, true},
+		"over in a folder": {5<<30 + 1, 0, 1, 2, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var single, uploads int
+			var single, uploads, heads int
 			s := fakeS3(t, func(w http.ResponseWriter, r *http.Request) {
 				q := r.URL.Query()
 				switch {
 				case r.Method == http.MethodHead:
+					heads++
+					if c.below && r.URL.Path == "/photos/a" {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
 					w.Header().Set("ETag", `"abc"`)
 					w.Header().Set("Content-Length", strconv.FormatInt(c.size, 10))
 					w.Header().Set("Last-Modified", "Mon, 02 Jan 2006 15:04:05 GMT")
 				case r.Method == http.MethodGet:
-					io.WriteString(w, `<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>`)
+					var object string
+					if c.below {
+						object = fmt.Sprintf("<Contents><Key>a/x</Key><Size>%d</Size></Contents>", c.size)
+					}
+					io.WriteString(w, `<ListBucketResult><IsTruncated>false</IsTruncated>`+object+`</ListBucketResult>`)
 				case r.Method == http.MethodPost && q.Has("uploads"):
 					uploads++
 					io.WriteString(w, `<InitiateMultipartUploadResult><UploadId>u</UploadId></InitiateMultipartUploadResult>`)
@@ -337,8 +351,8 @@ func TestS3CopyRequests(t *testing.T) {
 			if err := s.Copy(ctx, "a", "b"); err != nil {
 				t.Fatal(err)
 			}
-			if single != c.single || uploads != c.uploads || reported != c.size {
-				t.Fatalf("%d single copies, %d multipart uploads, %d bytes reported", single, uploads, reported)
+			if single != c.single || uploads != c.uploads || heads != c.heads || reported != c.size {
+				t.Fatalf("%d single copies, %d multipart uploads, %d stats, %d bytes reported", single, uploads, heads, reported)
 			}
 		})
 	}

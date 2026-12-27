@@ -57,6 +57,14 @@ The apply pass is safe to rerun after interruption. It updates copy and job keys
 - Reads check the object's size, not its hash. The replica check reads each tier copy back once per `slm.recheck_after`: by default every 24 hours on a local storage and every 365 days elsewhere. A quarantined copy is read again after 24 hours at the latest, also with long times or `never`. A damaged one is quarantined and no longer served; after its object is repaired by hand, a later check puts it back in use.
 - A downgrade to a version without `slm_tiered` treats moved files as deleted. Do not run an older binary on a database that has moved files.
 
+## Retire (not available)
+
+Retire is not implemented and cannot be chosen; existing policies with this action do nothing and can be deleted.
+
+If it is built, it moves files of the main storages to the user's trash once they are older than X days, counted from the later of last modification and upload. It has no destination and never selects files on mirror or tier storages. Files whose bytes were tiered away count as files of the main storage. Mirror and tier copies follow their normal deletion rules, so the mirror's keep days run at the same time as the trash days. A due retire goes before tiering, and pinned paths are never retired.
+
+Before it is built: sync clients also delete their local copy, a restored file must not be retired again at once, and age and pins must be checked again right before each deletion.
+
 ## Administration
 
 CLI policy controls:
