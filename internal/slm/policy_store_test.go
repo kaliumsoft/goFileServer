@@ -20,7 +20,7 @@ func TestStoredPlanRejectsChangedPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries := []files.Entry{{ID: 1, Path: "a.jpg", Size: 1}}
-	plan, err := CreatePlan(ctx, d, p, entries)
+	plan, err := CreatePlan(ctx, d, p, seq(entries...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestStoredPlanRejectsChangedPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ApprovePlan(ctx, d, plan.ID, p, entries, 7); err == nil {
+	if err := ApprovePlan(ctx, d, plan.ID, p, seq(entries...), 7); err == nil {
 		t.Fatal("approved stale persisted plan")
 	}
 }
@@ -85,18 +85,18 @@ func TestNewerPlanMarksOlderPlanObsolete(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries := []files.Entry{{ID: 1, Path: "a.jpg", Size: 1}}
-	older, err := CreatePlan(ctx, d, p, entries)
+	older, err := CreatePlan(ctx, d, p, seq(entries...))
 	if err != nil {
 		t.Fatal(err)
 	}
-	newer, err := CreatePlan(ctx, d, p, entries)
+	newer, err := CreatePlan(ctx, d, p, seq(entries...))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ApprovePlan(ctx, d, older.ID, p, entries, 7); err == nil {
+	if err := ApprovePlan(ctx, d, older.ID, p, seq(entries...), 7); err == nil {
 		t.Fatal("approved obsolete plan")
 	}
-	if err := ApprovePlan(ctx, d, newer.ID, p, entries, 7); err != nil {
+	if err := ApprovePlan(ctx, d, newer.ID, p, seq(entries...), 7); err != nil {
 		t.Fatalf("newer plan refused: %v", err)
 	}
 	plans, err := ListPlans(ctx, d)
@@ -125,11 +125,11 @@ func TestEditedPolicyKeepsRunningJobUntilNewOneRuns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		plan, err := CreatePlan(f.ctx, f.d, p, entries)
+		plan, err := CreatePlan(f.ctx, f.d, p, seq(entries...))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := ApprovePlan(f.ctx, f.d, plan.ID, p, entries, 1); err != nil {
+		if err := ApprovePlan(f.ctx, f.d, plan.ID, p, seq(entries...), 1); err != nil {
 			t.Fatal(err)
 		}
 		if err := EnqueueApprovedPlan(f.ctx, f.d, plan.ID); err != nil {

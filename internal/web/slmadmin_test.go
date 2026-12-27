@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/files"
 	"ncclone/internal/slm"
 )
 
@@ -401,12 +400,14 @@ func TestSLMAdminOldRetirePolicyHasNoEffectAndCanBeDeleted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries := []files.Entry{{ID: 1, StorageID: e.user.HomeStorageID, Path: "old/a.txt", Size: 1}}
-	plan, err := slm.CreatePlan(ctx, e.files.DB, p, entries)
+	if _, err := e.files.DB.Exec(ctx, `INSERT INTO filecache (storage_id, path, name, is_dir, size, mtime, storage_mtime, etag) VALUES (?, 'old/a.txt', 'a.txt', FALSE, 1, 0, 0, 'e')`, e.user.HomeStorageID); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := slm.CreatePlan(ctx, e.files.DB, p, slm.PolicyEntries(ctx, e.files.DB, p))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := slm.ApprovePlan(ctx, e.files.DB, plan.ID, p, entries, e.user.ID); err != nil {
+	if err := slm.ApprovePlan(ctx, e.files.DB, plan.ID, p, slm.PolicyEntries(ctx, e.files.DB, p), e.user.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := slm.EnqueueApprovedPlan(ctx, e.files.DB, plan.ID); err != nil {

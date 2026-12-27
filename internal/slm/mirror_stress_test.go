@@ -191,11 +191,11 @@ func (f mirrorFixture) mirrorOnce(p Policy) error {
 	if err != nil {
 		return err
 	}
-	plan, err := CreatePlan(f.ctx, f.d, p, entries)
+	plan, err := CreatePlan(f.ctx, f.d, p, seq(entries...))
 	if err != nil {
 		return err
 	}
-	if err := ApprovePlan(f.ctx, f.d, plan.ID, p, entries, 1); err != nil {
+	if err := ApprovePlan(f.ctx, f.d, plan.ID, p, seq(entries...), 1); err != nil {
 		return err
 	}
 	if err := EnqueueApprovedPlan(f.ctx, f.d, plan.ID); err != nil {
