@@ -122,7 +122,7 @@ func TestApproveRefusesPausedPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan, err := CreatePlan(f.ctx, f.d, p, nil)
+			plan, err := CreatePlan(f.ctx, f.d, p, seq())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -130,7 +130,7 @@ func TestApproveRefusesPausedPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			// p was loaded before the pause, as when a pause comes between loading and approving.
-			if err := ApprovePlan(f.ctx, f.d, plan.ID, p, nil, 1); !errors.Is(err, ErrPolicyPaused) {
+			if err := ApprovePlan(f.ctx, f.d, plan.ID, p, seq(), 1); !errors.Is(err, ErrPolicyPaused) {
 				t.Fatalf("approve: %v", err)
 			}
 			var n int

@@ -218,11 +218,7 @@ func slmPolicy(cfgPath string, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		entries, err := slmEntries(ctx, d)
-		if err != nil {
-			return err
-		}
-		plan, err := slm.CreatePlan(ctx, d, p, entries)
+		plan, err := slm.CreatePlan(ctx, d, p, slm.PolicyEntries(ctx, d, p))
 		if err != nil {
 			return err
 		}
@@ -243,11 +239,7 @@ func slmPolicy(cfgPath string, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		entries, err := slmEntries(ctx, d)
-		if err != nil {
-			return err
-		}
-		if err := slm.ApprovePlan(ctx, d, *planID, p, entries, 0); err != nil {
+		if err := slm.ApprovePlan(ctx, d, *planID, p, slm.PolicyEntries(ctx, d, p), 0); err != nil {
 			return err
 		}
 		if err := slm.EnqueueApprovedPlan(ctx, d, *planID); err != nil {
@@ -258,23 +250,6 @@ func slmPolicy(cfgPath string, args []string, out io.Writer) error {
 	default:
 		return errors.New("usage: ncclone -config FILE slm policy {save|plan|approve}")
 	}
-}
-
-func slmEntries(ctx context.Context, d *db.DB) ([]files.Entry, error) {
-	rows, err := d.Query(ctx, `SELECT id, storage_id, path, is_dir, size FROM filecache WHERE is_dir = FALSE AND storage_id NOT IN (SELECT id FROM storages WHERE kind = 'removed') ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var entries []files.Entry
-	for rows.Next() {
-		var e files.Entry
-		if err := rows.Scan(&e.ID, &e.StorageID, &e.Path, &e.IsDir, &e.Size); err != nil {
-			return nil, err
-		}
-		entries = append(entries, e)
-	}
-	return entries, rows.Err()
 }
 
 func slmRecover(args []string, out io.Writer) error {

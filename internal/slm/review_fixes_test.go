@@ -139,7 +139,7 @@ func TestApprovedPlanQueuesNothingWhenAnyFileIsOwned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := CreatePlan(f.ctx, f.d, broad, entries)
+	plan, err := CreatePlan(f.ctx, f.d, broad, seq(entries...))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,7 +5,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"path"
 	"sort"
 	"strings"
@@ -37,10 +39,6 @@ func EnqueueApprovedPlan(ctx context.Context, d *db.DB, planID int64) error {
 	if policy.Action == "mirror" && !policy.Enabled {
 		return fmt.Errorf("mirror policy %d is disabled", policyID)
 	}
-	var decisions []Decision
-	if err := json.Unmarshal([]byte(summary), &decisions); err != nil {
-		return err
-	}
 	if revision != policy.Revision {
 		return fmt.Errorf("stale policy plan")
 	}
@@ -49,18 +47,60 @@ func EnqueueApprovedPlan(ctx context.Context, d *db.DB, planID int64) error {
 			return err
 		}
 		if policy.Action == "tier" {
-			return nil // the approval covers the scope; the worker moves each file once it is cold
+			// The approval covers the scope; the worker moves each file once it is cold. A damaged summary still fails.
+			return eachBatch(summary, func([]Decision) error { return nil })
 		}
 		for _, dst := range policy.targets() {
 			policy.DestinationID, policy.DestinationPrefix = dst.StorageID, dst.Prefix
-			for _, chunk := range chunks(decisions) {
-				if err := enqueueDecisions(ctx, tx, policy, planID, chunk); err != nil {
-					return err
-				}
+			// Decoded again for each destination: a large plan is never held as a whole.
+			if err := eachBatch(summary, func(batch []Decision) error {
+				return enqueueDecisions(ctx, tx, policy, planID, batch)
+			}); err != nil {
+				return err
 			}
 		}
 		return nil
 	})
+}
+
+// eachBatch decodes a plan summary and passes it on insertBatch decisions at a time. A damaged summary can fail
+// after some batches, so the caller must undo them.
+func eachBatch(summary string, fn func([]Decision) error) error {
+	dec := json.NewDecoder(strings.NewReader(summary))
+	open, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if open != nil { // "null" is an empty plan
+		if open != json.Delim('[') {
+			return errors.New("plan summary is not a list")
+		}
+		batch := make([]Decision, 0, insertBatch)
+		for dec.More() {
+			var one Decision
+			if err := dec.Decode(&one); err != nil {
+				return err
+			}
+			if batch = append(batch, one); len(batch) == insertBatch {
+				if err := fn(batch); err != nil {
+					return err
+				}
+				batch = batch[:0]
+			}
+		}
+		if _, err := dec.Token(); err != nil { // the closing bracket
+			return err
+		}
+		if len(batch) > 0 {
+			if err := fn(batch); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("plan summary has data after the list")
+	}
+	return nil
 }
 
 // insertBatch bounds one multi-row statement, well under both drivers' parameter limits.

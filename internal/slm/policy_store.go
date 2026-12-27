@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
+	"iter"
 	"strings"
 	"time"
 
@@ -499,13 +499,18 @@ func populateDeleteState(ctx context.Context, d *db.DB, p *Policy) error {
 	return nil
 }
 
-func CreatePlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) (Plan, error) {
+func CreatePlan(ctx context.Context, d *db.DB, p Policy, entries iter.Seq2[files.Entry, error]) (Plan, error) {
 	plan, err := BuildPinnedPlan(ctx, d, p, entries)
 	if err != nil {
 		return Plan{}, err
 	}
-	summary, err := json.Marshal(plan.Decisions)
-	if err != nil {
+	var summary strings.Builder
+	size := 2
+	for _, decision := range plan.Decisions {
+		size += len(decision.Path) + len(decision.Action) + 80 // the field names and numbers of one decision
+	}
+	summary.Grow(size)
+	if err := writeDecisions(&summary, plan.Decisions); err != nil {
 		return Plan{}, err
 	}
 	// The policy as it was for this run, without runtime state, so two runs can be compared.
@@ -523,7 +528,7 @@ func CreatePlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) 
 	}
 	err = d.InTx(ctx, func(tx *db.Tx) error {
 		if err := tx.QueryRow(ctx, `INSERT INTO slm_plans (policy_id, policy_revision, scope_digest, summary, policy_json, decision_count)
-		VALUES (?, ?, ?, ?, ?, ?) RETURNING id`, plan.PolicyID, plan.PolicyRevision, plan.ScopeDigest, string(summary), string(policyJSON), len(plan.Decisions)).Scan(&plan.ID); err != nil {
+		VALUES (?, ?, ?, ?, ?, ?) RETURNING id`, plan.PolicyID, plan.PolicyRevision, plan.ScopeDigest, summary.String(), string(policyJSON), len(plan.Decisions)).Scan(&plan.ID); err != nil {
 			return err
 		}
 		// A newer plan replaces every older plan of this policy. Their copies go on until the newer one is run.
@@ -539,7 +544,7 @@ func CreatePlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) 
 // ErrPolicyPaused refuses to run a job of a paused policy.
 var ErrPolicyPaused = errors.New("the policy is paused: resume it first, then run the job")
 
-func ApprovePlan(ctx context.Context, d *db.DB, planID int64, p Policy, entries []files.Entry, actor int64) error {
+func ApprovePlan(ctx context.Context, d *db.DB, planID int64, p Policy, entries iter.Seq2[files.Entry, error], actor int64) error {
 	var policyID, revision, obsolete int64
 	var digest string
 	if err := d.QueryRow(ctx, `SELECT policy_id, policy_revision, scope_digest, obsolete_at FROM slm_plans WHERE id = ?`, planID).Scan(&policyID, &revision, &digest, &obsolete); err != nil {
@@ -599,69 +604,39 @@ func ApprovePlan(ctx context.Context, d *db.DB, planID int64, p Policy, entries 
 	})
 }
 
-func BuildPinnedPlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) (Plan, error) {
+func BuildPinnedPlan(ctx context.Context, d *db.DB, p Policy, entries iter.Seq2[files.Entry, error]) (Plan, error) {
+	// Everything the file list is filtered by is loaded before the list is read: no query may run while it is open.
+	var home, hidden map[int64]bool
+	var err error
 	if p.SourceScope == "home" {
-		rows, err := d.Query(ctx, `SELECT DISTINCT home_storage_id FROM users WHERE home_storage_id IS NOT NULL`)
-		if err != nil {
+		if home, err = storageSet(ctx, d, `SELECT DISTINCT home_storage_id FROM users WHERE home_storage_id IS NOT NULL`); err != nil {
 			return Plan{}, err
 		}
-		home := map[int64]bool{}
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return Plan{}, err
-			}
-			home[id] = true
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return Plan{}, err
-		}
-		rows.Close()
-		var filtered []files.Entry
-		for _, entry := range entries {
-			if home[entry.StorageID] {
-				filtered = append(filtered, entry)
-			}
-		}
-		entries = filtered
 	}
 	if p.Action == "mirror" {
-		rows, err := d.Query(ctx, "SELECT id FROM storages WHERE slm_only OR kind='removed'")
-		if err != nil {
+		if hidden, err = storageSet(ctx, d, "SELECT id FROM storages WHERE slm_only OR kind='removed'"); err != nil {
 			return Plan{}, err
 		}
-		hidden := map[int64]bool{}
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return Plan{}, err
-			}
-			hidden[id] = true
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return Plan{}, err
-		}
-		var eligible []files.Entry
-		for _, e := range entries {
-			if !hidden[e.StorageID] {
-				eligible = append(eligible, e)
-			}
-		}
-		entries = eligible
-	}
-	plan, err := BuildPlan(p, entries)
-	if err != nil {
-		return Plan{}, err
 	}
 	// Loaded once: a query per file takes minutes on a large tree.
 	pins, err := loadPins(ctx, d)
 	if err != nil {
 		return Plan{}, err
 	}
+	decisions, err := Evaluate(func(yield func(files.Entry, error) bool) {
+		for e, err := range entries {
+			if err == nil && (home != nil && !home[e.StorageID] || hidden[e.StorageID]) {
+				continue
+			}
+			if !yield(e, err) {
+				return
+			}
+		}
+	}, []Policy{p})
+	if err != nil {
+		return Plan{}, err
+	}
+	plan := Plan{PolicyID: p.ID, PolicyRevision: p.Revision, Decisions: decisions}
 	filtered := plan.Decisions[:0]
 	for _, decision := range plan.Decisions {
 		if (decision.Action == "tier" || decision.Action == "retire") && pins.covers(decision.Storage, decision.Path) {
@@ -698,13 +673,30 @@ func BuildPinnedPlan(ctx context.Context, d *db.DB, p Policy, entries []files.En
 			}
 		}
 	}
-	b, err := json.Marshal(plan.Decisions)
-	if err != nil {
+	h := sha256.New()
+	if err := writeDecisions(h, plan.Decisions); err != nil {
 		return Plan{}, err
 	}
-	h := sha256.Sum256(b)
-	plan.ScopeDigest = hex.EncodeToString(h[:])
+	plan.ScopeDigest = hex.EncodeToString(h.Sum(nil))
 	return plan, nil
+}
+
+// storageSet returns the storage ids query selects, never nil.
+func storageSet(ctx context.Context, d *db.DB, query string) (map[int64]bool, error) {
+	rows, err := d.Query(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids[id] = true
+	}
+	return ids, rows.Err()
 }
 
 // populateBreakProgress summarises the delete jobs queued by BreakMirror or QueueMirrorDeletion for one policy.
