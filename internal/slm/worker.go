@@ -756,10 +756,18 @@ func (w Worker) reusable(ctx context.Context, job *Job, dst storage.Backend, src
 }
 
 // adopt records a reused file. It was compared without moveMu, so it must still be there, unchanged, under the job's
-// key and unrecorded; otherwise the retried job starts over.
+// key and unrecorded; otherwise the retried job starts over. It only reads the object, so it shares moveMu unless the
+// name is taken.
 func adopt(ctx context.Context, d *db.DB, job *Job, st copyState, check func(*db.Tx, bool) error, record func(*db.Tx, string) error) error {
-	moveMu.Lock()
-	defer moveMu.Unlock()
+	moveMu.RLock()
+	if release, ok := reserve(st.written); ok {
+		defer moveMu.RUnlock()
+		defer release()
+	} else {
+		moveMu.RUnlock()
+		moveMu.Lock()
+		defer moveMu.Unlock()
+	}
 	now, err := st.dst.Stat(ctx, st.written)
 	if err != nil {
 		return err

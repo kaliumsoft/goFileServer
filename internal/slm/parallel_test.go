@@ -3,6 +3,7 @@ package slm
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -47,8 +49,22 @@ type slowStore struct {
 	u             *uploads
 	delay         time.Duration
 	before, after func(ctx context.Context, key string) error // around the storing of an upload
+	copying       func(from, to string)                       // before a server-side copy
 	copied        func(to string)                             // after a server-side copy
 	removing      func(key string)
+	statting      func(key string)
+}
+
+func (s *slowStore) Stat(ctx context.Context, p string) (storage.Info, error) {
+	if s.statting != nil {
+		s.statting(p)
+	}
+	return s.Backend.Stat(ctx, p)
+}
+
+// List answers for a file as an object store does.
+func (s *slowStore) List(ctx context.Context, p string) ([]storage.Info, error) {
+	return remote{Backend: s.Backend}.List(ctx, p)
 }
 
 func (s *slowStore) Write(ctx context.Context, p string, r io.Reader, size int64, mtime time.Time) (storage.Info, error) {
@@ -89,6 +105,9 @@ func (s *slowStore) Write(ctx context.Context, p string, r io.Reader, size int64
 func (s *slowStore) Copy(ctx context.Context, from, to string) error {
 	if err := mkdirParents(ctx, s.Backend, to); err != nil {
 		return err
+	}
+	if s.copying != nil {
+		s.copying(from, to)
 	}
 	err := s.Backend.Copy(ctx, from, to)
 	if err == nil && s.copied != nil {
@@ -519,4 +538,352 @@ func TestParallelPause(t *testing.T) {
 			t.Fatal(n, "jobs left running")
 		}
 	})
+}
+
+// meet returns a func that holds each caller until n of them wait at once, or gives up after a while. met reports
+// whether that happened.
+func meet(n int, wait time.Duration) (arrive func(), met func() bool) {
+	var mu sync.Mutex
+	waiting, done := 0, false
+	all := make(chan struct{})
+	return func() {
+			mu.Lock()
+			if waiting++; waiting == n && !done {
+				done = true
+				close(all)
+			}
+			mu.Unlock()
+			select {
+			case <-all:
+			case <-time.After(wait):
+				mu.Lock()
+				waiting--
+				mu.Unlock()
+			}
+		}, func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return done
+		}
+}
+
+func label(f reuseFixture, name string) string {
+	return fmt.Sprintf("storage-%d/%s", f.source, name)
+}
+
+// wantRows checks that n copies are recorded and that the object of each holds the content of its version.
+func wantRows(t *testing.T, f reuseFixture, n int) {
+	t.Helper()
+	rows, err := f.d.Query(f.ctx, "SELECT c.object_key, g.sha256 FROM slm_copies c JOIN slm_generations g ON g.id=c.generation_id WHERE c.state='verified'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	seen := 0
+	for rows.Next() {
+		var key, want string
+		if err := rows.Scan(&key, &want); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(f.dir, key))
+		if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != want {
+			t.Errorf("%s holds %q, %v: not the content of its row", key, data, err)
+		}
+		seen++
+	}
+	if err := rows.Err(); err != nil || seen != n {
+		t.Fatalf("%d copies recorded, want %d: %v", seen, n, err)
+	}
+}
+
+func TestParallelPublishesTogether(t *testing.T) {
+	f, w, u := queued(t, 6, false)
+	arrive, met := meet(3, 5*time.Second)
+	useSlow(t, f, f.destA, u, 0).copying = func(string, string) { arrive() }
+	w.Parallel = 3
+	w.drain(f.ctx, "test")
+	if !met() {
+		t.Error("server-side copies did not overlap")
+	}
+	wantAllOnce(t, f, u, 6)
+	wantRows(t, f, 6)
+}
+
+func TestParallelAdoptsTogether(t *testing.T) {
+	f, w, u := queued(t, 3, false)
+	for i := range 3 {
+		f.place(t, label(f, fmt.Sprintf("%02d.txt", i)), fmt.Sprintf("body %02d", i))
+	}
+	arrive, met := meet(3, 5*time.Second)
+	var mu sync.Mutex
+	stats := map[string]int{}
+	useSlow(t, f, f.destA, u, 0).statting = func(key string) {
+		mu.Lock()
+		stats[key]++
+		adopting := stats[key] == 2 // the first compares the file, without a lock
+		mu.Unlock()
+		if adopting {
+			arrive()
+		}
+	}
+	w.Parallel = 3
+	w.drain(f.ctx, "test")
+	if !met() {
+		t.Error("files were not adopted at the same time")
+	}
+	if u.total() != 0 {
+		t.Error("uploads", u.writes)
+	}
+	wantRows(t, f, 3)
+}
+
+func TestParallelReserve(t *testing.T) {
+	release, ok := reserve("a/b")
+	if !ok {
+		t.Fatal("free name refused")
+	}
+	for _, name := range []string{"a/b", "a/b/c", "a"} {
+		if other, ok := reserve(name); ok {
+			other()
+			t.Error("reserved beside a/b:", name)
+		}
+	}
+	for _, name := range []string{"a/bc", "a/c", "b"} {
+		other, ok := reserve(name)
+		if !ok {
+			t.Error("refused beside a/b:", name)
+			continue
+		}
+		other()
+	}
+	release()
+	again, ok := reserve("a/b/c")
+	if !ok {
+		t.Fatal("released name refused")
+	}
+	again()
+}
+
+// Two publishes of one name, which the worker never starts itself.
+func TestParallelPublishOneName(t *testing.T) {
+	f, w, u := queued(t, 2, false)
+	s := useSlow(t, f, f.destA, u, 0)
+	f.exec(t, "UPDATE slm_jobs SET object_key='one/name'")
+	// Both arrive only if two copies to the name are in flight at once.
+	arrive, met := meet(2, time.Second)
+	s.copying = func(_, to string) {
+		if to == "one/name" {
+			arrive()
+		}
+	}
+	var jobs []*Job
+	var states []copyState
+	for range 2 {
+		job, err := w.Queue.Claim(f.ctx, "test", time.Minute)
+		if err != nil || job == nil {
+			t.Fatal(job, err)
+		}
+		st, err := w.copyStage(f.ctx, job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jobs, states = append(jobs, job), append(states, st)
+	}
+	var wg sync.WaitGroup
+	for i := range jobs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := w.commit(f.ctx, jobs[i], states[i]); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if met() {
+		t.Error("two copies to one name were in flight")
+	}
+	wantRows(t, f, 2)
+}
+
+// An older version or an unknown file at the target is moved away while no other copy is in flight.
+func TestParallelReplacesAlone(t *testing.T) {
+	for name, older := range map[string]bool{"older version": true, "unknown file": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newReuseFixture(t)
+			u := &uploads{writes: map[string]int{}}
+			if older {
+				f.put(t, "00.txt", "old", 10)
+				if err := f.runMirror(t, f.p); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				f.place(t, label(f, "00.txt"), "theirs")
+			}
+			f.put(t, "00.txt", "new body", 11)
+			for i := 1; i < 6; i++ {
+				f.put(t, fmt.Sprintf("%02d.txt", i), fmt.Sprintf("body %02d", i), 10)
+			}
+			w := f.enqueue(t)
+			s := useSlow(t, f, f.destA, u, 0)
+			var mu sync.Mutex
+			flying, moving, moves := 0, false, 0
+			s.copying = func(_, to string) {
+				move := strings.HasPrefix(to, versionsDir+"/")
+				mu.Lock()
+				if moving || move && flying != 0 {
+					t.Error("a copy ran beside the move of an existing object")
+				}
+				flying++
+				if move {
+					moving = true
+					moves++
+				}
+				mu.Unlock()
+				if move {
+					time.Sleep(500 * time.Millisecond)
+				} else {
+					time.Sleep(100 * time.Millisecond)
+				}
+			}
+			s.copied = func(to string) {
+				mu.Lock()
+				defer mu.Unlock()
+				flying--
+				if strings.HasPrefix(to, versionsDir+"/") {
+					moving = false
+				}
+			}
+			w.Parallel = 3
+			w.drain(f.ctx, "test")
+			if moves != 1 {
+				t.Fatal("moves to .versions", moves)
+			}
+			f.wantFile(t, label(f, "00.txt"), "new body")
+			kept, err := filepath.Glob(filepath.Join(f.dir, versionsDir, label(f, "00.txt")) + ".*")
+			if err != nil || len(kept) != 1 {
+				t.Fatal("kept", kept, err)
+			}
+			want := "theirs"
+			if older {
+				want = "old"
+			}
+			if data, err := os.ReadFile(kept[0]); err != nil || string(data) != want {
+				t.Fatalf("kept %q, %v", data, err)
+			}
+			wantNoStaging(t, f)
+		})
+	}
+}
+
+func TestParallelFollowAndPurgeWaitForPublish(t *testing.T) {
+	f := newReuseFixture(t)
+	f.put(t, "a.txt", "renamed", 10)
+	f.put(t, "c.txt", "purged", 10)
+	if err := f.runMirror(t, f.p); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, "UPDATE slm_copies SET deleted_at=1 WHERE object_key=?", label(f, "c.txt"))
+	gone := mirrored{dst: f.destA, key: label(f, "c.txt")}
+	if err := f.d.QueryRow(f.ctx, "SELECT id,generation_id FROM slm_copies WHERE object_key=?", gone.key).Scan(&gone.id, &gone.generation); err != nil {
+		t.Fatal(err)
+	}
+	f.put(t, "b.txt", "published", 11)
+	w := f.enqueue(t)
+	// After the plan, so that only b.txt has a job to run.
+	e, err := f.fs.Get(f.ctx, f.source, "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.fs.MoveTo(f.ctx, e, f.source, "d.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	s := useSlow(t, f, f.destA, &uploads{writes: map[string]int{}}, 0)
+	var publishing atomic.Bool
+	var wg sync.WaitGroup
+	s.copying = func(_, to string) {
+		if to != label(f, "b.txt") {
+			if publishing.Load() {
+				t.Error("moved beside a publish")
+			}
+			return
+		}
+		publishing.Store(true)
+		for name, run := range map[string]func() error{
+			"follow": func() error { return w.followSources(f.ctx) },
+			"purge":  func() error { return w.purge(f.ctx, gone) },
+		} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := run(); err != nil {
+					t.Error(name, err)
+				}
+			}()
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	s.copied = func(to string) {
+		if to == label(f, "b.txt") {
+			publishing.Store(false)
+		}
+	}
+	s.removing = func(key string) {
+		if (key == gone.key || key == label(f, "a.txt")) && f.count(t, "SELECT COUNT(*) FROM slm_copies WHERE object_key=?", label(f, "b.txt")) != 1 {
+			t.Error("removed before the publish was recorded:", key)
+		}
+	}
+	w.Parallel = 3
+	w.drain(f.ctx, "test")
+	wg.Wait()
+	f.wantFile(t, label(f, "d.txt"), "renamed")
+	f.wantFile(t, label(f, "b.txt"), "published")
+	if _, err := os.Stat(filepath.Join(f.dir, gone.key)); !errors.Is(err, os.ErrNotExist) {
+		t.Error("not purged", err)
+	}
+	wantRows(t, f, 2)
+}
+
+// A copy that is wrong or no longer wanted is taken back while its name is still held.
+func TestParallelTakesBackSharedCopy(t *testing.T) {
+	for name, spoil := range map[string]bool{"wrong copy": true, "stale job": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newReuseFixture(t)
+			f.put(t, "a.txt", "other", 10)
+			if err := f.runMirror(t, f.p); err != nil {
+				t.Fatal(err)
+			}
+			f.put(t, "b.txt", "hello", 10)
+			w := f.enqueue(t)
+			s := useSlow(t, f, f.destA, &uploads{writes: map[string]int{}}, 0)
+			final, removed := label(f, "b.txt"), false
+			s.copied = func(to string) {
+				if spoil {
+					f.place(t, to, "spoiled!")
+				} else {
+					f.exec(t, "UPDATE slm_policies SET enabled=FALSE")
+				}
+			}
+			s.removing = func(key string) {
+				if key != final {
+					return
+				}
+				removed = true
+				if release, ok := reserve(key); ok {
+					release()
+					t.Error("removed after the name was released")
+				}
+				if moveMu.TryLock() {
+					moveMu.Unlock()
+					t.Error("removed after moveMu was released")
+				}
+			}
+			w.Parallel = 3
+			w.drain(f.ctx, "test")
+			if _, err := os.Stat(filepath.Join(f.dir, final)); !removed || !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("left at the final name", removed, err)
+			}
+			wantRows(t, f, 1)
+		})
+	}
 }

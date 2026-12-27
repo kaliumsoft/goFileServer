@@ -293,16 +293,17 @@ func (s *S3) Mkdir(ctx context.Context, p string) error {
 	return err
 }
 
-// keysUnder lists every key of p: the object itself plus everything below p/.
-func (s *S3) keysUnder(ctx context.Context, p string) ([]string, error) {
+// keysUnder lists the key and size of every object of p: the object itself plus everything below p/.
+func (s *S3) keysUnder(ctx context.Context, p string) ([]minio.ObjectInfo, error) {
 	k, err := s.key(p)
 	if err != nil {
 		return nil, err
 	}
-	var keys []string
+	var objects []minio.ObjectInfo
 	if p != "" {
-		if _, err := s.statObject(ctx, k); err == nil {
-			keys = append(keys, k)
+		if oi, err := s.statObject(ctx, k); err == nil {
+			// Key and size only: a version ID would make Remove delete that version for good.
+			objects = append(objects, minio.ObjectInfo{Key: k, Size: oi.Size})
 		} else if s3Err(err) != fs.ErrNotExist {
 			return nil, err
 		}
@@ -312,25 +313,25 @@ func (s *S3) keysUnder(ctx context.Context, p string) ([]string, error) {
 		if o.Err != nil {
 			return nil, o.Err
 		}
-		keys = append(keys, o.Key)
+		objects = append(objects, minio.ObjectInfo{Key: o.Key, Size: o.Size})
 	}
-	return keys, nil
+	return objects, nil
 }
 
 func (s *S3) Remove(ctx context.Context, p string) error {
 	if p == "" { // the storage root: deleting it would delete every object of the storage, so refuse
 		return fmt.Errorf("s3 remove: refusing to delete the storage root: %w", fs.ErrInvalid)
 	}
-	keys, err := s.keysUnder(ctx, p)
+	objects, err := s.keysUnder(ctx, p)
 	if err != nil {
 		return err
 	}
 	ch := make(chan minio.ObjectInfo)
 	go func() {
 		defer close(ch)
-		for _, k := range keys {
+		for _, o := range objects {
 			select {
-			case ch <- minio.ObjectInfo{Key: k}:
+			case ch <- o:
 			case <-ctx.Done():
 				return
 			}
@@ -357,23 +358,20 @@ func (s *S3) Copy(ctx context.Context, from, to string) error {
 	if err != nil {
 		return err
 	}
-	keys, err := s.keysUnder(ctx, from)
+	objects, err := s.keysUnder(ctx, from)
 	if err != nil {
 		return err
 	}
-	if len(keys) == 0 {
+	if len(objects) == 0 {
 		return fs.ErrNotExist
 	}
-	for _, k := range keys {
-		info, err := s.statObject(ctx, k)
-		if err != nil {
-			return err
-		}
+	for _, o := range objects {
+		k := o.Key
 		// ComposeObject copies in parts even when one request would do, which changes the ETag that proves the
 		// content. It is only for objects over the single-request limit.
 		dst := minio.CopyDestOptions{Bucket: s.bucket, Object: tk + strings.TrimPrefix(k, fk)}
 		src := minio.CopySrcOptions{Bucket: s.bucket, Object: k}
-		if info.Size <= 5<<30 {
+		if o.Size <= 5<<30 {
 			_, err = s.c.CopyObject(ctx, dst, src)
 		} else {
 			_, err = s.c.ComposeObject(ctx, dst, src)
@@ -381,7 +379,7 @@ func (s *S3) Copy(ctx context.Context, from, to string) error {
 		if err != nil {
 			return err
 		}
-		Report(ctx, info.Size)
+		Report(ctx, o.Size)
 	}
 	return nil
 }
