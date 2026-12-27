@@ -193,9 +193,9 @@ The 10 TB requirement was removed from Project 10 scope. VM `192.168.98.163` exp
 The worker exports bounded OpenTelemetry metrics:
 
 - `ncclone.slm.jobs`, labeled only by `action` and `result`.
-- `ncclone.slm.bytes`, labeled only by `action`.
+- `ncclone.slm.bytes`, labeled only by `action`. It counts bytes as they are sent, including those sent again after an error.
 
-Configure alerts outside ncclone. Alert on failed jobs for 15 minutes, five or more failures in 10 minutes, and transfer volume without completed jobs. Use `ncclone.slm.bytes` for S3 request and egress budget tracking. Export failure, alert delivery, budget, and quota-exhaustion notifications through the configured collector and monitoring system; ncclone does not send provider-specific notifications.
+Configure alerts outside ncclone. Alert on failed jobs for 15 minutes, five or more failures in 10 minutes, and transfer volume without completed jobs for longer than your largest file needs. Use `ncclone.slm.bytes` for S3 request and egress budget tracking. Export failure, alert delivery, budget, and quota-exhaustion notifications through the configured collector and monitoring system; ncclone does not send provider-specific notifications.
 
 ## Phase 10: deferred capabilities and prioritization
 

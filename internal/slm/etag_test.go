@@ -34,6 +34,7 @@ type etagStore struct {
 	spoilWrite, spoilCopy bool // store other bytes of the same size
 	failPart              int
 	failStat              bool // the first Stat after CompleteMultipart fails
+	seekable              bool // Write got a reader that can seek
 	statFails             bool
 }
 
@@ -101,6 +102,7 @@ func (s *etagStore) put(ctx context.Context, p string, data []byte) error {
 }
 
 func (s *etagStore) Write(ctx context.Context, p string, r io.Reader, _ int64, _ time.Time) (storage.Info, error) {
+	_, s.seekable = r.(io.Seeker)
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return storage.Info{}, err
