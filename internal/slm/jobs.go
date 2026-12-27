@@ -117,17 +117,19 @@ func (q Queue) DeleteUpload(ctx context.Context, jobID int64) error {
 
 const mirrorTarget = ` FROM slm_jobs j
 	LEFT JOIN slm_policies p ON p.id=j.policy_id
-	LEFT JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=j.destination_id AND d.prefix=j.destination_prefix `
+	LEFT JOIN slm_policy_destinations d ON d.policy_id=p.id AND d.storage_id=j.destination_id AND d.prefix=j.destination_prefix
+	LEFT JOIN (SELECT policy_id, MAX(policy_revision) AS revision FROM slm_plans WHERE approved_at IS NOT NULL GROUP BY policy_id) r ON r.policy_id=p.id `
 
 // An edit does not stop the job that was run: its copies stay current until a job of a newer revision is run.
-const currentTarget = `j.policy_revision>=COALESCE((SELECT MAX(a.policy_revision) FROM slm_plans a WHERE a.policy_id=p.id AND a.approved_at IS NOT NULL),p.revision)
+const currentTarget = `j.policy_revision>=COALESCE(r.revision,p.revision)
 	AND NOT p.deleting AND d.storage_id IS NOT NULL`
 
 // claimAhead is how many job ids one ordering query hands out before it runs again.
-const claimAhead = 100
+const claimAhead = 1000
 
-// claimCache holds the next job ids in claim order. Ordering every pending job costs tens of milliseconds on a
-// large queue, so a worker does it once per claimAhead jobs; a newly queued higher priority job waits that long.
+// claimCache holds the next job ids in claim order. Ordering every pending job is slow on a large queue (about a
+// second was measured), so a worker does it once per claimAhead jobs; a newly queued higher priority job waits
+// up to that many jobs.
 type claimCache struct {
 	ids     []int64
 	expired time.Time
@@ -141,7 +143,7 @@ func (q Queue) Claim(ctx context.Context, owner string, lease time.Duration) (*J
 
 func (q Queue) claim(ctx context.Context, cache *claimCache, owner string, lease time.Duration) (*Job, error) {
 	// Claiming checks eligibility itself; retiring obsolete jobs only has to happen now and then.
-	if time.Since(cache.expired) > 5*time.Second {
+	if time.Since(cache.expired) > time.Minute {
 		if err := q.expire(ctx); err != nil {
 			return nil, err
 		}

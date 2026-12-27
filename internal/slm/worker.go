@@ -16,6 +16,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -122,14 +123,16 @@ func (w Worker) drain(ctx context.Context, owner string) {
 	}
 	results := make(chan result)
 	running := map[*Job]copyTarget{}
-	// A failed job already has a retry time. The other jobs of its destination wait for the next drain.
+	// A failed job already has a retry time. The other jobs of its destination wait for the next drain, so cached
+	// ids, which may include them, are dropped.
 	report := func(job *Job, err error) {
 		if err == nil {
 			return
 		}
 		slog.WarnContext(ctx, "mirror job failed; other destinations continue", "err", err)
-		if (job.Action == "copy" || job.Action == "tier") && !errors.Is(err, ErrStaleJob) {
+		if (job.Action == "copy" || job.Action == "tier") && !errors.Is(err, ErrStaleJob) && !slices.Contains(w.claims.failed, job.DestinationID) {
 			w.claims.failed = append(w.claims.failed, job.DestinationID)
+			w.claims.ids = nil
 		}
 	}
 	wait := func() {
