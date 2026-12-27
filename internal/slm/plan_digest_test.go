@@ -5,7 +5,7 @@ import "testing"
 func TestPlanDigestFollowsPolicySettings(t *testing.T) {
 	digest := func(p Policy) string {
 		t.Helper()
-		plan, err := BuildPlan(p, nil)
+		plan, err := BuildPlan(p, seq())
 		if err != nil {
 			t.Fatal(err)
 		}

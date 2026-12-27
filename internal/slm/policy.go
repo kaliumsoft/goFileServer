@@ -1,14 +1,18 @@
 package slm
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"iter"
 	"path"
 	"sort"
 	"strings"
 
+	"ncclone/internal/db"
 	"ncclone/internal/files"
 )
 
@@ -55,6 +59,7 @@ type Decision struct {
 	Path     string `json:"path"`
 	Action   string `json:"action"`
 	Priority int    `json:"priority"`
+	Size     int64  `json:"-"` // for Simulate; not stored and not part of the digest
 }
 
 type Plan struct {
@@ -65,9 +70,78 @@ type Plan struct {
 	Decisions      []Decision
 }
 
-func Evaluate(entries []files.Entry, policies []Policy) ([]Decision, error) {
-	decisions := make([]Decision, 0, len(entries))
-	for _, entry := range entries {
+// LoadError marks a failure to read the file list, so that it is not reported as a fault of the policy.
+type LoadError struct{ Err error }
+
+func (e LoadError) Error() string { return e.Err.Error() }
+func (e LoadError) Unwrap() error { return e.Err }
+
+// PolicyEntries streams, ordered by id, the files p can match. SQL only narrows the set: matches stays the authority.
+// The consumer must not query while it ranges: SQLite may have only one connection.
+func PolicyEntries(ctx context.Context, d *db.DB, p Policy) iter.Seq2[files.Entry, error] {
+	query := `SELECT id, storage_id, path, is_dir, size FROM filecache WHERE is_dir = FALSE AND storage_id NOT IN (SELECT id FROM storages WHERE kind = 'removed')`
+	var args []any
+	if p.SourceScope == "storage" {
+		query += ` AND storage_id = ?`
+		args = append(args, p.StorageID)
+	}
+	if p.PathPrefix != "" {
+		// The path itself, or below it in byte order ('0' follows '/'). Unlike LIKE, nothing needs escaping.
+		dir := strings.TrimSuffix(p.PathPrefix, "/")
+		query += ` AND (path = ? OR (path >= ? AND path < ?))`
+		args = append(args, p.PathPrefix, dir+"/", dir+"0")
+	}
+	return func(yield func(files.Entry, error) bool) {
+		fail := func(err error) { yield(files.Entry{}, LoadError{err}) }
+		rows, err := d.Query(ctx, query+` ORDER BY id`, args...)
+		if err != nil {
+			fail(err)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var e files.Entry
+			if err := rows.Scan(&e.ID, &e.StorageID, &e.Path, &e.IsDir, &e.Size); err != nil {
+				fail(err)
+				return
+			}
+			if !yield(e, nil) {
+				return
+			}
+		}
+		if err := rows.Err(); err != nil {
+			fail(err)
+		}
+	}
+}
+
+// writeDecisions writes what json.Marshal gives for a non-nil list, one decision at a time.
+// Stored plans are approved against the digest of these bytes, so they must not change.
+func writeDecisions(w io.Writer, decisions []Decision) error {
+	sep := "["
+	for i := range decisions {
+		b, err := json.Marshal(&decisions[i])
+		if err != nil {
+			return err
+		}
+		io.WriteString(w, sep) // a hash and a strings.Builder never fail
+		w.Write(b)
+		sep = ","
+	}
+	if len(decisions) == 0 {
+		io.WriteString(w, sep)
+	}
+	_, err := io.WriteString(w, "]")
+	return err
+}
+
+// Evaluate keeps only the decisions, ordered by path, not the entries.
+func Evaluate(entries iter.Seq2[files.Entry, error], policies []Policy) ([]Decision, error) {
+	decisions := []Decision{} // never nil: "[]" in the digest and in the API
+	for entry, err := range entries {
+		if err != nil {
+			return nil, err
+		}
 		var selected *Policy
 		type target struct {
 			id     int64
@@ -96,14 +170,14 @@ func Evaluate(entries []files.Entry, policies []Policy) ([]Decision, error) {
 			}
 		}
 		if selected != nil {
-			decisions = append(decisions, Decision{EntryID: entry.ID, Storage: entry.StorageID, Path: entry.Path, Action: selected.Action, Priority: selected.Priority})
+			decisions = append(decisions, Decision{EntryID: entry.ID, Storage: entry.StorageID, Path: entry.Path, Action: selected.Action, Priority: selected.Priority, Size: entry.Size})
 		}
 	}
 	sort.Slice(decisions, func(i, j int) bool { return decisions[i].Path < decisions[j].Path })
 	return decisions, nil
 }
 
-func BuildPlan(policy Policy, entries []files.Entry) (Plan, error) {
+func BuildPlan(policy Policy, entries iter.Seq2[files.Entry, error]) (Plan, error) {
 	decisions, err := Evaluate(entries, []Policy{policy})
 	if err != nil {
 		return Plan{}, err
@@ -134,7 +208,7 @@ func (p Policy) settings() Policy {
 	return p
 }
 
-func (p Plan) Approve(policy Policy, entries []files.Entry) error {
+func (p Plan) Approve(policy Policy, entries iter.Seq2[files.Entry, error]) error {
 	if policy.ID != p.PolicyID || policy.Revision != p.PolicyRevision {
 		return fmt.Errorf("stale policy plan")
 	}

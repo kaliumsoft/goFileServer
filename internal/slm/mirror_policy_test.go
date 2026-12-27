@@ -60,11 +60,11 @@ func (f mirrorFixture) runMirror(t *testing.T, p Policy) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := CreatePlan(f.ctx, f.d, p, entries)
+	plan, err := CreatePlan(f.ctx, f.d, p, seq(entries...))
 	if err != nil {
 		return err
 	}
-	if err := ApprovePlan(f.ctx, f.d, plan.ID, p, entries, 1); err != nil {
+	if err := ApprovePlan(f.ctx, f.d, plan.ID, p, seq(entries...), 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := EnqueueApprovedPlan(f.ctx, f.d, plan.ID); err != nil {
@@ -234,11 +234,11 @@ func TestEnqueueApprovedPlanAcrossBatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := CreatePlan(f.ctx, f.d, p, entries)
+	plan, err := CreatePlan(f.ctx, f.d, p, seq(entries...))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ApprovePlan(f.ctx, f.d, plan.ID, p, entries, 1); err != nil {
+	if err := ApprovePlan(f.ctx, f.d, plan.ID, p, seq(entries...), 1); err != nil {
 		t.Fatal(err)
 	}
 	// The second call must not add anything.
@@ -291,11 +291,11 @@ func TestRemovedStorageEndsOpenCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := CreatePlan(f.ctx, f.d, p, entries)
+	plan, err := CreatePlan(f.ctx, f.d, p, seq(entries...))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ApprovePlan(f.ctx, f.d, plan.ID, p, entries, 1); err != nil {
+	if err := ApprovePlan(f.ctx, f.d, plan.ID, p, seq(entries...), 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := EnqueueApprovedPlan(f.ctx, f.d, plan.ID); err != nil {
