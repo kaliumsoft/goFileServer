@@ -536,6 +536,9 @@ func CreatePlan(ctx context.Context, d *db.DB, p Policy, entries []files.Entry) 
 	return plan, nil
 }
 
+// ErrPolicyPaused refuses to run a job of a paused policy.
+var ErrPolicyPaused = errors.New("the policy is paused: resume it first, then run the job")
+
 func ApprovePlan(ctx context.Context, d *db.DB, planID int64, p Policy, entries []files.Entry, actor int64) error {
 	var policyID, revision, obsolete int64
 	var digest string
@@ -556,6 +559,19 @@ func ApprovePlan(ctx context.Context, d *db.DB, planID int64, p Policy, entries 
 		return fmt.Errorf("stale policy plan")
 	}
 	return d.InTx(ctx, func(tx *db.Tx) error {
+		if p.Action == "mirror" || p.Action == "tier" {
+			// Storages before the policy row, as lockTarget does. The row lock keeps a pause out until the job is approved.
+			if err := lockDestinations(ctx, tx, p); err != nil {
+				return err
+			}
+			var active bool
+			if err := tx.QueryRow(ctx, "UPDATE slm_policies SET enabled=enabled WHERE id=? RETURNING enabled OR deleting", p.ID).Scan(&active); err != nil {
+				return err
+			}
+			if !active {
+				return ErrPolicyPaused
+			}
+		}
 		if p.Action == "mirror" {
 			if err := lockTarget(ctx, tx, p, false, false); err != nil {
 				return err
@@ -564,9 +580,6 @@ func ApprovePlan(ctx context.Context, d *db.DB, planID int64, p Policy, entries 
 				return err
 			}
 		} else if p.Action == "tier" {
-			if err := lockDestinations(ctx, tx, p); err != nil {
-				return err
-			}
 			if _, err := tx.Exec(ctx, "UPDATE slm_policies SET approved_revision=revision, tier_since=0 WHERE id=?", p.ID); err != nil {
 				return err
 			}

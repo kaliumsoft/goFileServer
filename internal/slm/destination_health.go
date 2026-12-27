@@ -179,14 +179,14 @@ func populateMirrorHealth(ctx context.Context, d *db.DB, p *Policy) error {
 		if state == "pending" || state == "running" {
 			t.pending++
 		}
-		if message != SupersededMessage && state == "pending" {
+		if message != SupersededMessage && message != TierStoppedMessage && state == "pending" {
 			if next <= now {
 				t.due = true
 			} else if t.retry == 0 || next < t.retry {
 				t.retry = next
 			}
 		}
-		if message != SupersededMessage && (message != "" || state == "failed") {
+		if message != SupersededMessage && message != TierStoppedMessage && (message != "" || state == "failed") {
 			t.failures++
 		}
 	}

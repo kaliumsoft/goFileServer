@@ -52,9 +52,10 @@ func (w Worker) tier(ctx context.Context) error {
 	}
 	w.Files.SetTiering(approved)
 	now := time.Now()
-	if _, err := d.Exec(ctx, `UPDATE slm_jobs SET state = 'failed', finished_at = ?, last_error = 'tier policy paused, changed or deleted'
-		WHERE action = 'tier' AND state = 'pending' AND policy_id IS NOT NULL
-		AND NOT EXISTS(SELECT 1 FROM slm_policies p WHERE p.id = slm_jobs.policy_id AND p.revision = slm_jobs.policy_revision AND `+liveTier+`)`, now.Unix()); err != nil {
+	// A job whose worker stopped is ended too: it is not claimed again while its policy is stopped.
+	if _, err := d.Exec(ctx, `UPDATE slm_jobs SET state = 'failed', finished_at = ?, last_error = ?, lease_owner = '', lease_until = 0
+		WHERE action = 'tier' AND (state = 'pending' OR state = 'running' AND lease_until <= ?) AND policy_id IS NOT NULL
+		AND NOT EXISTS(SELECT 1 FROM slm_policies p WHERE p.id = slm_jobs.policy_id AND p.revision = slm_jobs.policy_revision AND `+liveTier+`)`, now.Unix(), TierStoppedMessage, now.Unix()); err != nil {
 		return err
 	}
 	errs = append(errs, w.sweepTier(ctx))
