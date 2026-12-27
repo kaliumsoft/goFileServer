@@ -19,10 +19,11 @@ const (
 )
 
 type perfSample struct {
-	cpu  float64 // percent of one core
-	mem  uint64  // bytes held by the Go runtime
-	db   db.Latency
-	span time.Duration // time the sample covers
+	cpu    float64 // percent of one core
+	mem    uint64  // bytes held by the Go runtime
+	db     db.Latency
+	copied int64         // bytes sent to mirror and tier destinations
+	span   time.Duration // time the sample covers
 }
 
 // The samples are about the whole process, so every handler shares them.
@@ -40,7 +41,7 @@ func startPerfSampler() {
 			for range time.Tick(perfEvery) {
 				now, used := time.Now(), cpuTime()
 				span := now.Sub(at)
-				addPerfSample(perfSample{cpu: 100 * float64(used-last) / float64(span), mem: memoryHeld(), db: db.TakeLatency(), span: span})
+				addPerfSample(perfSample{cpu: 100 * float64(used-last) / float64(span), mem: memoryHeld(), db: db.TakeLatency(), copied: slm.TakeCopiedBytes(), span: span})
 				last, at = used, now
 			}
 		}()
@@ -121,6 +122,7 @@ type perfData struct {
 	Transfers                      []perfTransfer
 	Rescan                         string // progress of "Rescan all mounts"; "" when none runs
 	CPU, Memory, QueryRate         perfGraph
+	CopySpeed                      perfGraph
 	Queries                        []perfQueries
 	Goroutines, DBInUse, DBOpen    int
 	Uptime, Remaining              string
@@ -136,11 +138,12 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 	perfMu.Lock()
 	samples := append([]perfSample(nil), perfSamples...)
 	perfMu.Unlock()
-	var cpu, mem, rate []float64
+	var cpu, mem, rate, speed []float64
 	for _, s := range samples {
 		cpu, mem = append(cpu, s.cpu), append(mem, float64(s.mem))
 		if s.span > 0 {
 			rate = append(rate, float64(s.db.Count())/s.span.Seconds())
+			speed = append(speed, float64(s.copied)/s.span.Seconds())
 		}
 	}
 	base := h.Files.DB
@@ -165,6 +168,7 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 		CPU:        graph(fmt.Sprintf("CPU (100%% = one of %d cores)", runtime.NumCPU()), cpu, func(v float64) string { return fmt.Sprintf("%.0f%%", v) }),
 		Memory:     graph("Memory", mem, func(v float64) string { return sizeText(int64(v)) }),
 		QueryRate:  graph("Database queries per second", rate, func(v float64) string { return fmt.Sprintf("%.0f", v) }),
+		CopySpeed:  graph("Copy speed", speed, func(v float64) string { return sizeText(int64(v)) + "/s" }),
 		Queries:    []perfQueries{queryStats("Last minute", samples, time.Minute), queryStats("Last 5 minutes", samples, 5*time.Minute)},
 		Goroutines: runtime.NumGoroutine(), DBInUse: pool.InUse, DBOpen: pool.OpenConnections,
 		Uptime: time.Since(perfStarted).Round(time.Second).String(),
@@ -194,6 +198,11 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	var toCopy int64
+	if err := base.QueryRow(ctx, `SELECT COALESCE(SUM(g.size),0) FROM slm_jobs j JOIN slm_generations g ON g.id=j.generation_id
+		WHERE j.state IN ('pending','running') AND j.action='copy'`).Scan(&toCopy); err != nil {
+		return nil, err
+	}
 	for _, w := range []struct {
 		label   string
 		seconds int64
@@ -206,7 +215,13 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 		perSecond := float64(files) / float64(w.seconds)
 		d.Rates = append(d.Rates, perfRate{w.label, fmt.Sprint(files), fmt.Sprintf("%.1f", perSecond), sizeText(bytes / w.seconds)})
 		if w.seconds == 300 && files > 0 && d.Pending+d.Running > 0 {
-			d.Remaining = time.Duration(float64(d.Pending+d.Running) / perSecond * float64(time.Second)).Round(time.Second).String()
+			// The longer of the two estimates: a few big files take longer than their number says.
+			left := float64(d.Pending+d.Running) / perSecond
+			if bytes > 0 {
+				left = max(left, float64(toCopy)/(float64(bytes)/float64(w.seconds)))
+			}
+			// The cap keeps a very slow rate within what a Duration holds.
+			d.Remaining = time.Duration(min(left, 9e9) * float64(time.Second)).Round(time.Second).String()
 		}
 	}
 	list := func(where, order string, limit int, args ...any) ([]perfJob, error) {

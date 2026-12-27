@@ -77,6 +77,7 @@ type StoredPlan struct {
 	JobErrors     []string
 	RunDate       string `json:"run_date"`
 	Status        Status `json:"-"`
+	PolicyPaused  bool   `json:"-"`
 }
 
 // ErrPlanLive refuses to remove the job a live mirror runs on: its settings exist only in that job.
@@ -125,6 +126,7 @@ func ListPlans(ctx context.Context, d *db.DB) ([]StoredPlan, error) {
 		p.ApprovedAt = approved.Int64
 		p.Obsolete = obsolete != 0
 		p.Continuous = continuous != 0
+		p.PolicyPaused = paused != 0
 		if approved.Valid {
 			p.RunDate = time.Unix(approved.Int64, 0).UTC().Format("2006-01-02 15:04 UTC")
 		}
