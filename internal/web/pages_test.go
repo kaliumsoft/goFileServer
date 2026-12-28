@@ -1805,3 +1805,47 @@ func TestSLMOnlyMountHidesScope(t *testing.T) {
 		t.Fatalf("add marked mount with empty name: %d", c)
 	}
 }
+
+// TestLinkFolderIsPaged keeps a public link to a big folder from rendering every item: the page needs no account
+// and can be retried freely, so it lists 200 per page like the home page.
+func TestLinkFolderIsPaged(t *testing.T) {
+	e := browserServer(t, "")
+	ctx := context.Background()
+	for _, dir := range []string{"many", "many/sub"} {
+		if _, err := e.web.FS.Mkdir(ctx, e.user, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 201 {
+		for _, name := range []string{"many/f" + strconv.Itoa(i) + ".txt", "many/sub/f" + strconv.Itoa(i) + ".txt"} {
+			if _, _, err := e.web.FS.Put(ctx, e.user, name, strings.NewReader("x"), 1, 0, "", vfsNoCond); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	tok := regexp.MustCompile(`/s/[0-9a-f]+`).FindString(e.request("POST", "/shares", form("path", "many", "type", "link"), true).Body.String())
+	if tok == "" {
+		t.Fatal("no link created")
+	}
+	rows := func(b string) int { return strings.Count(b, "<tr><td><a") }
+	first := e.request("GET", tok, nil, false).Body.String()
+	if n := rows(first); n != 200 { // the "sub" folder plus 199 files: folders sort first
+		t.Fatalf("first link page has %d rows, want 200", n)
+	}
+	if !strings.Contains(first, "202 items") || !strings.Contains(first, tok+"?page=2") {
+		t.Fatal("first link page lacks the total or the pager")
+	}
+	if n := rows(e.request("GET", tok+"?page=2", nil, false).Body.String()); n != 2 {
+		t.Fatalf("second link page has %d rows, want 2", n)
+	}
+	sub := e.request("GET", tok+"/sub", nil, false).Body.String()
+	if n := rows(sub); n != 200 {
+		t.Fatalf("first subfolder page has %d rows, want 200", n)
+	}
+	if !strings.Contains(sub, tok+"/sub?page=2") {
+		t.Fatal("subfolder pager loses the folder path")
+	}
+	if n := rows(e.request("GET", tok+"/sub?page=2", nil, false).Body.String()); n != 1 {
+		t.Fatalf("second subfolder page has %d rows, want 1", n)
+	}
+}

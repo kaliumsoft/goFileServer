@@ -15,6 +15,8 @@ Branch `devel/v1.1.0` has a large round committed on 2026-12-23 after `2544909`,
 
 ## Current state
 
+- 2026-12-28, not released, not deployed: audit fixes. A public link to a folder no longer renders every item: the link page lists 200 per page like the home page, with a pager that keeps the folder path, so a link to a large folder cannot exhaust the server. A failed overwrite no longer leaves a version row that copies the current file (the old bytes are restored and the row this attempt made is removed; the row stays when the restore itself fails). Removed a dead quota branch in `vfs.spoolLimit`. Note: the comment in migration `008_sessions_favorites.sql` is out of date — sessions are validated through the `sessions` table, not the kv store; the migration file itself is not edited. Test: `TestLinkFolderIsPaged`. No test for the version cleanup: forcing a failed database transaction needs a fault injection the codebase does not have, and the fix reuses the existing `removeVersion`.
+- 2026-12-28, not released, not deployed: the Performance tab now shows mirror trash progress — copies waiting to move to .trash/, copies in .trash/ waiting to be purged, copies past retention waiting to be purged, and copies moved to .trash/ in the last hour — so an admin can see how deletion backlogs on mirrored storages are progressing. Test: none (counters only).
 - 2026-12-28, not released, not deployed (1.0 has the same change): deleting a folder from its row on the web page works again. It always failed with "An item with this name already exists, or this item changed", because the listing gave the folder's own ETag and the delete compared it with a hashed one. `statWithRoots` now hashes a folder's ETag only when a mount or share lies below it. Some folder ETags change once after the update, so sync clients may list those folders again. Test: `TestListedFolderETagAllowsDelete`.
 - 2026-12-28, not released, not deployed (1.0 has the same change): pausing or removing a mirror while a copy was being put at its final name on an object store could delete other objects. The copy was taken back with `Remove`, which on S3 also deletes everything below the name, for example the old copies of a folder `a/b/` that was replaced by a file `a/b`. It now deletes only its own object (`storage.ObjectRemover`). Tests: `TestPauseDuringPublishRemovesOnlyItsObject`, `TestS3RemoveObjectIsNotRecursive`.
 - 2026-12-28, not released, not deployed (1.1 only): pausing a tier policy during that final step no longer leaves an unrecorded object on the destination. Test: `TestTierPauseDuringPublish`.
@@ -159,12 +161,12 @@ From reading the code:
 ### Older backlog (carried forward; needs revalidation)
 - 6. Fixed: `vfs.children` builds ordinary child nodes from the already listed entries, avoiding one DB lookup per file. Mount/share roots still use full path resolution; listings with added roots still sort.
 - 8. Fixed: guesses at one link are serialised, so parallel requests cannot all pass the count.
-- 9. OCS `sharees` gives partial user matches without a rate limit; the web form lists all names since 2026-12-23, so a limit here would hide nothing.
-- 10. Fixed (2026-12-25): `EmptyTrash` goes on past a failing item and no longer runs on the request context.
-- 11. Fixed (2026-12-26): `files.Put` succeeds when the `slm.mirror_storages` copy cannot be queued, logs the error and queues it again in the background; a restart loses the pending list.
-- 12. An SLM copy batch (64 jobs) can outlast its 10-minute lease.
-- 13. Fixed (2026-12-26): each password link has its own `ncc_link` cookie path.
-- 14. Fixed (2026-12-26): a thumbnail build has its own context with a limit of 2 minutes.
+- 9. Fixed: OCS and web recipient searches require exact usernames and share a limit of 30 per minute per user. A counter outage returns no matches. Group searches still allow partial names and return at most 25 matches.
+- 10. Fixed (for 1.0.5): `EmptyTrash` goes on after a failing item and after the request is cancelled.
+- 11. Fixed (for 1.0.5): `files.Put` succeeds when the `slm.mirror_storages` copy cannot be queued, logs the error and queues it again in the background; a restart loses the pending list.
+- 12. Fixed (2026-12-27, `internal/slm/worker.go`): the lease of every claimed job is renewed until the job ends, so no batch outlives it.
+- 13. Fixed (for 1.0.5): the `ncc_link` cookie has the path of its own link, so unlocking a second link keeps the first.
+- 14. Fixed (for 1.0.5): a thumbnail build no longer ends when the first request disconnects; it has its own limit of 2 minutes.
 - 15. Fixed on `feature/server-logging`. Routine mirror jobs log at DEBUG. When filtered, they skip the source-path query. Retries with an error log at WARN.
 - 16. `Browse` loads all children of a folder before paging.
 - Log a warning before the zip abort. Mirror replicas too large for the read cache are read in full on every request only on a local disk at normal speed (since 2026-12-26, see Decisions).
