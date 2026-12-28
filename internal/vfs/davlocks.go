@@ -130,6 +130,19 @@ func (t *LockTable) Blocked(key string, held map[string]bool) bool {
 	return t.blockedLocked(key, held)
 }
 
+// On returns the live locks that cover key: on it, or above it with depth infinity.
+func (t *LockTable) On(key string) []Lock {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var out []Lock
+	for _, l := range t.m {
+		if time.Now().Before(l.Expires) && (l.Key == key || l.Infinity && strings.HasPrefix(key, l.Key+"/")) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 // Add inserts l unless a lock blocks it or the owner is at MaxLocksPerUser. Check and insert are one step.
 func (t *LockTable) Add(l *Lock, held map[string]bool) error {
 	t.mu.Lock()

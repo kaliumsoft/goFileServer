@@ -299,6 +299,7 @@ NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" g
 
 ## Conventions
 - A running server holds `data/.ncclone-lock` shared; `scan` and `mount rescan` take it exclusively and refuse to start next to it. It does not cover servers on other hosts that share a database.
+- WebDAV (RFC 4918): the `If` header is evaluated (412), locks are exclusive only, and `PROPPATCH` refuses every property. A `PROPFIND` without `Depth` still counts as 1.
 - Mounts marked SLM-only are hidden from non-admins; SLM mirror policies can target only those.
 - Paths are slash-separated and relative, `""` is the root. `.ncc/` is reserved in each storage for tmp, versions and trash.
 - Every write gives the item and all its ancestors new ETags (`files.bump`).
