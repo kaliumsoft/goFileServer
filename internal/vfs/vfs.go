@@ -353,14 +353,17 @@ func (s *Service) statWithRoots(ctx context.Context, u *users.User, p string, ro
 		copy.Name = path.Base(p)
 	}
 	if copy.IsDir {
-		h := sha256.New()
+		h, mixed := sha256.New(), false
 		io.WriteString(h, copy.ETag)
 		for _, r := range roots {
 			if r.point != p && beneath(r.point, p) {
+				mixed = true
 				io.WriteString(h, "\x00"+r.point+"\x00"+r.key+"\x00"+r.entry.ETag+"\x00"+strconv.Itoa(r.permissions))
 			}
 		}
-		copy.ETag = hex.EncodeToString(h.Sum(nil))[:32]
+		if mixed { // any other folder keeps its own ETag, the one children lists
+			copy.ETag = hex.EncodeToString(h.Sum(nil))[:32]
+		}
 	}
 	return &Node{Entry: &copy, ViewPath: p, Permissions: permissions, OwnerID: owner, MountRoot: mountRoot, ShareID: shareID}, nil
 }

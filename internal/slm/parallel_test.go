@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -487,6 +488,43 @@ func TestParallelCancel(t *testing.T) {
 	time.Sleep(2100 * time.Millisecond) // the leases are no longer renewed
 	if job, err := w.Queue.Claim(f.ctx, "next", time.Minute); err != nil || job == nil || job.Attempts != 2 {
 		t.Fatal(job, err)
+	}
+}
+
+// exactStore can also remove one object without those below its name, as S3 can.
+type exactStore struct{ *slowStore }
+
+func (s exactStore) RemoveObject(ctx context.Context, p string) error {
+	return s.slowStore.Backend.Remove(ctx, p)
+}
+
+// Remove is recursive: taking back a copy with it would delete unrelated objects below the name.
+func TestPauseDuringPublishRemovesOnlyItsObject(t *testing.T) {
+	f, w, u := queued(t, 1, false)
+	var key string
+	if err := f.d.QueryRow(f.ctx, "SELECT object_key FROM slm_jobs").Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	s := useSlow(t, f, f.destA, u, 0)
+	paused := false
+	s.copied = func(string) {
+		paused = true
+		if err := SetPolicyEnabled(f.ctx, f.d, int64(f.count(t, "SELECT id FROM slm_policies")), false); err != nil {
+			t.Error(err)
+		}
+	}
+	s.removing = func(p string) {
+		if p == key {
+			t.Errorf("recursive removal of %s", p)
+		}
+	}
+	wrapBackend(t, f.mirrorFixture, f.destA, func(storage.Backend) storage.Backend { return exactStore{s} })
+	w.drain(f.ctx, "test")
+	if !paused {
+		t.Fatal("nothing was published")
+	}
+	if _, err := s.Backend.Stat(f.ctx, key); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("the unrecorded object stayed", err)
 	}
 }
 
