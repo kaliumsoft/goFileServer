@@ -247,7 +247,7 @@ From reading the code:
 - **Quota:** uploads during a copy can overshoot. Trash and versions are not counted.
 - **Group folders and mounts:** deleting one keeps its files on disk. A mount path edit creates a new storage, so shares and trash of the old path stop working. A single-mount rescan runs inside the request; use the CLI for big buckets. No CLI `mount add`. Mount secrets cannot be edited in place.
 - **Mirrors:** two names swapped at one path fail the job; `.staging` keeps leftovers of failed jobs; emptied folders stay; on S3 a rename is a copy plus a delete. Mirror health on the admin page can be one reload old.
-- **Hashes:** files added outside ncclone, copied on the server or stored before migration 033 have no SHA-256 until rewritten or scanned with `ncclone scan`.
+- **Hashes:** files added outside ncclone, copied on the server or stored before migration 033 have no SHA-256 until rewritten or scanned with `ncclone scan` (`-v` lists files, `-P` shows progress).
 - **Shares** created before migration 005 are not capped to their parent's expiry.
 - **Activity and notifications:** no events for expiry edits, rescans or outside changes; notifications cover shares only, no email or push.
 - **Jobs:** forgotten at restart. **Zip:** 10000 entries and 8 GiB per request. **Thumbnails:** no cache size cap; no WebP, HEIC or SVG. **Favorites:** not exposed over DAV.
@@ -298,6 +298,7 @@ NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" g
 - Later: persistent jobs, parallel S3 copies, worker settings, job metrics.
 
 ## Conventions
+- A running server holds `data/.ncclone-lock` shared; `scan` and `mount rescan` take it exclusively and refuse to start next to it. It does not cover servers on other hosts that share a database.
 - Mounts marked SLM-only are hidden from non-admins; SLM mirror policies can target only those.
 - Paths are slash-separated and relative, `""` is the root. `.ncc/` is reserved in each storage for tmp, versions and trash.
 - Every write gives the item and all its ancestors new ETags (`files.bump`).
