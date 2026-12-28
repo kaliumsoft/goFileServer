@@ -198,3 +198,109 @@ func TestMirrorFollowsFileIdentity(t *testing.T) {
 		}
 	}
 }
+
+// TestTrashMoveReDelete: a deleted file restored and re-deleted must re-queue
+// the trash-move job. A 'done' trash-move job must not block re-enqueue, or the
+// mirror copy stays at its original location and is never purged.
+func TestTrashMoveReDelete(t *testing.T) {
+	f := newMirrorFixture(t)
+	f.put(t, "keep", "keep", 10)
+	f.put(t, "a.txt", "data", 10)
+	p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", DestinationID: f.destA, TrashDays: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runMirror(t, p); err != nil {
+		t.Fatal(err)
+	}
+	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
+	b, err := f.fs.Backend(f.ctx, f.destA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	label := fmt.Sprintf("storage-%d", f.source)
+
+	var generation int64
+	if err := f.d.QueryRow(f.ctx, "SELECT id FROM slm_generations WHERE source_path='a.txt'").Scan(&generation); err != nil {
+		t.Fatal(err)
+	}
+	var owner int64
+	if err := f.d.QueryRow(f.ctx, "INSERT INTO users(username,display_name,password_hash,created_at) VALUES ('u','u','',0) RETURNING id").Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+
+	copyCount := func(key string) int {
+		var n int
+		if err := f.d.QueryRow(f.ctx, "SELECT COUNT(*) FROM slm_copies WHERE generation_id=? AND object_key=?", generation, key).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	existsObj := func(key string) bool {
+		ok, err := exists(f.ctx, b, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+
+	// First delete: copy moves to .trash/ via the trash-move job.
+	e, err := f.fs.Get(f.ctx, f.source, "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trashed, err := f.fs.Trash(f.ctx, e, owner, "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.followSources(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	drainJobs(t, f.ctx, w)
+	trashedKey := fmt.Sprintf(".trash/%s/a.txt.%d", label, generation)
+	if n := copyCount(trashedKey); n != 1 {
+		t.Fatalf("after first delete: %d copies at %s, want 1", n, trashedKey)
+	}
+	if !existsObj(trashedKey) {
+		t.Fatalf("object missing at %s", trashedKey)
+	}
+
+	// Restore: copy comes back from .trash/ to the original location.
+	if _, err := f.fs.RestoreItem(f.ctx, owner, trashed); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.followSources(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	drainJobs(t, f.ctx, w)
+	origKey := fmt.Sprintf("%s/a.txt", label)
+	if n := copyCount(origKey); n != 1 {
+		t.Fatalf("after restore: %d copies at %s, want 1", n, origKey)
+	}
+	if !existsObj(origKey) {
+		t.Fatalf("object missing at %s", origKey)
+	}
+	if n := copyCount(trashedKey); n != 0 {
+		t.Fatalf("after restore: %d copies still at %s, want 0", n, trashedKey)
+	}
+
+	// Re-delete: copy must move to .trash/ again. The old 'done' trash-move job
+	// must not block re-enqueue.
+	e2, err := f.fs.Get(f.ctx, f.source, "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.fs.Trash(f.ctx, e2, owner, "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.followSources(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	drainJobs(t, f.ctx, w)
+	if n := copyCount(trashedKey); n != 1 {
+		t.Fatalf("after re-delete: %d copies at %s, want 1", n, trashedKey)
+	}
+	if n := copyCount(origKey); n != 0 {
+		t.Fatalf("after re-delete: %d copies still at %s, want 0", n, origKey)
+	}
+}
