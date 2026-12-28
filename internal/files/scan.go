@@ -27,7 +27,7 @@ func (s *Service) Scan(ctx context.Context, sid int64, p string, report func(p, 
 		if err != nil {
 			return st, err
 		}
-		if err := s.reconcile(ctx, parent); err != nil {
+		if err := s.reconcile(ctx, parent, true); err != nil {
 			return st, err
 		}
 	}
@@ -40,7 +40,7 @@ func (s *Service) Scan(ctx context.Context, sid int64, p string, report func(p, 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := s.reconcile(ctx, dir); err != nil {
+		if err := s.reconcile(ctx, dir, true); err != nil {
 			st.Failed++
 			report(dir.Path, err.Error())
 			return nil

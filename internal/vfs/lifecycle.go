@@ -99,7 +99,7 @@ func canPurge(u *users.User, t *files.TrashEntry, roots []root) bool {
 // sharer's storage) what they deleted themselves.
 func canRestore(u *users.User, t *files.TrashEntry, roots []root) bool {
 	return canPurge(u, t, roots) || t.OwnerID == u.ID && slices.ContainsFunc(roots, func(r root) bool {
-		return strings.HasPrefix(r.key, "s") && r.sid == t.StorageID && r.permissions&Delete != 0
+		return strings.HasPrefix(r.key, "s") && r.sid == t.StorageID && r.permissions&Delete != 0 && beneath(t.OriginalPath, r.physical)
 	})
 }
 
@@ -162,6 +162,11 @@ func (s *Service) RestoreTrash(ctx context.Context, u *users.User, trashID int64
 	if !canRestore(u, t, roots) {
 		return nil, files.ErrNotExist
 	}
+	_, release, err := s.holdWrite(ctx, t.StorageID, 0, t.Size)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	e, err := s.Files.RestoreItem(ctx, u.ID, t)
 	if err == nil {
 		s.note(ctx, u, "restored", trashPath(u, t), &Node{Entry: e})
@@ -239,6 +244,11 @@ func (s *Service) RestoreVersion(ctx context.Context, u *users.User, p string, v
 	}
 	for _, v := range vs {
 		if v.ID == versionID {
+			_, release, err := s.holdWrite(ctx, n.Entry.StorageID, n.Entry.Size, v.Size)
+			if err != nil {
+				return err
+			}
+			defer release()
 			if _, err = s.Files.RestoreVersion(ctx, n.Entry.ID, versionID); err == nil {
 				s.note(ctx, u, "restored an older version of", p, n)
 			}
