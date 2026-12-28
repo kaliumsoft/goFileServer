@@ -186,6 +186,8 @@ func versionReply(w http.ResponseWriter, err error) {
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, vfs.ErrQuota):
+		http.Error(w, "quota exceeded", http.StatusInsufficientStorage)
 	case errors.Is(err, vfs.ErrForbidden):
 		http.Error(w, "you are not allowed to do that", http.StatusForbidden)
 	case errors.Is(err, files.ErrNotExist) || errors.Is(err, files.ErrIsDir):
