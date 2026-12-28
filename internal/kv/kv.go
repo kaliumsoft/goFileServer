@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
+	"sync"
 	"time"
 
 	"ncclone/internal/db"
@@ -23,23 +24,54 @@ type backend interface {
 	sweep(ctx context.Context) error
 }
 
-type Store struct{ b backend }
+type Store struct {
+	mu sync.RWMutex // held across each call, so the move to Redis loses no write
+	b  backend
+}
 
-func New(d *db.DB) *Store { return &Store{&dbStore{d}} }
+func New(d *db.DB) *Store { return &Store{b: &dbStore{d}} }
+
+// use locks the current backend until the returned func is called.
+func (s *Store) use() (backend, func()) {
+	s.mu.RLock()
+	return s.b, s.mu.RUnlock
+}
 
 func (s *Store) Set(ctx context.Context, k, v string, ttl time.Duration) error {
-	return s.b.set(ctx, k, v, ttl)
+	b, done := s.use()
+	defer done()
+	return b.set(ctx, k, v, ttl)
 }
-func (s *Store) Get(ctx context.Context, k string) (string, error) { return s.b.get(ctx, k) }
-func (s *Store) Delete(ctx context.Context, k string) error        { return s.b.delete(ctx, k) }
 
-func (s *Store) Take(ctx context.Context, k string) (string, error) { return s.b.take(ctx, k) }
+func (s *Store) Get(ctx context.Context, k string) (string, error) {
+	b, done := s.use()
+	defer done()
+	return b.get(ctx, k)
+}
+
+func (s *Store) Delete(ctx context.Context, k string) error {
+	b, done := s.use()
+	defer done()
+	return b.delete(ctx, k)
+}
+
+func (s *Store) Take(ctx context.Context, k string) (string, error) {
+	b, done := s.use()
+	defer done()
+	return b.take(ctx, k)
+}
 
 func (s *Store) Incr(ctx context.Context, k string, ttl time.Duration) (int, error) {
-	return s.b.incr(ctx, k, ttl)
+	b, done := s.use()
+	defer done()
+	return b.incr(ctx, k, ttl)
 }
 
-func (s *Store) Sweep(ctx context.Context) error { return s.b.sweep(ctx) }
+func (s *Store) Sweep(ctx context.Context) error {
+	b, done := s.use()
+	defer done()
+	return b.sweep(ctx)
+}
 
 type dbStore struct{ db *db.DB }
 
