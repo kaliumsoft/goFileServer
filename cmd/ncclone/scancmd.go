@@ -15,10 +15,15 @@ import (
 	"ncclone/internal/vfs"
 )
 
-const scanUsage = `usage: ncclone [-config file] scan [-user NAME | -mount NAME|ID | -storage ID] [-path PATH] [--verbose] [--progress]
---verbose prints each file path. --progress prints the current file number at most once per second per storage.
+const scanUsage = `usage: ncclone [-config file] scan [-u NAME | -m NAME|ID | -s ID] [-p PATH] [-v] [-P]
+  -u, --user NAME      one user's home
+  -m, --mount NAME|ID  one mount
+  -s, --storage ID     one storage
+  -p, --path PATH      one file or folder inside the chosen one
+  -v, --verbose        print each file path
+  -P, --progress       print the current file number at most once per second per storage
 Reads every file of one user's home, one mount (name or id from mount list), one storage, or all of them
-(mirror destinations excluded). -path limits it to one file or folder inside the chosen one. It picks up files
+(mirror destinations excluded). It picks up files
 added, changed or removed directly on disk or in the bucket, and records each file's SHA-256.
 A file that no longer matches its recorded hash is listed and left untouched.
 Like mount rescan, run it while the server is stopped: this process does not share the server's file locks.`
@@ -26,31 +31,46 @@ Like mount rescan, run it while the server is stopped: this process does not sha
 func scanCmd(cfgPath string, args []string, out io.Writer) error {
 	f := flag.NewFlagSet("scan", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	user := f.String("user", "", "")
-	storageID := f.Int64("storage", 0, "")
-	mount := f.String("mount", "", "")
-	sub := f.String("path", "", "")
-	verbose := f.Bool("verbose", false, "")
-	progress := f.Bool("progress", false, "")
+	var user, mount, sub string
+	var storageID int64
+	var verbose, progress bool
+	for _, n := range []string{"u", "user"} {
+		f.StringVar(&user, n, "", "")
+	}
+	for _, n := range []string{"s", "storage"} {
+		f.Int64Var(&storageID, n, 0, "")
+	}
+	for _, n := range []string{"m", "mount"} {
+		f.StringVar(&mount, n, "", "")
+	}
+	for _, n := range []string{"p", "path"} {
+		f.StringVar(&sub, n, "", "")
+	}
+	for _, n := range []string{"v", "verbose"} {
+		f.BoolVar(&verbose, n, false, "")
+	}
+	for _, n := range []string{"P", "progress"} {
+		f.BoolVar(&progress, n, false, "")
+	}
 	err := f.Parse(args)
 	chosen := 0
-	for _, set := range []bool{*user != "", *mount != "", *storageID != 0} {
+	for _, set := range []bool{user != "", mount != "", storageID != 0} {
 		if set {
 			chosen++
 		}
 	}
-	if err != nil || f.NArg() != 0 || chosen > 1 || *sub != "" && chosen == 0 {
+	if err != nil || f.NArg() != 0 || chosen > 1 || sub != "" && chosen == 0 {
 		return errors.New(scanUsage)
 	}
 	return offline(cfgPath, func(ctx context.Context, us *users.Service, vs *vfs.Service) error {
-		id := *storageID
-		if *mount != "" {
+		id := storageID
+		if mount != "" {
 			var err error
-			if id, err = mountStorage(ctx, vs, *mount); err != nil {
+			if id, err = mountStorage(ctx, vs, mount); err != nil {
 				return err
 			}
 		}
-		return scanRun(ctx, us, vs, *user, id, *sub, *verbose, *progress, out)
+		return scanRun(ctx, us, vs, user, id, sub, verbose, progress, out)
 	})
 }
 

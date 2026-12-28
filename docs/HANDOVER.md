@@ -303,7 +303,7 @@ NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" g
 - Later: persistent jobs, parallel S3 copies, worker settings, job metrics.
 
 ## Conventions
-- Mounts marked SLM-only are hidden from non-admins, and search skips them for everyone; SLM mirror policies can target only those.
+- Mounts marked SLM-only are hidden from every user, admins included; SLM mirror policies can target only those.
 - Paths are slash-separated and relative, `""` is the root. `.ncc/` is reserved in each storage for tmp, versions and trash.
 - Every write gives the item and all its ancestors new ETags (`files.bump`).
 - Known limits are marked `// shortcut: <limit>, <when to upgrade>`.
