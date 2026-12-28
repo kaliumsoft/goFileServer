@@ -288,16 +288,35 @@ func (h *Handler) linkPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unavailable", http.StatusInternalServerError)
 		return
 	}
+	// A link to a big folder must not render every item: the page is public and can be retried freely.
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	nodes := make([]*vfs.Node, 0, len(kids))
+	for i := range kids {
+		nodes = append(nodes, &vfs.Node{Entry: kids[i]})
+	}
+	pageNodes, total, pages := listing(nodes, "", "name", false, page)
+	page = min(max(page, 1), pages)
 	type item struct {
 		Name, URL, Size string
 		IsDir           bool
 	}
-	items := make([]item, 0, len(kids))
+	items := make([]item, 0, len(pageNodes))
 	base := h.basePath() + "/s/" + token
-	for _, k := range kids {
-		items = append(items, item{Name: k.Name, URL: base + "/" + escapePath(path.Join(rel, k.Name)), Size: sizeText(k.Size), IsDir: k.IsDir})
+	for _, k := range pageNodes {
+		items = append(items, item{Name: k.Entry.Name, URL: base + "/" + escapePath(path.Join(rel, k.Entry.Name)), Size: sizeText(k.Entry.Size), IsDir: k.Entry.IsDir})
 	}
-	h.render(w, http.StatusOK, "link.html", map[string]any{"Title": sh.Name, "Items": items})
+	data := map[string]any{"Title": sh.Name, "Items": items, "Total": total}
+	addPager(data, page, pages, func(n int) string {
+		u := base
+		if rel != "" {
+			u += "/" + escapePath(rel)
+		}
+		if n > 1 {
+			u += "?page=" + strconv.Itoa(n)
+		}
+		return u
+	})
+	h.render(w, http.StatusOK, "link.html", data)
 }
 
 func (h *Handler) linkUnlock(w http.ResponseWriter, r *http.Request) {
