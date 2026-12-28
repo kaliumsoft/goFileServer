@@ -113,3 +113,33 @@ func TestMultipartDoesNotReuseOrphanParts(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPartSizeFitsPartLimit(t *testing.T) {
+	const limit = multipartPartSize * maxMultipartParts // 156.25 GiB
+	for size, want := range map[int64]int64{
+		1: 16 << 20, 16 << 20: 16 << 20, limit: 16 << 20, limit + 1: 17 << 20, 1 << 40: 105 << 20, 5 << 40: 525 << 20,
+	} {
+		got := partSizeFor(size)
+		if parts := (size + got - 1) / got; got != want || parts > maxMultipartParts {
+			t.Errorf("%d bytes: %d parts of %d, want parts of %d", size, parts, got, want)
+		}
+	}
+}
+
+// An upload that an older version began with parts too small for the file would fail at part 10,001 on every retry.
+func TestMultipartRestartsUploadWithTooSmallParts(t *testing.T) {
+	f := newMirrorFixture(t)
+	w, job := savedUpload(t, f)
+	size := multipartPartSize*maxMultipartParts + 1
+	// The source is far shorter than size, so the copy stops at its first part.
+	if _, err := w.copyMultipart(f.ctx, job, "k", bytes.NewReader(multipartData), &forgetfulS3{uploads: map[string]map[int]bool{}}, size); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal(err)
+	}
+	upload, err := w.Queue.Upload(f.ctx, job.ID)
+	if err != nil || upload.UploadID == "gone" || upload.PartSize != partSizeFor(size) {
+		t.Fatal(upload, err)
+	}
+	if parts, err := w.Queue.Parts(f.ctx, job.ID); err != nil || len(parts) != 0 {
+		t.Fatal("parts of the old upload kept", parts, err)
+	}
+}
