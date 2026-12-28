@@ -375,13 +375,21 @@ func (w Worker) run(ctx context.Context, h *held, batch *copyBatch) error {
 		return err
 	}
 	defer h.release()
-	if job.Action != "delete" && job.Action != "break" {
+	switch job.Action {
+	case "delete", "break", "trash-purge", "trash-move":
+	default:
 		err := fmt.Errorf("unsupported SLM action %q", job.Action)
 		slmJobs.Add(ctx, 1, metric.WithAttributes(attribute.String("action", job.Action), attribute.String("result", "failed")))
 		h.release()
 		return w.failJob(ctx, job, retryAt(job), err)
 	}
-	err := w.delete(trace.ContextWithSpan(h.ctx, span), job)
+	var err error
+	switch job.Action {
+	case "trash-move":
+		err = w.trashMove(trace.ContextWithSpan(h.ctx, span), job)
+	default:
+		err = w.delete(trace.ContextWithSpan(h.ctx, span), job)
+	}
 	h.release()
 	if err != nil {
 		if lost(h.ctx, job) {
@@ -398,7 +406,10 @@ func (w Worker) run(ctx context.Context, h *held, batch *copyBatch) error {
 	if job.Action == "break" {
 		return nil
 	}
-	return FinishMirrorDeletion(ctx, w.Queue.DB, job.PolicyID)
+	if job.Action == "delete" {
+		return FinishMirrorDeletion(ctx, w.Queue.DB, job.PolicyID)
+	}
+	return nil
 }
 
 func (w Worker) delete(ctx context.Context, job *Job) error {
@@ -406,14 +417,48 @@ func (w Worker) delete(ctx context.Context, job *Job) error {
 	if err != nil {
 		return err
 	}
-	if err := w.keepLastCopy(ctx, b, job); err != nil {
-		return err
+	// trash-purge removes replicas of already-deleted source files; keepLastCopy would wrongly block it.
+	if job.Action != "trash-purge" {
+		if err := w.keepLastCopy(ctx, b, job); err != nil {
+			return err
+		}
 	}
 	if err := b.Remove(ctx, job.ObjectKey); err != nil {
 		return err
 	}
 	_, err = w.Queue.DB.Exec(ctx, `DELETE FROM slm_copies WHERE storage_id = ? AND object_key = ?`, job.DestinationID, job.ObjectKey)
 	return err
+}
+
+// trashMove moves replica c to .trash/ on its destination. Called by the trash-move job handler.
+// The object key in the job is the current location; the destination path (.trash/...)
+// is stored in checkpoint. It holds moveMu like delete because it renames an object.
+func (w Worker) trashMove(ctx context.Context, job *Job) error {
+	dst, err := w.Files.Backend(ctx, job.DestinationID)
+	if err != nil {
+		return err
+	}
+	moveMu.Lock()
+	defer moveMu.Unlock()
+	// Sanity: the object should still be at its original location (not already moved).
+	present, err := exists(ctx, dst, job.ObjectKey)
+	if err != nil {
+		return err
+	}
+	if !present {
+		return nil // already moved by an earlier run
+	}
+	if err := moveObject(ctx, w.Queue.DB, dst, job.ObjectKey, job.Checkpoint, func(tx *db.Tx) error {
+		if err := repoint(ctx, tx, mirrored{generation: job.GenerationID, dst: job.DestinationID, key: job.ObjectKey}, job.Checkpoint); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "UPDATE slm_copies SET deleted_at=? WHERE generation_id=? AND storage_id=? AND object_key=? AND role='replica'",
+			time.Now().Unix(), job.GenerationID, job.DestinationID, job.Checkpoint)
+		return err
+	}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // keepLastCopy returns an error, which delays the job, when its replica may be the last good copy of a file.
