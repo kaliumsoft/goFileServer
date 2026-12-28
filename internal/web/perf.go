@@ -128,6 +128,10 @@ type perfData struct {
 	Uptime, Remaining              string
 	Pending, Running, Done, Failed int64
 	Superseded                     int64 // failed jobs that need no action, not counted in Failed
+	TrashWaiting                   int64 // mirror copies waiting to be moved to .trash/ (source deleted, still at destination)
+	TrashInTrash                   int64 // mirror copies in .trash/ waiting to be purged
+	TrashDue                       int64 // mirror copies past retention waiting to be purged
+	TrashMovedLastHour             int64 // mirror copies moved to .trash/ in the last hour
 	Rates                          []perfRate
 	Active, Errors                 []perfJob
 }
@@ -196,6 +200,59 @@ func (h *Handler) perfStats(ctx context.Context) (*perfData, error) {
 		}
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Mirror trash progress: copies whose source was deleted but whose replica still sits at
+	// its original destination key, copies already moved to .trash/ waiting to be purged, and
+	// copies past their retention that the purge pass has not removed yet. These are handled by
+	// the follower goroutine, not by slm_jobs, so they are invisible in the Pending count.
+	var trashWaiting, trashInTrash int64
+	if err := base.QueryRow(ctx, `SELECT COUNT(*) FROM slm_copies c
+		JOIN slm_generations g ON g.id=c.generation_id
+		WHERE c.deleted_at=0 AND g.source_storage_id IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM filecache f
+			WHERE f.storage_id=g.source_storage_id AND f.path=g.source_path)`).Scan(&trashWaiting); err != nil {
+		return nil, err
+	}
+	if err := base.QueryRow(ctx, `SELECT COUNT(*) FROM slm_copies c
+		JOIN slm_generations g ON g.id=c.generation_id
+		WHERE c.deleted_at>0 AND g.source_storage_id IS NOT NULL`).Scan(&trashInTrash); err != nil {
+		return nil, err
+	}
+	d.TrashWaiting = trashWaiting
+	d.TrashInTrash = trashInTrash
+	// Copies past their retention: deleted_at + trash_days (days) has passed. time_scale=1
+	// on production, so one policy day is 86400 seconds.
+	now := time.Now().Unix()
+	trashRows, err := base.Query(ctx, `SELECT c.deleted_at, p.trash_days FROM slm_copies c
+		JOIN slm_generations g ON g.id=c.generation_id
+		JOIN slm_jobs j ON j.generation_id=c.generation_id AND j.destination_id=c.storage_id AND j.object_key=c.object_key AND j.action='copy'
+		JOIN slm_policy_destinations d ON d.policy_id=j.policy_id AND d.storage_id=c.storage_id AND d.prefix=j.destination_prefix
+		JOIN slm_policies p ON p.id=j.policy_id
+		WHERE c.deleted_at>0 AND g.source_storage_id IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	var trashDue int64
+	for trashRows.Next() {
+		var deletedAt, trashDays int64
+		if err := trashRows.Scan(&deletedAt, &trashDays); err != nil {
+			trashRows.Close()
+			return nil, err
+		}
+		if deletedAt <= now-trashDays*86400 {
+			trashDue++
+		}
+	}
+	trashRows.Close()
+	if err := trashRows.Err(); err != nil {
+		return nil, err
+	}
+	d.TrashDue = trashDue
+	// How many copies were moved to .trash/ in the last hour: progress of the follower.
+	if err := base.QueryRow(ctx, `SELECT COUNT(*) FROM slm_copies c
+		JOIN slm_generations g ON g.id=c.generation_id
+		WHERE c.deleted_at>? AND g.source_storage_id IS NOT NULL`, now-3600).Scan(&d.TrashMovedLastHour); err != nil {
 		return nil, err
 	}
 	var toCopy int64

@@ -681,9 +681,6 @@ func (s *Service) spoolLimit(ctx context.Context, u *users.User, p string, size 
 	if remaining >= 0 && size > remaining {
 		return 0, 0, ErrQuota
 	}
-	if remaining < -1 {
-		return 0, 0, ErrQuota
-	}
 	return remaining, par.Entry.StorageID, nil
 }
 
