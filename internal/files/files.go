@@ -724,7 +724,7 @@ func (s *Service) RetrySkipped(ctx context.Context) {
 			slog.WarnContext(ctx, "retry unreadable folder", "path", r.path, "err", err)
 			continue
 		}
-		if err := s.reconcile(ctx, e); err != nil {
+		if err := s.reconcile(ctx, e, false); err != nil {
 			continue // still unreadable
 		}
 		if e.StorageMTime == unreadFolder {
@@ -818,7 +818,7 @@ func (s *Service) retryMirror(ctx context.Context) {
 
 // Children lists a folder after reconciling the cache with the backend.
 func (s *Service) Children(ctx context.Context, dir *Entry) ([]*Entry, error) {
-	if err := s.reconcile(ctx, dir); err != nil {
+	if err := s.reconcile(ctx, dir, false); err != nil {
 		return nil, err
 	}
 	return s.CachedChildren(ctx, dir)
@@ -878,10 +878,12 @@ func (s *Service) Rescan(ctx context.Context, sid int64, progress ...func(dir st
 }
 
 // Reconcile syncs one folder's cache with its backend without listing the children back.
-func (s *Service) Reconcile(ctx context.Context, dir *Entry) error { return s.reconcile(ctx, dir) }
+func (s *Service) Reconcile(ctx context.Context, dir *Entry) error {
+	return s.reconcile(ctx, dir, false)
+}
 
 // reconcile applies changes made to the backend behind our back (files dropped in, edited or removed).
-func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
+func (s *Service) reconcile(ctx context.Context, dir *Entry, preserveHash bool) error {
 	be, err := s.Backend(ctx, dir.StorageID)
 	if err != nil {
 		return err
@@ -993,9 +995,13 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 			if err := tx.QueryRow(ctx, `SELECT sha256 FROM filecache WHERE id = ?`, c.ID).Scan(&prev); err != nil {
 				return err
 			}
+			sum := ""
+			if preserveHash { // Integrity scans must compare against the hash from before the disk changed.
+				sum = prev
+			}
 			etag := newETag()
-			if _, err := tx.Exec(ctx, `UPDATE filecache SET size = ?, mtime = ?, storage_mtime = ?, etag = ?, checksum = '', sha256 = '' WHERE id = ?`,
-				i.Size, mt, mt, etag, c.ID); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE filecache SET size = ?, mtime = ?, storage_mtime = ?, etag = ?, checksum = '', sha256 = ? WHERE id = ?`,
+				i.Size, mt, mt, etag, sum, c.ID); err != nil {
 				return err
 			}
 			if err := forgetTiered(ctx, tx, dir.StorageID, p); err != nil {
@@ -1021,7 +1027,7 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry) error {
 		}
 		return bump(ctx, tx, dir.StorageID, dir.Path, delta)
 	})
-	if err != nil || len(changedFiles) == 0 || !hashChanges(ctx) {
+	if err != nil || len(changedFiles) == 0 || preserveHash || !hashChanges(ctx) {
 		return err
 	}
 	s.hashChanged(ctx, be, dir.StorageID, changedFiles)
