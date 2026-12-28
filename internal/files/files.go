@@ -609,6 +609,11 @@ func (s *Service) Get(ctx context.Context, sid int64, p string) (*Entry, error) 
 		if err != nil {
 			return nil, err
 		}
+		if info.MTime.Unix() <= 0 {
+			if err := s.dateFolders(ctx, sid); err != nil {
+				return nil, err
+			}
+		}
 		return row(ctx, s.DB, sid, p)
 	}
 	parent, err := s.Get(ctx, sid, parentOf(p))
@@ -877,13 +882,31 @@ func (s *Service) Rescan(ctx context.Context, sid int64, progress ...func(dir st
 	return n, nil
 }
 
+// CreateRoot records a new storage's root, inside the caller's transaction. Its date is when the storage was added.
+func (s *Service) CreateRoot(ctx context.Context, tx *db.Tx, sid int64) error {
+	_, err := tx.Exec(ctx, `INSERT INTO filecache (storage_id, path, parent_id, name, is_dir, size, mtime, storage_mtime, etag)
+		VALUES (?, '', NULL, '', TRUE, 0, ?, 0, ?)`, sid, time.Now().Unix(), newETag())
+	return err
+}
+
+// dateFolders replaces missing folder dates, which object stores do not have, with the date of the storage's root:
+// when the mount was added, or for an older mount when it was first read after this existed.
+func (s *Service) dateFolders(ctx context.Context, sid int64) error {
+	if _, err := s.DB.Exec(ctx, `UPDATE filecache SET mtime = ? WHERE storage_id = ? AND path = '' AND mtime <= 0`, time.Now().Unix(), sid); err != nil {
+		return err
+	}
+	_, err := s.DB.Exec(ctx, `UPDATE filecache SET mtime = (SELECT r.mtime FROM filecache r WHERE r.storage_id = ? AND r.path = '')
+		WHERE storage_id = ? AND is_dir AND mtime <= 0`, sid, sid)
+	return err
+}
+
 // Reconcile syncs one folder's cache with its backend without listing the children back.
 func (s *Service) Reconcile(ctx context.Context, dir *Entry) error {
 	return s.reconcile(ctx, dir, false)
 }
 
 // reconcile applies changes made to the backend behind our back (files dropped in, edited or removed).
-func (s *Service) reconcile(ctx context.Context, dir *Entry, preserveHash bool) error {
+func (s *Service) reconcile(ctx context.Context, dir *Entry, preserveHash bool) (err error) {
 	be, err := s.Backend(ctx, dir.StorageID)
 	if err != nil {
 		return err
@@ -914,11 +937,18 @@ func (s *Service) reconcile(ctx context.Context, dir *Entry, preserveHash bool) 
 	var changedFiles []changedFile
 	var skipped []string
 	seen := map[string]bool{}
+	undated := dir.MTime <= 0
+	defer func() {
+		if err == nil && undated {
+			err = s.dateFolders(ctx, dir.StorageID)
+		}
+	}()
 	isDir := map[string]bool{} // one pass over the listing, not a scan per cached child
 	for _, i := range list {
 		seen[i.Name] = true
 		isDir[i.Name] = i.IsDir
 		c := cached[i.Name]
+		undated = undated || i.IsDir && i.MTime.Unix() <= 0 && (c == nil || c.MTime <= 0)
 		switch {
 		case c == nil || c.IsDir != i.IsDir:
 			t, err := walkChild(ctx, be, path.Join(dir.Path, i.Name), i, &skipped)
