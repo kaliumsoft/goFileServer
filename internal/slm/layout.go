@@ -277,7 +277,11 @@ func publish(ctx context.Context, d *db.DB, job *Job, dst storage.Backend, writt
 				return errors.Join(err, qerr)
 			}
 			if !used && !takenOver(ctx, d, job) {
-				err = errors.Join(err, dst.Remove(ctx, final))
+				remove := dst.Remove // recursive, so only for local storage, where nothing can lie below a file
+				if o, ok := dst.(storage.ObjectRemover); ok {
+					remove = o.RemoveObject
+				}
+				err = errors.Join(err, remove(ctx, final))
 			}
 		}
 		return err
