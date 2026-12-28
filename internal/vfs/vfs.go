@@ -1001,6 +1001,9 @@ func (s *Service) transfer(ctx context.Context, u *users.User, src, dst string, 
 		return nil, false, err
 	}
 	got, err := s.stat(ctx, u, dst)
+	if err == nil && (!move || takeOut) {
+		err = s.copyProps(ctx, n.Entry, got.Entry)
+	}
 	return got, created && replaced == nil, err
 }
 

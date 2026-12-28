@@ -91,6 +91,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The lock tokens this request presents travel with its context, so the vfs writes below honour them.
 	r = r.WithContext(vfs.WithHeldLocks(r.Context(), heldTokens(r)))
 	u := auth.From(r.Context()).User
+	if r.Header.Get("If") != "" && !h.ifHolds(r, u) {
+		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, uploadsPrefix) {
 		h.uploads(w, r, u)
 		return
@@ -112,9 +116,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodOptions:
 		w.Header().Set("DAV", "1, 2, 3")
 		w.Header().Set("MS-Author-Via", "DAV")
-		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, MKCOL, MOVE, COPY, LOCK, UNLOCK")
+		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, COPY, LOCK, UNLOCK")
 	case "PROPFIND":
 		h.propfind(w, r, u, t)
+	case "PROPPATCH":
+		if h.writable(w, r, u, t.path) {
+			h.proppatch(w, r, u, t)
+		}
 	case http.MethodGet, http.MethodHead:
 		h.get(w, r, u, t)
 	case "LOCK":
@@ -329,10 +337,15 @@ func (h *Handler) moveCopy(w http.ResponseWriter, r *http.Request, u *users.User
 		http.Error(w, "bad destination", http.StatusBadRequest)
 		return
 	}
-	if h.lookup(w, r, u, t.path) == nil {
+	src := h.lookup(w, r, u, t.path)
+	if src == nil {
 		return
 	}
 	overwrite := !strings.EqualFold(r.Header.Get("Overwrite"), "F")
+	if r.Method == "COPY" && src.Entry.IsDir && r.Header.Get("Depth") == "0" {
+		h.copyFolderOnly(w, r, u, t.path, dst, overwrite)
+		return
+	}
 	op := h.FS.Move
 	if r.Method == "COPY" {
 		op = h.FS.Copy
@@ -348,6 +361,38 @@ func (h *Handler) moveCopy(w http.ResponseWriter, r *http.Request, u *users.User
 	} else {
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// copyFolderOnly is COPY of a folder with Depth 0: the folder without its members.
+// shortcut: a replaced destination goes to the trash before the folder is made, not in one step.
+func (h *Handler) copyFolderOnly(w http.ResponseWriter, r *http.Request, u *users.User, src, dst string, overwrite bool) {
+	if dst == src || strings.HasPrefix(src, dst+"/") {
+		http.Error(w, "source and destination overlap", http.StatusForbidden)
+		return
+	}
+	status := http.StatusCreated
+	switch _, err := h.FS.Stat(r.Context(), u, dst); {
+	case err == nil:
+		if !overwrite {
+			http.Error(w, "destination exists", http.StatusPreconditionFailed)
+			return
+		}
+		if err := h.FS.Delete(r.Context(), u, dst, vfs.Conditions{}); err != nil {
+			fail(w, r, err)
+			return
+		}
+		status = http.StatusNoContent
+	case !errors.Is(err, files.ErrNotExist):
+		fail(w, r, err)
+		return
+	}
+	n, err := h.FS.Mkdir(r.Context(), u, dst)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	h.fileHeaders(w, n.Entry)
+	w.WriteHeader(status)
 }
 
 // SafeDownload sets download headers so an uploaded .html/.svg can never run script on our origin

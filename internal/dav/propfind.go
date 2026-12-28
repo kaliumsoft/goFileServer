@@ -30,6 +30,9 @@ const maxPropNames = 256
 
 var errTooManyProps = errors.New("too many properties requested")
 
+// propNamesOnly stands for a <propname/> request: names without values.
+var propNamesOnly = xml.Name{Local: "propname", Space: "\x00"}
+
 // parsePropfind returns the requested property names (without duplicates); nil means allprop.
 func parsePropfind(body io.Reader) ([]xml.Name, error) {
 	dec := xml.NewDecoder(body)
@@ -58,8 +61,10 @@ func parsePropfind(body io.Reader) ([]xml.Name, error) {
 				}
 			case t.Name.Space == nsDAV && t.Name.Local == "prop" && propDepth < 0:
 				propDepth = depth
-			case t.Name.Space == nsDAV && (t.Name.Local == "allprop" || t.Name.Local == "propname"):
+			case t.Name.Space == nsDAV && t.Name.Local == "allprop":
 				return nil, nil
+			case t.Name.Space == nsDAV && t.Name.Local == "propname":
+				return []xml.Name{propNamesOnly}, nil
 			}
 		case xml.EndElement:
 			depth--
@@ -124,7 +129,16 @@ func elem(n xml.Name, inner string) string {
 		}
 		return "<" + pre + ":" + n.Local + ">" + inner + "</" + pre + ":" + n.Local + ">"
 	}
-	return `<x:` + n.Local + ` xmlns:x="` + escape(n.Space) + `"/>` // only used for unknown (404) props
+	if n.Space == "" { // a prefix cannot be bound to no namespace
+		if inner == "" {
+			return "<" + n.Local + "/>"
+		}
+		return "<" + n.Local + ">" + inner + "</" + n.Local + ">"
+	}
+	if inner == "" {
+		return `<x:` + n.Local + ` xmlns:x="` + escape(n.Space) + `"/>`
+	}
+	return `<x:` + n.Local + ` xmlns:x="` + escape(n.Space) + `">` + inner + `</x:` + n.Local + `>`
 }
 
 // multistatusFlush is how much XML is buffered before it is written: a large folder is streamed, not built in memory.
@@ -149,8 +163,11 @@ func newMultistatus(w http.ResponseWriter) *multistatus {
 func (m *multistatus) add(href string, have []prop, want []xml.Name) {
 	m.b.WriteString("<d:response><d:href>" + escape(href) + "</d:href>")
 	var ok, missing strings.Builder
-	if want == nil {
+	if want == nil || len(want) == 1 && want[0] == propNamesOnly {
 		for _, p := range have {
+			if want != nil {
+				p.inner = ""
+			}
 			ok.WriteString(elem(p.name, p.inner))
 		}
 	} else {
@@ -216,7 +233,9 @@ func depth(w http.ResponseWriter, r *http.Request) (int, bool) {
 	case "1", "":
 		return 1, true
 	}
-	http.Error(w, "Depth: infinity is not supported", http.StatusForbidden)
+	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	w.WriteHeader(http.StatusForbidden)
+	io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><d:error xmlns:d="DAV:"><d:propfind-finite-depth/></d:error>`)
 	return 0, false
 }
 
@@ -292,10 +311,38 @@ func (h *Handler) propfind(w http.ResponseWriter, r *http.Request, u *users.User
 	if room >= 0 {
 		quota = strconv.FormatInt(room, 10)
 	}
-	m := newMultistatus(w)
-	m.add(h.href(t.prefix, t.path, n.Entry.IsDir), h.props(n.Entry, u, permissions(n, u), quota), want)
+	ids := []int64{n.Entry.ID}
 	for _, k := range kids {
-		m.add(h.href(t.prefix, k.ViewPath, k.Entry.IsDir), h.props(k.Entry, u, permissions(k, u), quota), want)
+		ids = append(ids, k.Entry.ID)
+	}
+	stored, err := h.FS.Props(r.Context(), ids)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	favorites, err := h.FS.FavoriteIDs(r.Context(), u)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	all := func(n *vfs.Node) []prop {
+		out := append(h.props(n.Entry, u, permissions(n, u), quota), h.lockProps(n, u)...)
+		if favorites[n.Entry.ID] {
+			for i := range out {
+				if out[i].name == favoriteName {
+					out[i].inner = "1"
+				}
+			}
+		}
+		for _, p := range stored[n.Entry.ID] {
+			out = append(out, prop{p.Name, p.Value})
+		}
+		return out
+	}
+	m := newMultistatus(w)
+	m.add(h.href(t.prefix, t.path, n.Entry.IsDir), all(n), want)
+	for _, k := range kids {
+		m.add(h.href(t.prefix, k.ViewPath, k.Entry.IsDir), all(k), want)
 	}
 	m.send()
 }
