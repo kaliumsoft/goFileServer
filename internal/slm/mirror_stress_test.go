@@ -353,6 +353,7 @@ func TestStressDeleteManyThenFollow(t *testing.T) {
 	if err := w.followSources(f.ctx); err != nil {
 		t.Fatal(err)
 	}
+	drainJobs(t, f.ctx, w)
 	var marked int
 	if err := f.d.QueryRow(f.ctx, `SELECT COUNT(*) FROM slm_copies WHERE deleted_at>0`).Scan(&marked); err != nil {
 		t.Fatal(err)

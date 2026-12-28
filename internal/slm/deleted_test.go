@@ -1,6 +1,7 @@
 package slm
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"testing"
@@ -30,14 +31,19 @@ func TestMirrorFollowsRenameDeleteAndPurge(t *testing.T) {
 	check := func(step, key string, rows int) {
 		t.Helper()
 		if err := w.followSources(f.ctx); err != nil {
-			t.Fatal(step, err)
+			t.Fatalf("%s followSources: %v", step, err)
 		}
+		drainJobs(t, f.ctx, w)
 		if err := w.purgeDeleted(f.ctx); err != nil {
-			t.Fatal(step, err)
+			t.Fatalf("%s purgeDeleted: %v", step, err)
 		}
+		drainJobs(t, f.ctx, w)
 		var n int
-		if err := f.d.QueryRow(f.ctx, "SELECT COUNT(*) FROM slm_copies WHERE generation_id=? AND object_key=?", generation, key).Scan(&n); err != nil || n != rows {
-			t.Fatalf("%s: %d rows at %s, want %d (%v)", step, n, key, rows, err)
+		if err := f.d.QueryRow(f.ctx, "SELECT COUNT(*) FROM slm_copies WHERE generation_id=? AND object_key=?", generation, key).Scan(&n); err != nil {
+			t.Fatalf("%s query: %v", step, err)
+		}
+		if n != rows {
+			t.Fatalf("%s: %d rows at %s, want %d", step, n, key, rows)
 		}
 		if found, err := exists(f.ctx, b, key); err != nil || found != (rows == 1) {
 			t.Fatalf("%s: file at %s = %v %v", step, key, found, err)
@@ -61,6 +67,19 @@ func TestMirrorFollowsRenameDeleteAndPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("purge", trashed, 0)
+}
+
+func drainJobs(t *testing.T, ctx context.Context, w Worker) {
+	t.Helper()
+	for {
+		ok, err := w.RunOnce(ctx, "test")
+		if err != nil {
+			t.Fatalf("drainJobs: %v", err)
+		}
+		if !ok {
+			return
+		}
+	}
 }
 
 func TestMirrorFollowsFileIdentity(t *testing.T) {
@@ -121,6 +140,7 @@ func TestMirrorFollowsFileIdentity(t *testing.T) {
 	if err := w.followSources(f.ctx); err != nil {
 		t.Fatal(err)
 	}
+	drainJobs(t, f.ctx, w)
 	if found, _ := exists(f.ctx, b, label+"/b.txt"); found {
 		t.Fatal("copy of deleted file kept")
 	}
