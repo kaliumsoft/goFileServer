@@ -273,25 +273,11 @@ func (w Worker) followCopy(ctx context.Context, c mirrored, found bool, label, t
 	case c.deletedAt > 0:
 		return nil
 	case days < 0:
-		if err := dst.Remove(ctx, c.key); err != nil {
-			return err
-		}
-		if err := w.Queue.DB.InTx(ctx, func(tx *db.Tx) error { return forget(ctx, tx, c) }); err != nil {
-			return err
-		}
-		slog.DebugContext(ctx, "mirror copy of deleted file removed", "destination_storage", c.dst, "object", c.key)
-		return nil
+		// trash_days < 0: remove the replica at once, queue it as a job like any copy
+		return w.enqueueTrashPurge(ctx, c)
 	default:
-		deletedAt = time.Now().Unix()
-		rel := c.key
-		if prefix != "" {
-			rel = strings.TrimPrefix(c.key, prefix+"/")
-		}
-		if version, ok := strings.CutPrefix(rel, versionsDir+"/"); ok {
-			to = path.Join(prefix, trashDir, version)
-		} else {
-			to = path.Join(prefix, trashDir, fmt.Sprintf("%s.%d", rel, c.generation))
-		}
+		// source deleted: move the replica to .trash/, queue it as a job like any copy
+		return w.enqueueTrashMove(ctx, c)
 	}
 	if to == c.key && deletedAt == c.deletedAt {
 		return nil // done by an earlier run
@@ -301,6 +287,41 @@ func (w Worker) followCopy(ctx context.Context, c mirrored, found bool, label, t
 	}
 	slog.DebugContext(ctx, "mirror copy followed its source", "destination_storage", c.dst, "from", c.key, "to", to, "deleted", deletedAt > 0)
 	return nil
+}
+
+// enqueueTrashMove queues a job to move replica c to .trash/ on its destination.
+// It is idempotent: re-enqueuing an existing pending or failed job resets it.
+func (w Worker) enqueueTrashMove(ctx context.Context, c mirrored) error {
+	prefix := path.Join(c.prefix)
+	rel := c.key
+	if prefix != "" {
+		rel = strings.TrimPrefix(c.key, prefix+"/")
+	}
+	var to string
+	if version, ok := strings.CutPrefix(rel, versionsDir+"/"); ok {
+		to = path.Join(prefix, trashDir, version)
+	} else {
+		to = path.Join(prefix, trashDir, fmt.Sprintf("%s.%d", rel, c.generation))
+	}
+	_, err := w.Queue.DB.Exec(ctx, `INSERT INTO slm_jobs
+		(dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run, object_key, policy_id, destination_prefix, checkpoint)
+		VALUES (?, ?, 'trash-move', ?, 0, 'pending', 0, ?, ?, ?, ?)
+		ON CONFLICT (dedupe_key) DO UPDATE SET state='pending', next_run=0, attempts=0, finished_at=0, checkpoint=excluded.checkpoint
+		WHERE slm_jobs.state='failed'`,
+		fmt.Sprintf("slm-trash-move-%d", c.id), c.generation, c.dst, c.key, c.policy, prefix, to)
+	return err
+}
+
+// enqueueTrashPurge queues a job to remove replica c from its destination.
+// It is idempotent: re-enqueuing an existing pending or failed job resets it.
+func (w Worker) enqueueTrashPurge(ctx context.Context, c mirrored) error {
+	prefix := path.Join(c.prefix)
+	_, err := w.Queue.DB.Exec(ctx, `INSERT INTO slm_jobs
+		(dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run, object_key, policy_id, destination_prefix)
+		VALUES (?, ?, 'trash-purge', ?, 0, 'pending', 0, ?, ?, ?)
+		ON CONFLICT (dedupe_key) DO NOTHING`,
+		fmt.Sprintf("slm-trash-purge-%d", c.id), c.generation, c.dst, c.key, c.policy, prefix)
+	return err
 }
 
 // retargetJobs points a file's unfinished copy jobs at its new name.
@@ -449,7 +470,7 @@ func (w Worker) purgeDeleted(ctx context.Context) error {
 		if keep == 0 {
 			continue
 		}
-		rows, err := w.Queue.DB.Query(ctx, `SELECT DISTINCT c.id,c.generation_id,c.storage_id,c.object_key`+ownedCopies+`
+		rows, err := w.Queue.DB.Query(ctx, `SELECT DISTINCT c.id,c.generation_id,c.storage_id,c.object_key,p.id`+ownedCopies+`
  AND p.id=? AND c.deleted_at>0 AND c.deleted_at <= ?`, policy, time.Now().Unix()-int64(max(keep, 0))*day)
 		if err != nil {
 			return err
@@ -457,7 +478,7 @@ func (w Worker) purgeDeleted(ctx context.Context) error {
 		defer rows.Close()
 		for rows.Next() {
 			var c mirrored
-			if err := rows.Scan(&c.id, &c.generation, &c.dst, &c.key); err != nil {
+			if err := rows.Scan(&c.id, &c.generation, &c.dst, &c.key, &c.policy); err != nil {
 				return err
 			}
 			due = append(due, c)
@@ -472,7 +493,7 @@ func (w Worker) purgeDeleted(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := w.purge(ctx, c); err != nil {
+		if err := w.enqueueTrashPurge(ctx, c); err != nil {
 			errs = keepError(errs, fmt.Errorf("%s: %w", c.key, err))
 		}
 	}
