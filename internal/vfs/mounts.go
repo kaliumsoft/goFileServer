@@ -103,7 +103,10 @@ func (s *Service) addMount(ctx context.Context, point, kind string, config any, 
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO mounts (storage_id, mount_point, user_id, group_id, read_only, subpath) VALUES (?, ?, ?, ?, ?, ?)`, sid, point, uid, gid, readOnly, subpath)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.Files.CreateRoot(ctx, tx, sid)
 	})
 }
 
