@@ -129,14 +129,17 @@ func TestSearchSkipsSLMVolumes(t *testing.T) {
 		f.must(err)
 	}
 	f.must(f.s.AddMount(f.ctx, "Media/backup", filepath.Join(dir, "volume"), "all", "", false, true))
-	if _, _, err := f.s.Children(f.ctx, f.a, "Media/backup"); err != nil || !f.visible(f.a, "Media/backup/slm-plan.txt") {
-		t.Fatalf("the administrator does not see the volume, so this test checks nothing: %v", err)
+	if f.visible(f.a, "Media/backup/slm-plan.txt") {
+		t.Fatal("the administrator sees the volume")
 	}
-	f.found(f.a, "plan", "Media/plan.txt") // the volume still covers the folder below it
-	f.found(f.a, "backup")
+	// The hidden volume covers nothing: the administrator finds what everyone else does.
+	f.found(f.a, "plan", "Media/backup/covered-plan.txt", "Media/plan.txt")
 	f.found(f.b, "plan", "Media/backup/covered-plan.txt", "Media/plan.txt")
 	if _, err := f.d.Exec(f.ctx, `UPDATE storages SET slm_only = FALSE`); err != nil {
 		t.Fatal(err)
+	}
+	if !f.visible(f.a, "Media/backup/slm-plan.txt") { // opening it also indexes it
+		t.Fatal("an unhidden volume is not visible")
 	}
 	f.found(f.a, "plan", "Media/backup/slm-plan.txt", "Media/plan.txt")
 	f.found(f.a, "backup", "Media/backup")

@@ -67,12 +67,7 @@ func (s *Service) Search(ctx context.Context, u *users.User, term string, skip, 
 		}
 		if i >= 0 {
 			r = roots[i]
-			// SLM volumes hold copies and moved files. Administrators can open them, but nobody searches them.
-			var slm int
-			if err := s.Files.DB.QueryRow(ctx, `SELECT COUNT(*) FROM storages WHERE id = ? AND slm_only`, r.sid).Scan(&slm); err != nil {
-				return nil, false, err
-			}
-			if slm > 0 || r.permissions&Read == 0 {
+			if r.permissions&Read == 0 {
 				continue
 			}
 			add(r.point, r.entry.MTime)
