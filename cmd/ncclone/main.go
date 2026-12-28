@@ -250,7 +250,7 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	}
 	store := kv.New(d)
 	if cfg.Redis != "" {
-		if store, err = kv.NewRedis(cfg.Redis); err != nil {
+		if err := store.ConnectRedis(ctx, cfg.Redis, 30*time.Second); err != nil {
 			return nil, err
 		}
 	}
