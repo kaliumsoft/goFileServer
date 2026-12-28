@@ -97,6 +97,7 @@ func TestDeletingLastFileIsMirrored(t *testing.T) {
 	if err := w.followSources(f.ctx); err != nil {
 		t.Fatal(err)
 	}
+	drainJobs(t, f.ctx, w)
 	var marked int
 	if err := f.d.QueryRow(f.ctx, `SELECT COUNT(*) FROM slm_copies WHERE deleted_at>0`).Scan(&marked); err != nil || marked != 1 {
 		t.Fatalf("copies marked deleted = %d, %v", marked, err)
@@ -140,9 +141,11 @@ func TestDeletingLastFolderIsMirrored(t *testing.T) {
 	if _, err := f.fs.Trash(f.ctx, followupEntry(t, f, "dir"), uid, "dir"); err != nil {
 		t.Fatal(err)
 	}
-	if err := (Worker{Queue: Queue{DB: f.d}, Files: f.fs}).followSources(f.ctx); err != nil {
+	w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
+	if err := w.followSources(f.ctx); err != nil {
 		t.Fatal(err)
 	}
+	drainJobs(t, f.ctx, w)
 	var marked int
 	if err := f.d.QueryRow(f.ctx, `SELECT COUNT(*) FROM slm_copies WHERE deleted_at>0`).Scan(&marked); err != nil || marked != 1 {
 		t.Fatalf("copies marked deleted = %d, %v", marked, err)
