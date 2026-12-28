@@ -150,6 +150,25 @@ func TestMoveOntoAncestorKeepsSource(t *testing.T) {
 	}
 }
 
+// The web page deletes a folder with the ETag its listing gave.
+func TestListedFolderETagAllowsDelete(t *testing.T) {
+	f := newFixture(t)
+	for _, p := range []string{"X", "X/Y"} {
+		_, err := f.s.Mkdir(f.ctx, f.a, p)
+		f.must(err)
+	}
+	_, list, err := f.s.Browse(f.ctx, f.a, "X")
+	f.must(err)
+	if len(list) != 1 {
+		t.Fatalf("listed %d items, want 1", len(list))
+	}
+	stale := Conditions{IfMatch: `"stale"`}
+	if err := f.s.Delete(f.ctx, f.a, "X/Y", stale); !errors.Is(err, ErrPrecondition) {
+		t.Fatalf("delete with a stale ETag: %v", err)
+	}
+	f.must(f.s.Delete(f.ctx, f.a, "X/Y", Conditions{IfMatch: `"` + list[0].Entry.ETag + `"`}))
+}
+
 func TestCreateShareRules(t *testing.T) {
 	f := newFixture(t)
 	f.setup()

@@ -290,13 +290,19 @@ func publish(ctx context.Context, d *db.DB, job *Job, dst storage.Backend, writt
 		if wrong {
 			return errors.Join(err, dropWrongCopy(ctx, d, dst, job.DestinationID, final))
 		}
-		if errors.Is(err, ErrStaleJob) { // the mirror was removed during the move: take back an object nothing names
+		// The policy was paused or removed during the move: take back an object nothing names.
+		if errors.Is(err, ErrStaleJob) || errors.Is(err, errTierStopped) {
 			var used bool
 			if qerr := d.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM slm_copies WHERE storage_id=? AND object_key=?)", job.DestinationID, final).Scan(&used); qerr != nil {
 				return errors.Join(err, qerr)
 			}
 			if !used && !takenOver(ctx, d, job) {
-				err = errors.Join(err, dst.Remove(ctx, final))
+				raw := files.Raw(dst) // the tier view would also drop the rows of moved files below the name
+				remove := raw.Remove  // recursive, so only for local storage, where nothing can lie below a file
+				if o, ok := raw.(storage.ObjectRemover); ok {
+					remove = o.RemoveObject
+				}
+				err = errors.Join(err, remove(ctx, final))
 			}
 		}
 		return err

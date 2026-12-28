@@ -715,7 +715,7 @@ func (w Worker) copyStage(ctx context.Context, job *Job) (copyState, error) {
 }
 
 // digests are the hashes of source bytes. parts is the ETag a store gives them as a multipart object of
-// multipartPartSize parts, "" when they are not uploaded that way.
+// partSizeFor parts, "" when they are not uploaded that way.
 type digests struct{ sha256, md5, parts string }
 
 // partsETag is the ETag of a multipart object whose parts have the MD5 sums in sums.
@@ -730,7 +730,7 @@ func readDigests(src io.Reader, size int64) (digests, int64, error) {
 	var total int64
 	for {
 		part := md5.New()
-		n, err := io.CopyN(io.MultiWriter(full, sum, part), src, multipartPartSize)
+		n, err := io.CopyN(io.MultiWriter(full, sum, part), src, partSizeFor(size))
 		total += n
 		if n > 0 {
 			sums = part.Sum(sums)
@@ -1007,10 +1007,26 @@ func (w Worker) replicaSource(ctx context.Context, job *Job, size int64, digest 
 	return nil, sourceErr
 }
 
-const multipartPartSize int64 = 16 << 20
+// multipartPartSize is the smallest part, and maxMultipartParts the most parts S3 accepts for one object.
+const (
+	multipartPartSize int64 = 16 << 20
+	maxMultipartParts       = 10_000
+)
+
+// partSizeFor is the part size of an object of size bytes: larger parts only where the smallest would be too many.
+// shortcut: each upload slot holds a whole part in memory (105 MiB for a 1 TiB file), stream them if that is too much.
+func partSizeFor(size int64) int64 {
+	return max(multipartPartSize, ((size-1)/maxMultipartParts>>20+1)<<20)
+}
 
 func (w Worker) copyMultipart(ctx context.Context, job *Job, key string, src io.ReadSeeker, dst storage.Multipart, size int64) (digests, error) {
 	upload, err := w.Queue.Upload(ctx, job.ID)
+	if err == nil && upload.PartSize*maxMultipartParts < size { // begun by an older version: it can never be completed
+		if err := dst.AbortMultipart(ctx, key, upload.UploadID); err != nil {
+			return digests{}, err
+		}
+		err = sql.ErrNoRows
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		// Older versions dropped an upload's row and left its parts: they must not count for this one.
 		if err := w.Queue.DeleteUpload(ctx, job.ID); err != nil {
@@ -1020,7 +1036,7 @@ func (w Worker) copyMultipart(ctx context.Context, job *Job, key string, src io.
 		if beginErr != nil {
 			return digests{}, beginErr
 		}
-		upload = Upload{UploadID: uploadID, PartSize: multipartPartSize}
+		upload = Upload{UploadID: uploadID, PartSize: partSizeFor(size)}
 		if err := w.Queue.SaveUpload(ctx, job.ID, upload); err != nil {
 			return digests{}, err
 		}

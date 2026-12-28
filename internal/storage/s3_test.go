@@ -298,6 +298,23 @@ func TestS3StatETag(t *testing.T) {
 	}
 }
 
+func TestS3RemoveObjectIsNotRecursive(t *testing.T) {
+	var requests []string
+	s := fakeS3(t, func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if err := s.RemoveObject(context.Background(), "a/b"); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 1 || requests[0] != "DELETE /photos/a/b" {
+		t.Fatal(requests)
+	}
+	if err := s.RemoveObject(context.Background(), ""); err == nil || len(requests) != 1 {
+		t.Fatal("empty name accepted", err, requests)
+	}
+}
+
 // A copy in one request keeps the ETag a plain MD5; a multipart copy does not, so it is only for what needs it.
 func TestS3CopyRequests(t *testing.T) {
 	for name, c := range map[string]struct {

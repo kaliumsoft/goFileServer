@@ -52,6 +52,12 @@ type Multipart interface {
 	AbortMultipart(ctx context.Context, p, uploadID string) error
 }
 
+// ObjectRemover is the optional capability to delete one object and nothing below its name. Object stores need it
+// where Backend.Remove would be too much: there a name can be both an object and a folder.
+type ObjectRemover interface {
+	RemoveObject(ctx context.Context, p string) error
+}
+
 type MultipartPart struct {
 	Number int
 	ETag   string

@@ -4,7 +4,11 @@ package slm
 
 import (
 	"errors"
+	"io/fs"
 	"testing"
+
+	"ncclone/internal/files"
+	"ncclone/internal/storage"
 )
 
 // queuedTier has a.txt idle long enough to move, with its copy queued and not started.
@@ -112,6 +116,33 @@ func TestTierPauseDuringUpload(t *testing.T) {
 	f.exec(t, `UPDATE slm_jobs SET dedupe_key=dedupe_key || ':old'`)
 	f.pass(t)
 	f.moved(t)
+}
+
+// A pause during the final move must not leave the object at its final name.
+func TestTierPauseDuringPublish(t *testing.T) {
+	f := queuedTier(t)
+	s := &slowStore{u: &uploads{writes: map[string]int{}}}
+	final := ""
+	s.copied = func(to string) {
+		if final == "" {
+			final = to
+			f.setEnabled(t, false)
+		}
+	}
+	wrapBackend(t, f.mirrorFixture, f.p.DestinationID, func(b storage.Backend) storage.Backend {
+		s.Backend = files.Raw(b)
+		return exactStore{s}
+	})
+	f.w.drain(f.ctx, "publishing")
+	if final == "" {
+		t.Fatal("nothing was published")
+	}
+	if _, err := s.Backend.Stat(f.ctx, final); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("the object stayed at", final, err)
+	}
+	if n := f.count(t, `SELECT COUNT(*) FROM slm_jobs WHERE state='failed' AND last_error=?`, TierStoppedMessage); n != 1 || !f.onSource("a.txt") {
+		t.Fatalf("%d jobs ended as stopped", n)
+	}
 }
 
 func TestApproveRefusesPausedPolicy(t *testing.T) {

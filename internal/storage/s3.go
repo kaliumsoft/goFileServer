@@ -318,6 +318,17 @@ func (s *S3) keysUnder(ctx context.Context, p string) ([]minio.ObjectInfo, error
 	return objects, nil
 }
 
+var _ ObjectRemover = (*S3)(nil)
+
+// RemoveObject deletes the object at p only. Remove also deletes everything below p.
+func (s *S3) RemoveObject(ctx context.Context, p string) error {
+	k, err := s.key(p)
+	if err != nil || p == "" {
+		return errors.Join(err, fs.ErrInvalid)
+	}
+	return s.c.RemoveObject(ctx, s.bucket, k, minio.RemoveObjectOptions{})
+}
+
 func (s *S3) Remove(ctx context.Context, p string) error {
 	if p == "" { // the storage root: deleting it would delete every object of the storage, so refuse
 		return fmt.Errorf("s3 remove: refusing to delete the storage root: %w", fs.ErrInvalid)
