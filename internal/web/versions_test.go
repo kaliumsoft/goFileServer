@@ -109,3 +109,29 @@ func TestReadOnlyFileExplainsClosedVersions(t *testing.T) {
 		t.Fatalf("recipient's version list: %s", p)
 	}
 }
+
+func TestVersionRestoreQuotaResponse(t *testing.T) {
+	e := browserServer(t, "")
+	for _, body := range []string{"0123456789", "x"} {
+		if _, _, err := e.web.FS.Put(t.Context(), e.user, "a.txt", strings.NewReader(body), int64(len(body)), 0, "", vfsNoCond); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, vs, err := e.web.FS.Versions(t.Context(), e.user, "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.web.Files.DB.Exec(t.Context(), "UPDATE users SET quota=1 WHERE id=?", e.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "http://example.test/versions/restore", strings.NewReader(url.Values{"path": {"a.txt"}, "version": {strconv.FormatInt(vs[0].ID, 10)}}.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", "http://example.test")
+	r.Header.Set("Accept", "application/json")
+	r.AddCookie(e.cookie)
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	if w.Code != http.StatusInsufficientStorage || !strings.Contains(w.Body.String(), "quota exceeded") {
+		t.Fatalf("restore: %d %s", w.Code, w.Body.String())
+	}
+}

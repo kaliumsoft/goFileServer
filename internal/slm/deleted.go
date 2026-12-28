@@ -307,7 +307,7 @@ func (w Worker) enqueueTrashMove(ctx context.Context, c mirrored) error {
 		(dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run, object_key, policy_id, destination_prefix, checkpoint)
 		VALUES (?, ?, 'trash-move', ?, 0, 'pending', 0, ?, ?, ?, ?)
 		ON CONFLICT (dedupe_key) DO UPDATE SET state='pending', next_run=0, attempts=0, finished_at=0, checkpoint=excluded.checkpoint
-		WHERE slm_jobs.state='failed'`,
+		WHERE slm_jobs.state IN ('failed', 'done')`,
 		fmt.Sprintf("slm-trash-move-%d", c.id), c.generation, c.dst, c.key, c.policy, prefix, to)
 	return err
 }

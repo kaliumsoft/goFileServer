@@ -197,3 +197,44 @@ func TestRescanHashAndConcurrentSave(t *testing.T) {
 		})
 	}
 }
+
+// Integrity scans retain the original hash even when damaged bytes change size or modification time.
+func TestScanPreservesHashAfterMetadataChange(t *testing.T) {
+	for _, sub := range []string{"", "photo.raw"} {
+		for _, change := range []struct {
+			name, body string
+			mtime      int64
+		}{
+			{"size", "bad", 1700000000},
+			{"mtime", "damaged!", 1700000010},
+			{"both", "bad", 1700000010},
+		} {
+			t.Run(sub+"/"+change.name, func(t *testing.T) {
+				ctx := t.Context()
+				s, sid, _ := lifecycleService(t)
+				e := putText(t, s, sid, "photo.raw", "original")
+				var before string
+				mustDo(t, s.DB.QueryRow(ctx, "SELECT sha256 FROM filecache WHERE id=?", e.ID).Scan(&before))
+				be, err := s.Backend(ctx, sid)
+				mustDo(t, err)
+				_, err = be.Write(ctx, "photo.raw", strings.NewReader(change.body), int64(len(change.body)), time.Unix(change.mtime, 0))
+				mustDo(t, err)
+				for range 2 {
+					reports := 0
+					st, err := s.Scan(ctx, sid, sub, func(p, problem string) {
+						reports++
+						if p != "photo.raw" || !strings.Contains(problem, "sha256 mismatch") {
+							t.Errorf("unexpected report: %s: %s", p, problem)
+						}
+					})
+					mustDo(t, err)
+					var after string
+					mustDo(t, s.DB.QueryRow(ctx, "SELECT sha256 FROM filecache WHERE id=?", e.ID).Scan(&after))
+					if st != (ScanStats{Files: 1, Mismatched: 1}) || reports != 1 || after != before {
+						t.Fatalf("scan=%+v reports=%d hash=%s, want original %s", st, reports, after, before)
+					}
+				}
+			})
+		}
+	}
+}
