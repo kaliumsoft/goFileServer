@@ -17,7 +17,7 @@ import (
 )
 
 func TestScanRefusesBadTargets(t *testing.T) {
-	for _, args := range [][]string{{"-path", "a"}, {"-user", "a", "-mount", "b"}, {"-mount", "b", "-storage", "1"}, {"extra"}} {
+	for _, args := range [][]string{{"-path", "a"}, {"-user", "a", "-mount", "b"}, {"--mount", "b", "-s", "1"}, {"-p", "a"}, {"extra"}} {
 		if err := scanCmd("missing.yaml", args, &bytes.Buffer{}); err == nil || err.Error() != scanUsage {
 			t.Errorf("%v: %v, want usage", args, err)
 		}
