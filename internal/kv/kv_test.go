@@ -3,9 +3,14 @@ package kv
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
+	"net/url"
 	"os"
 	"testing"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 
 	"ncclone/internal/dbtest"
 )
@@ -25,8 +30,12 @@ func TestStores(t *testing.T) {
 			if u == "" {
 				t.Skip("NCCLONE_TEST_REDIS not set")
 			}
-			s, err := NewRedis(u)
-			if err != nil {
+			d := dbtest.Open(t)
+			if err := d.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			s := New(d)
+			if err := s.ConnectRedis(t.Context(), u, time.Hour); err != nil {
 				t.Fatal(err)
 			}
 			return s
@@ -84,6 +93,84 @@ func TestStores(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestRedisFallback(t *testing.T) {
+	ctx := t.Context()
+	d := dbtest.Open(t)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s := New(d)
+	if err := s.ConnectRedis(ctx, "not a url", time.Hour); err == nil {
+		t.Fatal("invalid url accepted")
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close() // nothing answers here until the proxy below starts
+	var opts *redis.Options
+	if u := os.Getenv("NCCLONE_TEST_REDIS"); u != "" {
+		if opts, err = redis.ParseURL(u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u := "redis://" + addr
+	if opts != nil && opts.Password != "" {
+		u = "redis://" + url.UserPassword(opts.Username, opts.Password).String() + "@" + addr
+	}
+	if err := s.ConnectRedis(ctx, u, 50*time.Millisecond); err != nil {
+		t.Fatalf("unreachable redis: %v", err)
+	}
+	p := "f" + time.Now().Format("150405.000000") + "/"
+	if err := s.Set(ctx, p+"a", "v", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Incr(ctx, p+"c", time.Minute); err != nil || n != 1 {
+		t.Fatalf("incr on the database: %d %v", n, err)
+	}
+	if opts == nil {
+		t.Skip("NCCLONE_TEST_REDIS not set: the switch to Redis is not tested")
+	}
+
+	if l, err = net.Listen("tcp", addr); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			in, err := l.Accept()
+			if err != nil {
+				return
+			}
+			out, err := net.Dial("tcp", opts.Addr)
+			if err != nil {
+				in.Close()
+				continue
+			}
+			go func() { io.Copy(out, in); out.Close() }()
+			go func() { io.Copy(in, out); in.Close() }()
+		}
+	}()
+	rows := func() (n int) {
+		if err := d.QueryRow(ctx, "SELECT COUNT(*) FROM kv").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for end := time.Now().Add(10 * time.Second); rows() != 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("never switched to redis")
+		}
+	}
+	if v, err := s.Get(ctx, p+"a"); err != nil || v != "v" {
+		t.Fatalf("moved value: %q %v", v, err)
+	}
+	if n, err := s.Incr(ctx, p+"c", time.Minute); err != nil || n != 2 {
+		t.Fatalf("moved counter: %d %v", n, err)
 	}
 }
 

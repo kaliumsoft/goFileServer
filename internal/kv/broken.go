@@ -7,7 +7,7 @@ import (
 
 // Broken returns a store whose every call fails with err, as a down Redis would. For tests of callers that must
 // behave safely when the store is unavailable.
-func Broken(err error) *Store { return &Store{brokenBackend{err}} }
+func Broken(err error) *Store { return &Store{b: brokenBackend{err}} }
 
 type brokenBackend struct{ err error }
 
