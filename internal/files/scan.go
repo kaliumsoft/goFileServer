@@ -19,7 +19,7 @@ type ScanStats struct {
 
 // Scan picks up outside changes at p on one storage ("" = all of it), reads every file there and records its SHA-256.
 // A file that no longer matches its recorded hash is reported and keeps that hash. A failing file or folder is reported and skipped.
-func (s *Service) Scan(ctx context.Context, sid int64, p string, report func(p, problem string)) (ScanStats, error) {
+func (s *Service) Scan(ctx context.Context, sid int64, p string, report func(p, problem string), read ...func(p string, size int64)) (ScanStats, error) {
 	var st ScanStats
 	p = strings.TrimPrefix(path.Clean("/"+p), "/")
 	if p != "" { // the parent's listing tells whether p itself was added, changed or removed
@@ -62,14 +62,14 @@ func (s *Service) Scan(ctx context.Context, sid int64, p string, report func(p, 
 			}
 		}
 		for batch := range slices.Chunk(found, scanBatch) {
-			if err := s.scanFiles(ctx, batch, &st, report); err != nil {
+			if err := s.scanFiles(ctx, batch, &st, report, read); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	if !root.IsDir {
-		return st, s.scanFiles(ctx, []*Entry{root}, &st, report)
+		return st, s.scanFiles(ctx, []*Entry{root}, &st, report, read)
 	}
 	return st, walk(root)
 }
@@ -78,7 +78,7 @@ func (s *Service) Scan(ctx context.Context, sid int64, p string, report func(p, 
 const scanBatch = 500
 
 // scanFiles returns only database errors: a file that cannot be read is counted and reported.
-func (s *Service) scanFiles(ctx context.Context, batch []*Entry, st *ScanStats, report func(p, problem string)) error {
+func (s *Service) scanFiles(ctx context.Context, batch []*Entry, st *ScanStats, report func(p, problem string), read []func(p string, size int64)) error {
 	sums := map[int64]string{}
 	var args []any
 	for _, e := range batch {
@@ -87,6 +87,9 @@ func (s *Service) scanFiles(ctx context.Context, batch []*Entry, st *ScanStats, 
 		}
 		st.Files++
 		sum, err := s.readHash(ctx, e)
+		for _, f := range read {
+			f(e.Path, e.Size)
+		}
 		if err != nil {
 			st.Failed++
 			report(e.Path, err.Error())
