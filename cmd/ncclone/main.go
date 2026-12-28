@@ -114,6 +114,11 @@ func run(cfgPath string) (err error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return fmt.Errorf("create data folder %q; check data_dir and folder permissions: %w", cfg.DataDir, err)
 	}
+	unlock, err := lockDataDir(cfg.DataDir, false)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	// Discard an abandoned shutdown request from a previous run.
 	if err := os.Remove(filepath.Join(cfg.DataDir, stopFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("clear shutdown request: %w", err)

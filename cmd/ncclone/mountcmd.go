@@ -15,11 +15,15 @@ const mountUsage = `usage: ncclone [-config file] mount <command>
   list                  id, name in the file tree, visible to, mode and path of every mount
   rescan [id|all]       read the whole tree of one mount (or all) now, picking up files added, changed or removed directly on disk or in the bucket
 Without a rescan, such changes appear folder by folder as users open them.
-Run rescan only while the server is stopped: this process does not share the server's file locks.
-Works with the server stopped or running.`
+rescan is refused while a server uses the data folder: this process does not share the server's file locks.
+list works with the server stopped or running.`
 
 func mountCmd(cfgPath string, args []string, out io.Writer) error {
-	return offline(cfgPath, func(ctx context.Context, _ *users.Service, vs *vfs.Service) error {
+	run := offline
+	if len(args) > 0 && args[0] == "rescan" {
+		run = stopped
+	}
+	return run(cfgPath, func(ctx context.Context, _ *users.Service, vs *vfs.Service) error {
 		return mountRun(ctx, vs, args, out)
 	})
 }

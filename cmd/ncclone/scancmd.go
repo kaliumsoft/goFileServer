@@ -27,7 +27,7 @@ Reads every file of one user's home, one mount (name or id from mount list), one
 (mirror destinations excluded). It picks up files
 added, changed or removed directly on disk or in the bucket, and records each file's SHA-256.
 A file that no longer matches its recorded hash is listed and left untouched.
-Like mount rescan, run it while the server is stopped: this process does not share the server's file locks.`
+Like mount rescan, it is refused while a server uses the data folder: this process does not share the server's file locks.`
 
 func scanCmd(cfgPath string, args []string, out io.Writer) error {
 	f := flag.NewFlagSet("scan", flag.ContinueOnError)
@@ -63,7 +63,7 @@ func scanCmd(cfgPath string, args []string, out io.Writer) error {
 	if err != nil || f.NArg() != 0 || chosen > 1 || sub != "" && chosen == 0 {
 		return errors.New(scanUsage)
 	}
-	return offline(cfgPath, func(ctx context.Context, us *users.Service, vs *vfs.Service) error {
+	return stopped(cfgPath, func(ctx context.Context, us *users.Service, vs *vfs.Service) error {
 		id := storageID
 		if mount != "" {
 			var err error
