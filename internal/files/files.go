@@ -1127,6 +1127,8 @@ func (s *Service) Put(ctx context.Context, sid int64, p string, r io.Reader, siz
 			if rollbackErr := be.Copy(context.WithoutCancel(ctx), version.BlobPath, p); rollbackErr != nil {
 				return nil, false, errors.Join(err, fmt.Errorf("restore previous file: %w", rollbackErr))
 			}
+			// The old bytes are back at the path, so the version this attempt made would list a copy of the current file.
+			s.removeVersion(context.WithoutCancel(ctx), *version)
 		}
 		return nil, false, err
 	}
