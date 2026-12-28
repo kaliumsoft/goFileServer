@@ -656,12 +656,12 @@ func storageSet(ctx context.Context, d *db.DB, query string) (map[int64]bool, er
 func populateBreakProgress(ctx context.Context, d *db.DB, p *Policy) error {
 	// Jobs that keep a last copy are not "pending": the page polls for as long as that number is above zero.
 	rows, err := d.Query(ctx, `SELECT action, CASE WHEN state='pending' AND last_error LIKE 'kept: %' THEN 'kept' ELSE state END, COUNT(*)
-		FROM slm_jobs WHERE policy_id=? AND action IN ('break','delete') GROUP BY 1, 2`, p.ID)
+		FROM slm_jobs WHERE policy_id=? AND action IN ('break','delete','trash-move','trash-purge') GROUP BY 1, 2`, p.ID)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	var total, done, pending, running, failed, kept int
+	var total, done, pending, running, failed, kept, trashMoved, trashPurged int
 	verb := "Breaking mirror"
 	for rows.Next() {
 		var action, state string
@@ -672,10 +672,20 @@ func populateBreakProgress(ctx context.Context, d *db.DB, p *Policy) error {
 		if action == "delete" {
 			verb = "Deleting policy"
 		}
+		if action == "trash-move" || action == "trash-purge" {
+			if verb == "Breaking mirror" {
+				verb = "Mirror trash"
+			}
+		}
 		total += n
 		switch state {
 		case "done":
 			done += n
+			if action == "trash-move" {
+				trashMoved += n
+			} else if action == "trash-purge" {
+				trashPurged += n
+			}
 		case "pending":
 			pending += n
 		case "running":
@@ -690,7 +700,17 @@ func populateBreakProgress(ctx context.Context, d *db.DB, p *Policy) error {
 		return err
 	}
 	if total > 0 {
-		p.Breaking = fmt.Sprintf("%s: %d of %d copies deleted · %d pending · %d running · %d failed", verb, done, total, pending, running, failed)
+		if verb == "Mirror trash" {
+			if trashPurged > 0 && trashMoved > 0 {
+				p.Breaking = fmt.Sprintf("%s: %d moved to trash, %d deleted · %d pending · %d running · %d failed", verb, trashMoved, trashPurged, pending, running, failed)
+			} else if trashPurged > 0 {
+				p.Breaking = fmt.Sprintf("%s: %d copies deleted · %d pending · %d running · %d failed", verb, trashPurged, pending, running, failed)
+			} else {
+				p.Breaking = fmt.Sprintf("%s: %d copies moved to trash · %d pending · %d running · %d failed", verb, trashMoved, pending, running, failed)
+			}
+		} else {
+			p.Breaking = fmt.Sprintf("%s: %d of %d copies deleted · %d pending · %d running · %d failed", verb, done, total, pending, running, failed)
+		}
 		if kept > 0 {
 			p.Breaking += fmt.Sprintf(" · %d kept because the original is missing", kept)
 		}
