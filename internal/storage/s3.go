@@ -158,13 +158,26 @@ func s3Err(err error) error {
 }
 
 // statObject is StatObject with a deleted object reported as fs.ErrNotExist: in a versioned bucket some services
-// answer HEAD of a delete marker with 405, not 404.
+// answer HEAD of a delete marker with 405, not 404, and do not all say that it is a delete marker.
 func (s *S3) statObject(ctx context.Context, k string) (minio.ObjectInfo, error) {
 	oi, err := s.c.StatObject(ctx, s.bucket, k, minio.StatObjectOptions{})
 	if err != nil && oi.IsDeleteMarker {
 		err = fs.ErrNotExist
+	} else if minio.ToErrorResponse(err).StatusCode == http.StatusMethodNotAllowed && s.unlisted(ctx, k) {
+		err = fs.ErrNotExist
 	}
 	return oi, err
+}
+
+// unlisted reports that a listing, which leaves out deleted objects, surely does not have the key k.
+func (s *S3) unlisted(ctx context.Context, k string) bool {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// k sorts first among the keys that start with it.
+	for o := range s.c.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: k, Recursive: true, MaxKeys: 1}) {
+		return o.Err == nil && o.Key != k
+	}
+	return ctx.Err() == nil
 }
 
 func (s *S3) Close() error { return nil }

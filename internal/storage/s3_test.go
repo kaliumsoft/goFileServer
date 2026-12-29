@@ -202,6 +202,8 @@ func TestS3DeleteMarker405(t *testing.T) {
 				w.WriteHeader(http.StatusMethodNotAllowed)
 			case r.URL.Query().Get("prefix") == "dir/":
 				io.WriteString(w, `<ListBucketResult><Contents><Key>dir/a</Key></Contents></ListBucketResult>`)
+			case !marker && r.URL.Query().Get("prefix") == "gone":
+				io.WriteString(w, `<ListBucketResult><Contents><Key>gone</Key></Contents></ListBucketResult>`)
 			default:
 				io.WriteString(w, `<ListBucketResult></ListBucketResult>`)
 			}
@@ -226,6 +228,10 @@ func TestS3DeleteMarker405(t *testing.T) {
 		if err == nil || errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s without a delete marker: %v, want an error", op, err)
 		}
+	}
+	// A 405 without the delete marker header, on a key that no listing has, is a deleted object too.
+	if _, err := server(false).Stat(ctx, "unsaid"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Stat of an unlisted key: %v", err)
 	}
 }
 
