@@ -47,7 +47,9 @@ type Config struct {
 	Listen  string  `yaml:"listen"`
 	BaseURL string  `yaml:"base_url"` // public URL, e.g. https://cloud.example.com
 	DataDir string  `yaml:"data_dir"`
-	Redis   string  `yaml:"redis_url"` // empty = DB-backed kv; may hold a password, never log it
+	// Name served beside remote.php, default "files".
+	FilesPath string `yaml:"files_path"`
+	Redis     string `yaml:"redis_url"` // empty = DB-backed kv; may hold a password, never log it
 	// Reverse proxies whose X-Forwarded-For is trusted for client IPs (login throttling), e.g. ["10.0.0.0/8"].
 	TrustedProxiesRaw []string       `yaml:"trusted_proxies"`
 	TrustedProxies    []netip.Prefix `yaml:"-"`
@@ -214,6 +216,9 @@ func Load(path string) (*Config, error) {
 	}
 	if c.BaseURL == "" {
 		c.BaseURL = os.Getenv("NCCLONE_BASE_URL")
+	}
+	if c.FilesPath == "" {
+		c.FilesPath = os.Getenv("NCCLONE_FILES_PATH")
 	}
 	if c.Redis == "" {
 		c.Redis = os.Getenv("NCCLONE_REDIS_URL")

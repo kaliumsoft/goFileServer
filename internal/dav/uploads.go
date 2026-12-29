@@ -62,7 +62,7 @@ func (h *Handler) uploads(w http.ResponseWriter, r *http.Request, u *users.User)
 			h.forgetStaged(filepath.Dir(dir))
 			w.WriteHeader(http.StatusNoContent)
 		case "PROPFIND":
-			h.listChunks(w, r, dir, prefix)
+			h.listChunks(w, r, dir, public(r.Context(), prefix))
 		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}

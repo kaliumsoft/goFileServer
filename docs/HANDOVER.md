@@ -304,6 +304,8 @@ NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" g
 - Later: persistent jobs, parallel S3 copies, worker settings, job metrics.
 
 ## Conventions
+- `/status` answers like `/status.php`. `/auth/…` also serves `/index.php/…`, and `/<files_path>/…` (default `files`, env `NCCLONE_FILES_PATH`) serves `/remote.php/…`; `dav` answers hrefs under the name the request used. An unusable name logs a warning and becomes `files`. The legacy paths stay until 1.2 or later; `/ocs` is unchanged.
+- `GET /healthz` needs no sign-in: 200 `ok`, or 503 when the database does not answer within 2 s. `status.php` stays as Nextcloud clients expect it.
 - A running server holds `data/.ncclone-lock` shared; `scan` and `mount rescan` take it exclusively and refuse to start next to it. It does not cover servers on other hosts that share a database.
 - Mounts marked SLM-only are hidden from every user, admins included; SLM mirror policies can target only those.
 - WebDAV (RFC 4918): the `If` header is evaluated (412), locks are exclusive only, and a `PROPFIND` without `Depth` still counts as 1. `PROPPATCH` stores properties in `dav_props` (migration 050) and refuses `DAV:`, `oc:` and `nc:` names except `oc:favorite`.

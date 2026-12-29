@@ -2,6 +2,8 @@
 listen: ":8080"
 # Public URL clients use. Must match what users type into the desktop client.
 base_url: "https://cloud.example.com"
+# /<files_path>/… answers like /remote.php/… (env NCCLONE_FILES_PATH). /auth/… answers like /index.php/….
+# files_path: files
 slm:
   # Record successful current-file reads for lifecycle observation; does not move bytes.
   observe: false

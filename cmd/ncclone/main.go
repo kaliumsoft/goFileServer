@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -277,12 +278,26 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	vfsvc.NoActivity = !cfg.ActivityOn()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status.php", ocs.Status)
+	mux.HandleFunc("GET /status", ocs.Status)
+	// For monitors: unlike status.php, which Nextcloud clients read, it fails when the database does not answer.
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		var one int
+		if err := d.QueryRow(ctx, `SELECT 1`).Scan(&one); err != nil {
+			slog.WarnContext(ctx, "health check", "err", err)
+			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		io.WriteString(w, "ok\n")
+	})
 	v, c := buildInfo()
 	o := &ocs.Handler{Auth: a, Files: fs, FS: vfsvc, BaseURL: cfg.BaseURL}
 	mux.Handle("/ocs/v1.php/", o)
 	mux.Handle("/ocs/v2.php/", o)
 	mux.Handle("GET /api/sync/v1/version", a.Require(versionHandler(v)))
-	dh := a.Require(&dav.Handler{Files: fs, FS: vfsvc, BasePath: basePath, UploadDir: cfg.UploadTempDir(),
+	filesPath := filesAlias(cfg.FilesPath)
+	dh := a.Require(&dav.Handler{Files: fs, FS: vfsvc, BasePath: basePath, FilesPath: filesPath, UploadDir: cfg.UploadTempDir(),
 		MaxChunk: cfg.Uploads.MaxChunkMB << 20, MaxStaged: cfg.Uploads.MaxStagedMB << 20})
 	mux.Handle("/remote.php/dav/", dh)
 	mux.Handle("/remote.php/webdav", dh)
@@ -293,7 +308,7 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	(&web.Handler{Auth: a, KV: store, Files: fs, FS: vfsvc, SLMWorker: cfg.SLM.Worker, OIDC: cfg.OIDC, BaseURL: cfg.BaseURL, Version: v, Commit: c, BuildDate: buildDate,
 		ThumbRetryAfter: time.Duration(cfg.Thumbnails.RetryAfterHours) * time.Hour, ThumbGiveUpAfter: time.Duration(cfg.Thumbnails.GiveUpAfterHours) * time.Hour}).Register(mux)
 
-	a2 := &app{handler: limitBodies(a.SessionGate(telemetry.WithRoute(mux))), kv: store, files: fs, clientAddr: a.ClientAddr, basePath: basePath}
+	a2 := &app{handler: aliases(filesPath, limitBodies(a.SessionGate(telemetry.WithRoute(mux)))), kv: store, files: fs, clientAddr: a.ClientAddr, basePath: basePath}
 	a2.prune = func(ctx context.Context) error {
 		return errors.Join(
 			vfsvc.Prune(ctx, time.Duration(cfg.Retention.VersionDays)*24*time.Hour, time.Duration(cfg.Retention.TrashDays)*24*time.Hour),
@@ -438,7 +453,7 @@ func logRequests(h http.Handler, clientAddr func(*http.Request) string, basePath
 func logPath(p, basePath string) string {
 	p = path.Clean("/" + p) // the router redirects unclean paths, so they can hold a token too
 	for _, base := range []string{basePath, ""} {
-		for _, secret := range []string{"/s/", "/index.php/login/v2/flow/"} {
+		for _, secret := range []string{"/s/", "/index.php/login/v2/flow/", "/auth/login/v2/flow/"} {
 			if rest, ok := strings.CutPrefix(p, base+secret); ok {
 				_, after, more := strings.Cut(rest, "/")
 				if more {
