@@ -278,6 +278,8 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	vfsvc.NoActivity = !cfg.ActivityOn()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status.php", ocs.Status)
+	// The Android app holds back uploads and deletes unless this answers 204: its check for a captive portal.
+	mux.HandleFunc("GET /index.php/204", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("GET /status", ocs.Status)
 	// For monitors: unlike status.php, which Nextcloud clients read, it fails when the database does not answer.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
