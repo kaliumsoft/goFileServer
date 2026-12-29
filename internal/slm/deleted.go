@@ -518,3 +518,31 @@ func (w Worker) purge(ctx context.Context, c mirrored) error {
 	slog.DebugContext(ctx, "mirror copy of deleted file purged", "destination_storage", c.dst, "object", c.key)
 	return w.Queue.DB.InTx(ctx, func(tx *db.Tx) error { return forget(ctx, tx, c) })
 }
+
+// DeletedCopy is one mirror copy of a deleted file that is still kept.
+type DeletedCopy struct {
+	SourceSID, StorageID, Size, DeletedAt int64
+	SourcePath, ObjectKey                 string
+}
+
+// ListDeleted returns a page of the mirror trash, newest first, with the number and size of all kept copies.
+func ListDeleted(ctx context.Context, d *db.DB, limit, offset int) (rows []DeletedCopy, total int, size int64, err error) {
+	const from = ` FROM slm_copies c JOIN slm_generations g ON g.id=c.generation_id WHERE c.deleted_at>0`
+	if err := d.QueryRow(ctx, `SELECT COUNT(*), CAST(COALESCE(SUM(g.size),0) AS BIGINT)`+from).Scan(&total, &size); err != nil {
+		return nil, 0, 0, err
+	}
+	res, err := d.Query(ctx, `SELECT COALESCE(g.source_storage_id,0), c.storage_id, g.size, c.deleted_at, g.source_path, c.object_key`+
+		from+` ORDER BY c.deleted_at DESC, c.id DESC LIMIT ? OFFSET ?`, limit, offset)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer res.Close()
+	for res.Next() {
+		var c DeletedCopy
+		if err := res.Scan(&c.SourceSID, &c.StorageID, &c.Size, &c.DeletedAt, &c.SourcePath, &c.ObjectKey); err != nil {
+			return nil, 0, 0, err
+		}
+		rows = append(rows, c)
+	}
+	return rows, total, size, res.Err()
+}

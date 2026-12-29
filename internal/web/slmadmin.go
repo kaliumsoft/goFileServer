@@ -260,7 +260,7 @@ func (h *Handler) slmQuarantineRepairAPI(w http.ResponseWriter, r *http.Request)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, h.basePath()+"/admin?tab=quarantine", http.StatusSeeOther)
+	http.Redirect(w, r, h.basePath()+"/admin?tab=recovery&view=quarantine", http.StatusSeeOther)
 }
 
 // slmQuarantineDiscardAPI takes one quarantined replica out of the mirror count. Its bytes stay on the storage.
@@ -277,7 +277,7 @@ func (h *Handler) slmQuarantineDiscardAPI(w http.ResponseWriter, r *http.Request
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, h.basePath()+"/admin?tab=quarantine", http.StatusSeeOther)
+	http.Redirect(w, r, h.basePath()+"/admin?tab=recovery&view=quarantine", http.StatusSeeOther)
 }
 
 func (h *Handler) slmPolicyBreakAPI(w http.ResponseWriter, r *http.Request) {

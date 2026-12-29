@@ -1,0 +1,42 @@
+{{define "recovery"}}{{with .Recovery}}
+<h2>Recovery &amp; cleanup</h2>
+<nav class="tabs" aria-label="Recovery sections">
+  {{range .Tabs}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
+</nav>
+{{if .Done}}<p class="notice" role="status">{{.Done}}</p>{{end}}
+{{if or (eq .View "trash") (eq .View "versions")}}
+<form method="get" action="{{$.BasePath}}/admin" class="field"><input type="hidden" name="tab" value="recovery"><input type="hidden" name="view" value="{{.View}}">
+  <label for="rspace">User or mount</label><select id="rspace" name="space"><option value="0">All users and mounts</option>{{range .Spaces}}<option value="{{.ID}}"{{if eq .ID $.Recovery.Space}} selected{{end}}>{{.Name}}</option>{{end}}</select>
+  <div class="form-actions"><button type="submit" class="secondary">Show</button></div></form>
+<form method="get" action="{{$.BasePath}}/admin" class="field"><input type="hidden" name="tab" value="recovery"><input type="hidden" name="view" value="{{.View}}"><input type="hidden" name="space" value="{{.Space}}"><input type="hidden" name="preview" value="1">
+  <label for="rolder">Purge {{if eq .View "trash"}}items deleted{{else}}versions saved{{end}} more than this many days ago</label><input id="rolder" name="older" type="number" min="1" value="30" required>
+  <div class="form-actions"><button type="submit" class="secondary"{{if not .Space}} disabled title="Choose a user or mount and press Show first."{{end}}>Preview purge</button></div></form>
+{{if .Preview}}<div class="slm-callout" role="status">
+  {{if .MatchCount}}<p><strong>{{.MatchCount}} {{if eq .View "trash"}}item(s){{else}}version(s){{end}}, {{.MatchSize}}</strong> match.</p>
+  <form method="post" action="{{$.BasePath}}/admin/recovery/{{.View}}/purge" data-confirm="Permanently delete {{.MatchCount}} {{if eq .View "trash"}}item(s), {{.MatchSize}}, with their older versions{{else}}older version(s), {{.MatchSize}}{{end}}? This cannot be undone.">
+    <input type="hidden" name="space" value="{{.Space}}"><input type="hidden" name="before" value="{{.Before}}">{{range .IDs}}<input type="hidden" name="id" value="{{.}}">{{end}}
+    <button type="submit" class="danger">Purge {{.MatchCount}} ({{.MatchSize}})</button></form>
+  {{else}}<p>Nothing matches. Nothing is selected or old enough.</p>{{end}}
+</div>{{end}}
+{{if eq .View "trash"}}<p class="muted">Restore never uses the original place: the item goes to a new admin_restored folder of the same user or mount, under its original path.</p>{{end}}
+{{if .Rows}}
+<p class="muted">{{.Summary}}</p>
+<form method="get" action="{{$.BasePath}}/admin" id="purge-sel"><input type="hidden" name="tab" value="recovery"><input type="hidden" name="view" value="{{.View}}"><input type="hidden" name="space" value="{{.Space}}"><input type="hidden" name="preview" value="1">
+  <div class="form-actions"><button type="submit" class="danger">Purge selected{{if eq .View "versions"}} files' versions{{end}}…</button></div></form>
+{{template "pager" .Pager}}
+<div class="table-wrap"><table class="data-table" aria-label="{{if eq .View "trash"}}Trash{{else}}Versions{{end}}"><thead><tr><th class="pick-col"><span class="sr-only">Select</span></th><th>{{if eq .View "trash"}}Name{{else}}File{{end}}</th><th>User or mount</th>{{if eq .View "trash"}}<th>Original path</th><th>Size</th><th>Deleted · UTC</th><th>Controls</th>{{else}}<th>Versions</th><th>Total size</th>{{end}}</tr></thead><tbody>
+{{range .Rows}}<tr><td class="pick-col"><input type="checkbox" name="id" value="{{.ID}}" form="purge-sel" aria-label="Select {{.Path}}"></td><td data-label="Name">{{.Name}}{{if .IsDir}}/{{end}}</td><td data-label="User or mount">{{.Space}}</td>{{if eq $.Recovery.View "trash"}}<td data-label="Original path"><code>{{.Path}}</code></td><td data-label="Size">{{.Size}}</td><td data-label="Deleted">{{.When}}</td><td data-label="Controls"><form method="post" action="{{$.BasePath}}/admin/recovery/trash/{{.ID}}/restore"><input type="hidden" name="space" value="{{$.Recovery.Space}}"><button type="submit" class="quiet" aria-label="Restore {{.Name}}">Restore</button></form></td>{{else}}<td data-label="Versions">{{.Versions}}</td><td data-label="Total size">{{.Size}}</td>{{end}}</tr>
+{{end}}</tbody></table></div>
+{{template "pager" .Pager}}
+{{else}}<div class="slm-empty"><strong>{{if eq .View "trash"}}No trash{{else}}No older versions{{end}}</strong></div>{{end}}
+{{end}}
+{{if eq .View "mirror"}}
+<p class="muted">Mirror copies of deleted files, kept until their keep time passes. View only. {{.Summary}}</p>
+{{if .Rows}}{{template "pager" .Pager}}
+<div class="table-wrap"><table class="data-table" aria-label="Mirror trash"><thead><tr><th>File</th><th>User or mount</th><th>Mirror copy</th><th>Size</th><th>Deleted · UTC</th></tr></thead><tbody>
+{{range .Rows}}<tr><td data-label="File"><code>{{.Path}}</code></td><td data-label="User or mount">{{.Space}}</td><td data-label="Mirror copy">{{.Name}}</td><td data-label="Size">{{.Size}}</td><td data-label="Deleted">{{.When}}</td></tr>
+{{end}}</tbody></table></div>
+{{template "pager" .Pager}}
+{{else}}<div class="slm-empty"><strong>Mirror trash is empty</strong></div>{{end}}
+{{end}}
+{{end}}{{end}}
