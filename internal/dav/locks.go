@@ -52,7 +52,8 @@ func (h *Handler) writable(w http.ResponseWriter, r *http.Request, u *users.User
 }
 
 type lockInfo struct {
-	Owner struct {
+	Shared *struct{} `xml:"lockscope>shared"`
+	Owner  struct {
 		Inner string `xml:",innerxml"`
 	} `xml:"owner"`
 }
@@ -103,6 +104,10 @@ func (h *Handler) lock(w http.ResponseWriter, r *http.Request, u *users.User, t 
 	var info lockInfo
 	if err := xml.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&info); err != nil {
 		http.Error(w, "bad LOCK body", http.StatusBadRequest)
+		return
+	}
+	if info.Shared != nil {
+		http.Error(w, "only exclusive locks are supported", http.StatusForbidden)
 		return
 	}
 	if !h.writable(w, r, u, t.path) {
