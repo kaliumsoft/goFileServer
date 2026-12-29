@@ -286,6 +286,15 @@ func (s *Service) statByID(ctx context.Context, u *users.User, id int64) (*Node,
 	return nil, files.ErrNotExist
 }
 
+// StatByID is the file with this ID as u sees it.
+func (s *Service) StatByID(ctx context.Context, u *users.User, id int64) (*Node, error) {
+	u, err := s.principal(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	return s.statByID(ctx, u, id)
+}
+
 // VersionsByID lists the older versions of the file with this ID (needs Update).
 func (s *Service) VersionsByID(ctx context.Context, u *users.User, id int64) (*Node, []files.Version, error) {
 	unlock, lerr := s.lockFile(ctx, id)
