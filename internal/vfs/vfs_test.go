@@ -1174,6 +1174,11 @@ func TestHiddenMirrorGroup(t *testing.T) {
 	if f.visible(f.b, "Mirror") {
 		t.Fatal("group bypassed SLM restriction")
 	}
+	_, err = f.d.Exec(f.ctx, `UPDATE users SET is_admin = TRUE WHERE id = ?`, f.b.ID)
+	f.must(err)
+	if f.visible(f.b, "Mirror") {
+		t.Fatal("admin sees an SLM-only mount")
+	}
 }
 
 func TestPerUserGroupMount(t *testing.T) {
