@@ -15,18 +15,21 @@ import (
 	_ "image/png"
 	"io"
 	"io/fs"
+	"ncclone/internal/auth"
 	"ncclone/internal/config"
+	"ncclone/internal/files"
+	"ncclone/internal/vfs"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
 	thumbSize      = 96
-	thumbMaxBytes  = 20 << 20
+	thumbMaxBytes  = files.PreviewMaxBytes
 	thumbMaxPixels = 12_000_000 // decoding is O(pixels) in memory and time; bigger images just show the generic icon
 	// thumbBuildTimeout ends a build, including the wait for a slot, so a hung backend cannot hold a read slot for ever.
 	thumbBuildTimeout = 2 * time.Minute
@@ -59,7 +62,34 @@ func SweepThumbs(dataDir string, age time.Duration) {
 	})
 }
 
-func (h *Handler) registerThumbs(mux *http.ServeMux) { mux.HandleFunc("GET /thumb", h.thumb) }
+func (h *Handler) registerThumbs(mux *http.ServeMux) {
+	mux.HandleFunc("GET /thumb", h.thumb)
+	mux.Handle("GET /index.php/core/preview", h.Auth.Require(http.HandlerFunc(h.preview)))
+}
+
+// preview is the thumbnail the Nextcloud apps ask for, by file ID. Sizes are rounded up to a few, to bound the cache.
+func (h *Handler) preview(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	id, err := strconv.ParseInt(q.Get("fileId"), 10, 64)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	n, err := h.FS.StatByID(r.Context(), auth.From(r.Context()).User, id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	x, _ := strconv.Atoi(q.Get("x"))
+	y, _ := strconv.Atoi(q.Get("y"))
+	side := thumbSize
+	for _, s := range []int{256, 512} {
+		if max(x, y) > side {
+			side = s
+		}
+	}
+	h.serveThumb(w, r, n, side)
+}
 
 // thumb serves a small JPEG of a png, jpg or gif the user can read. It is made once and kept in the data dir
 // (thumbFile); the browser also caches it (ETag + max-age). WebP, HEIC and SVG are not decoded.
@@ -70,25 +100,31 @@ func (h *Handler) thumb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := strings.Trim(r.URL.Query().Get("path"), "/")
-	switch strings.ToLower(path.Ext(p)) {
-	case ".png", ".jpg", ".jpeg", ".gif":
-	default:
-		http.NotFound(w, r)
-		return
-	}
 	n, err := h.FS.Stat(r.Context(), id.User, p)
-	if err != nil || n.Entry.IsDir || n.Entry.Size > thumbMaxBytes {
+	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	etag := `"t` + n.Entry.ETag + `"`
+	h.serveThumb(w, r, n, thumbSize)
+}
+
+func (h *Handler) serveThumb(w http.ResponseWriter, r *http.Request, n *vfs.Node, side int) {
+	if n.Entry.IsDir || !files.Previewable(n.Entry.Path, n.Entry.Size) {
+		http.NotFound(w, r)
+		return
+	}
+	version := n.Entry.ETag
+	if side != thumbSize {
+		version += "@" + strconv.Itoa(side)
+	}
+	etag := `"t` + version + `"`
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	if r.Header.Get("If-None-Match") == etag {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	cache := h.thumbFile(n.Entry.StorageID, n.Entry.ID, n.Entry.ETag)
+	cache := h.thumbFile(n.Entry.StorageID, n.Entry.ID, version)
 	var prior *thumbFail
 	jpg, err := os.ReadFile(cache)
 	if err == nil {
@@ -109,7 +145,7 @@ func (h *Handler) thumb(w http.ResponseWriter, r *http.Request) {
 			// Other visitors wait for this build, so it must not end when the first one leaves.
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), thumbBuildTimeout)
 			defer cancel()
-			return h.makeThumb(ctx, n.Entry.StorageID, n.Entry.Path, cache, prior)
+			return h.makeThumb(ctx, n.Entry.StorageID, n.Entry.Path, cache, prior, side)
 		})
 		jpg, err = nil, ferr
 		if err == nil {
@@ -126,7 +162,7 @@ func (h *Handler) thumb(w http.ResponseWriter, r *http.Request) {
 }
 
 // makeThumb decodes the image, shrinks it and saves the JPEG at cache (best effort) while returning it.
-func (h *Handler) makeThumb(ctx context.Context, sid int64, p, cache string, prior *thumbFail) ([]byte, error) {
+func (h *Handler) makeThumb(ctx context.Context, sid int64, p, cache string, prior *thumbFail, side int) ([]byte, error) {
 	raw, err := func() ([]byte, error) {
 		select {
 		case readSlots <- struct{}{}:
@@ -159,7 +195,7 @@ func (h *Handler) makeThumb(ctx context.Context, sid int64, p, cache string, pri
 		return nil, h.recordFail(cache, prior)
 	}
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, shrink(src, thumbSize), &jpeg.Options{Quality: 80}); err != nil {
+	if err := jpeg.Encode(&buf, shrink(src, side), &jpeg.Options{Quality: 80}); err != nil {
 		return nil, err
 	}
 	saveThumb(cache, buf.Bytes())
