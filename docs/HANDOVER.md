@@ -5,6 +5,7 @@
 Read this first. Then read `docs/DESIGN.md` (architecture) and `README.md` (how to run).
 Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git show 136e455:docs/HANDOVER.md`.
 
+- 2026-12-29: `GET /index.php/204` answers 204 (was 404). The Android app sent no uploads or deletes. Not yet confirmed with the phone. Test: the end-to-end flow.
 - 2026-12-29: `HEAD` on a WebDAV folder answers 200 (was 405). The Android app got the 405 right after sign-in, started the sign-in again and waited for ever. Not yet confirmed with the phone. Test: the end-to-end flow.
 - 2026-12-29: `/remote.php/dav` without the slash is served instead of redirected (307). The Android app stopped at the redirect when adding the account. Not yet confirmed with the phone. Test: `TestDAVRootWithoutSlashAsksForLogin`.
 - 2026-12-29: long file names on the Activity page wrap instead of being cut off. Not checked in a browser.
