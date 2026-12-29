@@ -400,9 +400,10 @@ func janitorTick(ctx context.Context, store *kv.Store, uploadDir, dataDir string
 	}
 }
 
-// limitBodies caps request bodies of the web UI and OCS at 1 MiB and gives them one minute to arrive; DAV (uploads) is exempt.
+// limitBodies caps request bodies of the web UI and OCS at 1 MiB (the avatar upload: web.AvatarBodyLimit) and gives them one minute to arrive; DAV (uploads) is exempt.
 func limitBodies(h http.Handler) http.Handler {
 	small := http.MaxBytesHandler(h, 1<<20)
+	upload := http.MaxBytesHandler(h, web.AvatarBodyLimit)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/remote.php/") {
 			h.ServeHTTP(w, r)
@@ -410,6 +411,10 @@ func limitBodies(h http.Handler) http.Handler {
 		}
 		// A client that trickles a body must not hold the connection forever (not for DAV: uploads can be slow).
 		http.NewResponseController(w).SetReadDeadline(time.Now().Add(time.Minute))
+		if r.URL.Path == "/account/avatar" {
+			upload.ServeHTTP(w, r)
+			return
+		}
 		small.ServeHTTP(w, r)
 	})
 }

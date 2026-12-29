@@ -15,6 +15,7 @@ Branch `devel/v1.1.0` has a large round committed on 2026-12-23 after `2544909`,
 
 ## Current state
 
+- 2026-12-29: user pictures (migration 051). Upload or opt-in Gravatar (off by default) on Account → Profile; an upload wins. Served to signed-in users at `GET /index.php/avatar/{user}/{size}`, `/avatar/...` and `/remote.php/dav/avatars/{user}/{size}.png`. EXIF rotation is not applied. The Account page was checked as saved HTML in headless Firefox, not yet on the VM or with the phone. Test: `TestAvatar`.
 - 2026-12-29: the Nextcloud apps can stream: `POST /ocs/v2.php/apps/dav/api/v1/direct` gives a link (`/remote.php/direct/<token>`) that needs no sign-in, reads one file for 8 hours while its maker still can, supports ranges, and is hidden in this server's log (a reverse proxy may log it). Not yet confirmed with the phone. Test: `TestDirectLink`.
 - 2026-12-29: the Nextcloud apps get thumbnails: `GET /index.php/core/preview?fileId=&x=&y=` (96, 256 or 512 px) and `nc:has-preview`. png, jpg and gif up to 20 MB. Folders an app already listed may need a new listing. Not yet confirmed with the phone. Test: `TestAppPreview`.
 - 2026-12-29: `GET /index.php/204` answers 204 (was 404). The Android app sent no uploads or deletes. Not yet confirmed with the phone. Test: the end-to-end flow.

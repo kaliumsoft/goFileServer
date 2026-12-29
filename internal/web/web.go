@@ -34,11 +34,20 @@ var tmplFS embed.FS
 var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 	// css inlines the one stylesheet: no extra request and no base-path handling on nested routes.
 	"bytes":    sizeText,
+	"initial":  initial,
 	"unixDate": func(t int64) string { return time.Unix(t, 0).UTC().Format("2006-01-02 15:04") },
 	"css":      func() template.CSS { b, _ := tmplFS.ReadFile("static/app.css"); return template.CSS(b) },
 }).ParseFS(tmplFS, "templates/*.html"))
 
 const flowTTL = 20 * time.Minute
+
+// initial is the letter shown for a user without a picture.
+func initial(u *users.User) string {
+	for _, c := range u.DisplayName + u.Username {
+		return strings.ToUpper(string(c))
+	}
+	return ""
+}
 
 type Handler struct {
 	Auth      *auth.Auth
@@ -70,6 +79,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	h.registerSearch(mux)
 	h.registerFavorites(mux)
 	h.registerThumbs(mux)
+	h.registerAvatars(mux)
 	h.registerJobs(mux)
 	mux.HandleFunc("GET /login", h.loginPage)
 	mux.HandleFunc("POST /login", h.login)
