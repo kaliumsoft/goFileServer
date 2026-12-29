@@ -5,6 +5,7 @@
 Read this first. Then read `docs/DESIGN.md` (architecture) and `README.md` (how to run).
 Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git show 136e455:docs/HANDOVER.md`.
 
+- 2026-12-29: long file names on the Activity page wrap instead of being cut off. Not checked in a browser.
 - 2026-12-29: mirror jobs no longer fail for ever with `405 Method Not Allowed` when the S3 bucket has had versioning and a deleted key is not flagged as a delete marker: `statObject` then asks the listing. Cause not confirmed against the real service. Test: `TestS3DeleteMarker405`.
 - 2026-12-21: Recovery of an interrupted same-storage rename checks the destination tree when the source has disappeared before the database commit. It keeps the original IDs and skips source deletion during cleanup so a replacement created during recovery survives. Regression: `TestRecoverFinishesInterruptedInStorageRename`.
 
