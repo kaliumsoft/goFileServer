@@ -16,17 +16,29 @@ import (
 // searchSlots lets two searches read the index at once, server-wide.
 var searchSlots = make(chan struct{}, 2)
 
-// searchForm is how names are compared: in lower case, and with one form for letters like "é", which Macs store as two characters.
-func searchForm(name string) string { return norm.NFC.String(strings.ToLower(name)) }
+// SearchForm is how names are compared: in lower case, and with one form for letters like "é", which Macs store as two characters.
+func SearchForm(name string) string { return norm.NFC.String(strings.ToLower(name)) }
 
 // Search returns the files and folders in u's tree whose name contains term, newest first, without the first skip.
 // more reports that others follow. It reads the index, not the disks: a change made behind the server's back is found
 // after the next listing or scan of its folder.
 func (s *Service) Search(ctx context.Context, u *users.User, term string, skip, limit int) (found []*Node, more bool, err error) {
-	term = searchForm(term)
+	term = SearchForm(term)
 	if term == "" || len(term) > 255 { // no name is longer
 		return nil, false, nil
 	}
+	return s.find(ctx, u, term, func(p string, _ int64, _ bool) bool {
+		return strings.Contains(SearchForm(path.Base(p)), term)
+	}, skip, limit)
+}
+
+// Match is Search for any test keep makes of an item's view path, modification time and kind.
+func (s *Service) Match(ctx context.Context, u *users.User, keep func(viewPath string, mtime int64, isDir bool) bool, skip, limit int) ([]*Node, bool, error) {
+	return s.find(ctx, u, "", keep, skip, limit)
+}
+
+// find is the walk behind Search and Match. term only narrows the index read; keep decides.
+func (s *Service) find(ctx context.Context, u *users.User, term string, keep func(string, int64, bool) bool, skip, limit int) (found []*Node, more bool, err error) {
 	select {
 	case searchSlots <- struct{}{}:
 		defer func() { <-searchSlots }()
@@ -48,9 +60,9 @@ func (s *Service) Search(ctx context.Context, u *users.User, term string, skip, 
 	var matches []match
 	for i := -1; i < len(roots); i++ { // -1 is the home
 		r, inRoot := root{sid: u.HomeStorageID}, 0
-		// add keeps a matching name, unless a deeper root covers its path. It returns false once this root has enough.
-		add := func(viewPath string, mtime int64) bool {
-			if !strings.Contains(searchForm(path.Base(viewPath)), term) {
+		// add keeps a matching item, unless a deeper root covers its path. It returns false once this root has enough.
+		add := func(viewPath string, mtime int64, isDir bool) bool {
+			if !keep(viewPath, mtime, isDir) {
 				return true
 			}
 			for j, other := range roots {
@@ -70,10 +82,10 @@ func (s *Service) Search(ctx context.Context, u *users.User, term string, skip, 
 			if r.permissions&Read == 0 {
 				continue
 			}
-			add(r.point, r.entry.MTime)
+			add(r.point, r.entry.MTime, r.entry.IsDir)
 		}
-		err := s.Files.Find(ctx, r.sid, r.physical, term, func(p string, mtime int64) bool {
-			return hidden(p) || add(path.Join(r.point, strings.TrimPrefix(p[len(r.physical):], "/")), mtime)
+		err := s.Files.Find(ctx, r.sid, r.physical, term, func(p string, mtime int64, isDir bool) bool {
+			return hidden(p) || add(path.Join(r.point, strings.TrimPrefix(p[len(r.physical):], "/")), mtime, isDir)
 		})
 		if err != nil {
 			return nil, false, err
