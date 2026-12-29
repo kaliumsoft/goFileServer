@@ -39,7 +39,7 @@ func (h *Handler) versions(w http.ResponseWriter, r *http.Request, u *users.User
 			return
 		}
 	}
-	root := h.BasePath + versionsPrefix + u.Username + "/versions/" + parts[1] + "/"
+	root := h.BasePath + public(r.Context(), versionsPrefix+u.Username+"/versions/"+parts[1]+"/")
 	switch {
 	case r.Method == "PROPFIND" && len(parts) == 2:
 		d, ok := depth(w, r)

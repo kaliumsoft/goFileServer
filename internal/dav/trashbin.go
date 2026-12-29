@@ -23,7 +23,7 @@ func (h *Handler) trashbin(w http.ResponseWriter, r *http.Request, u *users.User
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	root := h.BasePath + trashbinPrefix + u.Username + "/trash/"
+	root := h.BasePath + public(r.Context(), trashbinPrefix+u.Username+"/trash/")
 	rest = strings.Trim(rest, "/")
 	items, err := h.FS.TrashItems(r.Context(), u)
 	if err != nil {

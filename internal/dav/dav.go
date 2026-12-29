@@ -26,6 +26,7 @@ type Handler struct {
 	Files      *files.Service
 	FS         *vfs.Service // authorization + mounts/shares view; all user-facing operations go through it
 	BasePath   string       // path part of base_url, "" when served at the root
+	FilesPath  string       // other name of remote.php in URLs, "" = none
 	UploadDir  string       // staging area for chunked uploads
 	MaxChunk   int64        // bytes allowed in one chunk, 0 = default
 	MaxStaged  int64        // bytes of unfinished uploads per user, 0 = default
@@ -112,6 +113,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	t.prefix = public(r.Context(), t.prefix)
 	switch r.Method {
 	case http.MethodOptions:
 		w.Header().Set("DAV", "1, 2, 3")
@@ -323,7 +325,7 @@ func (h *Handler) destination(r *http.Request, u *users.User) (string, bool) {
 	if err != nil || d.Path == "" {
 		return "", false
 	}
-	p, ok := strings.CutPrefix(d.Path, h.BasePath)
+	p, ok := h.internal(d.Path)
 	if !ok {
 		return "", false
 	}

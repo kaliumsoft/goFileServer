@@ -38,7 +38,7 @@ func (h *Handler) ifHolds(r *http.Request, u *users.User) bool {
 			if strings.HasPrefix(part, "<") {
 				resource = ""
 				if tag, err := url.Parse(strings.Trim(part, "<>")); err == nil {
-					resource = strings.TrimPrefix(tag.Path, h.BasePath)
+					resource, _ = h.internal(tag.Path)
 				}
 			}
 		case strings.EqualFold(part, "not"):
