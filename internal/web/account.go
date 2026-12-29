@@ -92,6 +92,9 @@ func (h *Handler) renderAccount(w http.ResponseWriter, r *http.Request, id *auth
 		}
 		data["Sessions"] = sessions
 	}
+	if a, err := h.Auth.Users.Avatar(r.Context(), id.User.ID); err == nil {
+		data["HasPicture"], data["Gravatar"] = len(a.Picture) > 0, a.Gravatar
+	}
 	data["Email"] = id.User.Email
 	data["DisplayName"] = id.User.DisplayName
 	h.render(w, code, "account.html", data)

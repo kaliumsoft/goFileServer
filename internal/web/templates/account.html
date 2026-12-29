@@ -3,7 +3,7 @@
 {{template "header" .}}
 <header class="toolbar">
   <div>
-    <h1>Account</h1>
+    <h1>{{template "avatar" .}} Account</h1>
     <p class="muted">{{if .User.DisplayName}}{{.User.DisplayName}}{{else}}{{.User.Username}}{{end}}{{if and .User.DisplayName (ne .User.DisplayName .User.Username)}} · {{.User.Username}}{{end}}{{if .Email}} · {{.Email}}{{end}}</p>
   </div>
   <section class="storage" aria-label="Storage">
@@ -43,6 +43,21 @@
         <p class="field-hint">Auto follows each device’s light or dark setting.</p>
       </fieldset>
       <div class="form-actions"><button type="submit">Save profile</button></div>
+    </form>
+  </section>
+  <section class="account-section" aria-label="Picture">
+    <h2>Picture</h2>
+    <p class="muted">PNG, JPEG or GIF, up to 5 MB. It is cropped to a square. Signed-in users of this server can see it.</p>
+    <form method="post" action="{{.BasePath}}/account/avatar" enctype="multipart/form-data">
+      <div class="field"><label for="picture">Picture file</label><input id="picture" name="picture" type="file" accept="image/png,image/jpeg,image/gif" required></div>
+      <div class="form-actions"><button type="submit">Upload picture</button></div>
+    </form>
+    {{if .HasPicture}}<form method="post" action="{{.BasePath}}/account/avatar/remove"><div class="form-actions"><button class="secondary" type="submit">Remove picture</button></div></form>{{end}}
+    <form method="post" action="{{.BasePath}}/account/avatar/gravatar">
+      <p id="gravatar-help" class="muted">Gravatar is used when you have not uploaded a picture. Turning it on makes this server send a hash of your email to gravatar.com, which can identify your email address.</p>
+      <label class="check"{{if not .Email}} title="Add an email to your profile to use Gravatar."{{end}}><input type="checkbox" name="gravatar" value="1" aria-describedby="gravatar-help"{{if .Gravatar}} checked{{end}}{{if and (not .Email) (not .Gravatar)}} disabled{{end}}> Use Gravatar</label>
+      {{if not .Email}}<p class="field-hint">Add an email to your profile to use Gravatar.</p>{{end}}
+      <div class="form-actions"><button type="submit"{{if and (not .Email) (not .Gravatar)}} disabled title="Add an email to your profile to use Gravatar."{{end}}>Save Gravatar setting</button></div>
     </form>
   </section>
 

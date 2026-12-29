@@ -11,7 +11,7 @@ import (
 )
 
 // Top-level paths the server already serves: files_path cannot take one of them.
-var reservedPaths = []string{"account", "activity", "admin", "api", "auth", "favorites", "healthz", "info", "jobs", "login",
+var reservedPaths = []string{"account", "activity", "admin", "api", "auth", "avatar", "favorites", "healthz", "info", "jobs", "login",
 	"logout", "notifications", "ocs", "s", "search", "shares", "static", "status", "thumb", "trash", "versions", "zip"}
 
 var aliasName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)

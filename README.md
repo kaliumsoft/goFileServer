@@ -61,6 +61,10 @@ Each user home counts as a storage of its own. When an account is deleted, its h
 
 If you emptied or replaced the disk on purpose, or restored it without `.ncc`, create the file `.ncc/accept-empty` in that folder. The server must be able to write to `.ncc`. It deletes the file when it opens the storage. Files missing from the disk then leave the index, with their shares and versions, when their folder is listed. Open the folder or run `mount rescan` right away: if the server restarts first, a storage that is still empty is refused again.
 
+## User pictures
+
+On **Account** each user can upload a PNG, JPEG or GIF (up to 5 MB, cropped to a square) or turn on Gravatar, which is off by default. With Gravatar on, the server (never the browser or app) sends a SHA-256 hash of the user's email to gravatar.com; the hash can identify the email address. An uploaded picture wins. Pictures are shown to signed-in users only, in the web UI and in Nextcloud apps.
+
 ## Storage Lifecycle Management
 
 SLM implementation status, phase checklists, operational limits and verification steps are in [`docs/STORAGE-LIFECYCLE.md`](docs/STORAGE-LIFECYCLE.md). The current implementation is on `devel/v1.0.0`; destructive retirement remains explicit and approval-bound.
