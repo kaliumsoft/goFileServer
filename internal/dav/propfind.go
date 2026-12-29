@@ -97,7 +97,7 @@ func (h *Handler) props(e *files.Entry, u *users.User, perms, quota string) []pr
 		p(nsOC, "owner-id", escape(u.Username)),
 		p(nsOC, "owner-display-name", escape(u.DisplayName)),
 		p(nsOC, "favorite", "0"),
-		p(nsNC, "has-preview", "false"),
+		p(nsNC, "has-preview", strconv.FormatBool(!e.IsDir && files.Previewable(e.Path, e.Size))),
 		p(nsNC, "is-encrypted", "0"),
 	}
 	if e.IsDir {
