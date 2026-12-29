@@ -302,30 +302,44 @@ func (h *Handler) propfind(w http.ResponseWriter, r *http.Request, u *users.User
 		fail(w, r, err)
 		return
 	}
+	all, ok := h.nodeProps(w, r, u, append([]*vfs.Node{n}, kids...))
+	if !ok {
+		return
+	}
+	m := newMultistatus(w)
+	m.add(h.href(t.prefix, t.path, n.Entry.IsDir), all(n), want)
+	for _, k := range kids {
+		m.add(h.href(t.prefix, k.ViewPath, k.Entry.IsDir), all(k), want)
+	}
+	m.send()
+}
+
+// nodeProps loads what the listing of nodes needs and returns the properties of each. false = it replied with an error.
+func (h *Handler) nodeProps(w http.ResponseWriter, r *http.Request, u *users.User, nodes []*vfs.Node) (func(*vfs.Node) []prop, bool) {
 	room, err := h.FS.QuotaRoom(r.Context(), u)
 	if err != nil {
 		fail(w, r, err)
-		return
+		return nil, false
 	}
 	quota := "-3" // -3: no quota (Nextcloud reads it as unlimited)
 	if room >= 0 {
 		quota = strconv.FormatInt(room, 10)
 	}
-	ids := []int64{n.Entry.ID}
-	for _, k := range kids {
-		ids = append(ids, k.Entry.ID)
+	ids := make([]int64, len(nodes))
+	for i, n := range nodes {
+		ids[i] = n.Entry.ID
 	}
 	stored, err := h.FS.Props(r.Context(), ids)
 	if err != nil {
 		fail(w, r, err)
-		return
+		return nil, false
 	}
 	favorites, err := h.FS.FavoriteIDs(r.Context(), u)
 	if err != nil {
 		fail(w, r, err)
-		return
+		return nil, false
 	}
-	all := func(n *vfs.Node) []prop {
+	return func(n *vfs.Node) []prop {
 		out := append(h.props(n.Entry, u, permissions(n, u), quota), h.lockProps(n, u)...)
 		if favorites[n.Entry.ID] {
 			for i := range out {
@@ -338,11 +352,5 @@ func (h *Handler) propfind(w http.ResponseWriter, r *http.Request, u *users.User
 			out = append(out, prop{p.Name, p.Value})
 		}
 		return out
-	}
-	m := newMultistatus(w)
-	m.add(h.href(t.prefix, t.path, n.Entry.IsDir), all(n), want)
-	for _, k := range kids {
-		m.add(h.href(t.prefix, k.ViewPath, k.Entry.IsDir), all(k), want)
-	}
-	m.send()
+	}, true
 }

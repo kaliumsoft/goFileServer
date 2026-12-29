@@ -44,6 +44,7 @@ type target struct {
 }
 
 const (
+	rootPath      = "/remote.php/dav/"
 	filesPrefix   = "/remote.php/dav/files/"
 	uploadsPrefix = "/remote.php/dav/uploads/"
 	legacyPrefix  = "/remote.php/webdav"
@@ -107,6 +108,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, versionsPrefix) {
 		h.versions(w, r, u)
 		return
+	}
+	if r.URL.Path == rootPath {
+		switch r.Method {
+		case http.MethodOptions:
+			w.Header().Set("DAV", "1, 2, 3")
+			// The Android app searches only when this lists SEARCH.
+			w.Header().Set("Allow", "OPTIONS, PROPFIND, SEARCH")
+			return
+		case "PROPFIND":
+			h.rootPropfind(w, r, u)
+			return
+		case "SEARCH":
+			h.search(w, r, u)
+			return
+		}
 	}
 	t, ok := parse(u, r.URL.Path)
 	if !ok {

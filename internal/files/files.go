@@ -469,7 +469,7 @@ func subtree(p string) (string, string) {
 // It is a rough filter: the databases ignore the case of ASCII letters only, so any other character matches everything,
 // as do the wildcards % and _. fn must check the name.
 // shortcut: reads every path below dir, 60 ms for 100,000 files on SQLite; add a trigram index when that gets too slow.
-func (s *Service) Find(ctx context.Context, sid int64, dir, term string, fn func(p string, mtime int64) bool) error {
+func (s *Service) Find(ctx context.Context, sid int64, dir, term string, fn func(p string, mtime int64, isDir bool) bool) error {
 	like := strings.Map(func(r rune) rune {
 		if r == 0 || r == '\\' || r > unicode.MaxASCII {
 			return '%'
@@ -477,7 +477,7 @@ func (s *Service) Find(ctx context.Context, sid int64, dir, term string, fn func
 		return r
 	}, term)
 	lo, hi := subtree(dir)
-	rows, err := s.DB.Query(ctx, `SELECT path, mtime FROM filecache WHERE storage_id = ? AND path > ? AND path < ?
+	rows, err := s.DB.Query(ctx, `SELECT path, mtime, is_dir FROM filecache WHERE storage_id = ? AND path > ? AND path < ?
 		AND lower(path) LIKE ? ORDER BY mtime DESC, path`, sid, lo, hi, "%"+like+"%")
 	if err != nil {
 		return err
@@ -486,10 +486,11 @@ func (s *Service) Find(ctx context.Context, sid int64, dir, term string, fn func
 	for rows.Next() {
 		var p string
 		var mtime int64
-		if err := rows.Scan(&p, &mtime); err != nil {
+		var isDir bool
+		if err := rows.Scan(&p, &mtime, &isDir); err != nil {
 			return err
 		}
-		if !fn(p, mtime) {
+		if !fn(p, mtime, isDir) {
 			return nil
 		}
 	}
