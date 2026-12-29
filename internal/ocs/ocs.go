@@ -72,6 +72,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.Auth.Require(http.HandlerFunc(h.user)).ServeHTTP(w, r)
 	case "/core/apppassword":
 		h.Auth.Require(http.HandlerFunc(h.revoke)).ServeHTTP(w, r)
+	case "/apps/dav/api/v1/direct":
+		h.Auth.Require(http.HandlerFunc(h.direct)).ServeHTTP(w, r)
 	case "/apps/files_sharing/api/v1/sharees":
 		h.Auth.Require(http.HandlerFunc(h.sharees)).ServeHTTP(w, r)
 	case "/search/providers":

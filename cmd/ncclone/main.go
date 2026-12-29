@@ -297,6 +297,7 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	o := &ocs.Handler{Auth: a, Files: fs, FS: vfsvc, BaseURL: cfg.BaseURL}
 	mux.Handle("/ocs/v1.php/", o)
 	mux.Handle("/ocs/v2.php/", o)
+	mux.HandleFunc("GET "+ocs.DirectPath+"{token}", o.ServeDirect)
 	mux.Handle("GET /api/sync/v1/version", a.Require(versionHandler(v)))
 	filesPath := filesAlias(cfg.FilesPath)
 	dh := a.Require(&dav.Handler{Files: fs, FS: vfsvc, BasePath: basePath, FilesPath: filesPath, UploadDir: cfg.UploadTempDir(),
@@ -461,6 +462,10 @@ func logRequests(h http.Handler, clientAddr func(*http.Request) string, basePath
 func logPath(p, basePath string) string {
 	p = path.Clean("/" + p) // the router redirects unclean paths, so they can hold a token too
 	for _, base := range []string{basePath, ""} {
+		// Direct links, under remote.php or the name that stands for it (files_path).
+		if first, tail, ok := strings.Cut(strings.TrimPrefix(p, base+"/"), "/"); ok && strings.HasPrefix(p, base+"/") && strings.HasPrefix(tail, "direct/") {
+			return base + "/" + first + "/direct/***"
+		}
 		for _, secret := range []string{"/s/", "/index.php/login/v2/flow/", "/auth/login/v2/flow/"} {
 			if rest, ok := strings.CutPrefix(p, base+secret); ok {
 				_, after, more := strings.Cut(rest, "/")
