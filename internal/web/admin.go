@@ -7,6 +7,7 @@ import (
 	"ncclone/internal/config"
 	"ncclone/internal/files"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,6 +45,9 @@ func (h *Handler) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/oidc", h.adminDo(h.oidcSave))
 	mux.HandleFunc("POST /admin/oidc/{id}/delete", h.adminDo(h.oidcDelete))
 	mux.HandleFunc("POST /admin/mounts/{id}/delete", h.adminDo(h.mountDelete))
+	mux.HandleFunc("POST /admin/recovery/trash/{id}/restore", h.adminDoN(h.recoveryRestore))
+	mux.HandleFunc("POST /admin/recovery/trash/purge", h.adminDoN(h.recoveryPurgeTrash))
+	mux.HandleFunc("POST /admin/recovery/versions/purge", h.adminDoN(h.recoveryPurgeVersions))
 }
 
 func (h *Handler) storageAcceptEmpty(r *http.Request) error {
@@ -115,7 +119,16 @@ func (h *Handler) adminDoN(act func(r *http.Request) (int, error)) http.HandlerF
 			return
 		}
 		to := h.basePath() + "/admin?tab=" + adminTab(r)
-		if n >= 0 {
+		if adminTab(r) == "recovery" {
+			space, _ := strconv.ParseInt(r.FormValue("space"), 10, 64)
+			to += "&view=" + recoveryView(r) + "&space=" + strconv.FormatInt(space, 10)
+			if at := r.Form.Get("landed"); at != "" {
+				to += "&landed=" + url.QueryEscape(at)
+			}
+			if n >= 0 {
+				to += "&purged=" + strconv.Itoa(n)
+			}
+		} else if n >= 0 {
 			to += "&scanned=" + strconv.Itoa(n)
 		}
 		http.Redirect(w, r, to, http.StatusSeeOther)
@@ -127,6 +140,8 @@ func adminTab(r *http.Request) string {
 	if r.Method == http.MethodPost {
 		p := r.URL.Path
 		switch {
+		case strings.Contains(p, "/admin/recovery"):
+			return "recovery"
 		case strings.Contains(p, "/admin/mounts"):
 			return "mounts"
 		case strings.Contains(p, "/admin/groups"):
@@ -144,8 +159,10 @@ func adminTab(r *http.Request) string {
 		}
 		return "users"
 	}
-	if t := r.URL.Query().Get("tab"); t == "groups" || t == "folders" || t == "mounts" || t == "sso" || t == "slm" || t == "quarantine" || t == "pending" || t == "perf" {
+	if t := r.URL.Query().Get("tab"); t == "groups" || t == "folders" || t == "mounts" || t == "sso" || t == "slm" || t == "recovery" || t == "pending" || t == "perf" {
 		return t
+	} else if t == "quarantine" { // the old tab, now a view of recovery
+		return "recovery"
 	}
 	return "users"
 }
@@ -245,13 +262,21 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 	}
 	var quarantine slm.QuarantinePage
 	quarantinePager := map[string]any{}
-	if adminTab(r) == "quarantine" {
+	var recovery *recoveryData
+	if adminTab(r) == "recovery" {
+		if recovery, err = h.recoveryPage(r, id.User); err != nil {
+			slog.ErrorContext(ctx, "recovery page", "err", err)
+			http.Error(w, "unavailable", http.StatusInternalServerError)
+			return
+		}
+	}
+	if recovery != nil && recovery.View == "quarantine" {
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		size, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
 		quarantine, _ = slm.ListQuarantined(ctx, h.Files.DB, page, size)
 		quarantinePager["Total"] = quarantine.Total
 		addPager(quarantinePager, quarantine.Page, quarantine.Pages, func(n int) string {
-			return h.basePath() + "/admin?tab=quarantine&page=" + strconv.Itoa(n) + "&page_size=" + strconv.Itoa(quarantine.Size)
+			return h.basePath() + "/admin?tab=recovery&view=quarantine&page=" + strconv.Itoa(n) + "&page_size=" + strconv.Itoa(quarantine.Size)
 		})
 	}
 	leftovers, err := h.Files.LeftoverHomes(ctx)
@@ -300,7 +325,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		}
 		rows = append(rows, row)
 	}
-	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStatus": slmStatus, "SLMStorages": slmStorages, "SLMSourceStorages": slmSourceStorages, "SLMNames": slmNames, "SLMWorker": h.SLMWorker, "SLMDrains": slmDrains, "SLMSourceMigrations": slmSourceMigrations, "Quarantine": quarantine, "QuarantinePager": quarantinePager, "Pending": pending, "PendingCount": pendingCount + len(pending), "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
+	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStatus": slmStatus, "SLMStorages": slmStorages, "SLMSourceStorages": slmSourceStorages, "SLMNames": slmNames, "SLMWorker": h.SLMWorker, "SLMDrains": slmDrains, "SLMSourceMigrations": slmSourceMigrations, "Quarantine": quarantine, "QuarantinePager": quarantinePager, "Recovery": recovery, "Pending": pending, "PendingCount": pendingCount + len(pending), "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
 }
 
 func pathID(r *http.Request) (int64, error) {

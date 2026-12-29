@@ -16,8 +16,8 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></svg>Single sign-on</a>
   <a href="{{.BasePath}}/admin?tab=slm"{{if eq .Tab "slm"}} aria-current="page"{{end}}>
     <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0"/></svg>Storage lifecycle</a>
-  <a href="{{.BasePath}}/admin?tab=quarantine"{{if eq .Tab "quarantine"}} aria-current="page"{{end}}>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5Zm0 6v4m0 4h.1"/></svg>Quarantine</a>
+  <a href="{{.BasePath}}/admin?tab=recovery"{{if eq .Tab "recovery"}} aria-current="page"{{end}}>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5Zm0 6v4m0 4h.1"/></svg>Recovery &amp; cleanup</a>
   <a href="{{.BasePath}}/admin?tab=pending"{{if eq .Tab "pending"}} aria-current="page"{{end}}>
     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="17" rx="2"/><path d="M9 2h6v4H9ZM8 13l3 3 5-6"/></svg>Pending tasks{{if .PendingCount}} <span data-pending-count class="badge badge-pending">{{.PendingCount}}</span>{{end}}</a>
   <a href="{{.BasePath}}/admin?tab=perf"{{if eq .Tab "perf"}} aria-current="page"{{end}}>
@@ -41,7 +41,8 @@
 {{else if not .PendingCount}}<div class="slm-empty"><strong>Nothing to do</strong></div>{{end}}
 </section>
 {{end}}
-{{if eq .Tab "quarantine"}}
+{{if eq .Tab "recovery"}}{{template "recovery" .}}
+{{if eq .Recovery.View "quarantine"}}
 <section aria-label="Quarantined copies" id="quarantine">
 <div class="admin-heading"><h2>Quarantined copies</h2>
 <form method="post" action="{{.BasePath}}/api/admin/slm/quarantine/repair"><button type="submit">Requeue repairs</button></form></div>
@@ -58,7 +59,7 @@
 {{template "pager" .QuarantinePager}}</div>
 {{else}}<div class="slm-empty"><strong>Nothing quarantined</strong></div>{{end}}
 </section>
-{{end}}
+{{end}}{{end}}
 
 {{if eq .Tab "slm"}}
 <section aria-label="Storage lifecycle management">
@@ -422,7 +423,7 @@
 </form>{{end}}
 </div>
 </div>
-{{if or (eq .Tab "mounts") (eq .Tab "slm") (eq .Tab "perf") (eq .Tab "pending") (eq .Tab "quarantine")}}<script src="{{.BasePath}}/static/admin.js" defer></script>{{end}}
+{{if or (eq .Tab "mounts") (eq .Tab "slm") (eq .Tab "perf") (eq .Tab "pending") (and .Recovery (eq .Recovery.View "quarantine"))}}<script src="{{.BasePath}}/static/admin.js" defer></script>{{end}}
 {{template "foot" .}}
 
 {{define "tier-drains"}}
