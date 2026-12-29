@@ -278,6 +278,12 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	dh := a.Require(&dav.Handler{Files: fs, FS: vfsvc, BasePath: basePath, UploadDir: cfg.UploadTempDir(),
 		MaxChunk: cfg.Uploads.MaxChunkMB << 20, MaxStaged: cfg.Uploads.MaxStagedMB << 20})
 	mux.Handle("/remote.php/dav/", dh)
+	// The Android app probes this without the slash and does not follow the redirect the router would send.
+	mux.HandleFunc("/remote.php/dav", func(w http.ResponseWriter, r *http.Request) {
+		r = r.Clone(r.Context())
+		r.URL.Path, r.URL.RawPath = "/remote.php/dav/", ""
+		dh.ServeHTTP(w, r)
+	})
 	mux.Handle("/remote.php/webdav", dh)
 	mux.Handle("/remote.php/webdav/", dh)
 	// Clients probe these to discover the DAV root.
