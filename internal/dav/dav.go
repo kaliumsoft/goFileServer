@@ -221,6 +221,10 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request, u *users.User, t t
 	}
 	e := n.Entry
 	if e.IsDir {
+		// The Android app checks a new account with HEAD on its root and starts sign-in again if that fails.
+		if r.Method == http.MethodHead {
+			return
+		}
 		http.Error(w, "is a folder", http.StatusMethodNotAllowed)
 		return
 	}
