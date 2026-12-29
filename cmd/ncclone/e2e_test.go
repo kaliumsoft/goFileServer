@@ -105,6 +105,9 @@ func clientFlow(t *testing.T) {
 	h = ap.handler
 	e := &env{t: t, url: srv.URL, user: "admin", dataDir: dir}
 
+	e2 := &env{t: t, url: srv.URL, user: "admin", pass: "correct-horse-battery", dataDir: dir}
+	e2.expect(e2.do("HEAD", davRoot+"/", nil), 200)
+
 	// status.php
 	if s := e.expect(e.do("GET", "/status.php", nil), 200); !strings.Contains(s, `"installed":true`) {
 		t.Fatalf("status: %s", s)
