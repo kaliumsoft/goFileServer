@@ -277,6 +277,7 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	o := &ocs.Handler{Auth: a, Files: fs, FS: vfsvc, BaseURL: cfg.BaseURL, Build: v}
 	mux.Handle("/ocs/v1.php/", o)
 	mux.Handle("/ocs/v2.php/", o)
+	mux.HandleFunc("GET "+ocs.DirectPath+"{token}", o.ServeDirect)
 	dh := a.Require(&dav.Handler{Files: fs, FS: vfsvc, BasePath: basePath, UploadDir: cfg.UploadTempDir(),
 		MaxChunk: cfg.Uploads.MaxChunkMB << 20, MaxStaged: cfg.Uploads.MaxStagedMB << 20})
 	mux.Handle("/remote.php/dav/", dh)
