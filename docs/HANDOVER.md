@@ -15,6 +15,7 @@ Branch `devel/v1.1.0` has a large round committed on 2026-12-23 after `2544909`,
 
 ## Current state
 
+- 2026-12-29: `GET /index.php/204` answers 204 (was 404). The Android app sent no uploads or deletes. Not yet confirmed with the phone. Test: the end-to-end flow.
 - 2026-12-29: `HEAD` on a WebDAV folder answers 200 (was 405). The Android app got the 405 right after sign-in, started the sign-in again and waited for ever. Not yet confirmed with the phone. Test: the end-to-end flow.
 - 2026-12-29: `/remote.php/dav` without the slash is served instead of redirected (307). The Android app stopped at the redirect when adding the account. Not yet confirmed with the phone. Test: `TestDAVRootWithoutSlashAsksForLogin`.
 - 2026-12-29: mirror jobs no longer fail for ever with `405 Method Not Allowed` when the S3 bucket has had versioning and a deleted key is not flagged as a delete marker: `statObject` then asks the listing. Cause not confirmed against the real service. Test: `TestS3DeleteMarker405`.
