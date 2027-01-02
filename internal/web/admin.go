@@ -40,10 +40,11 @@ func (h *Handler) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/mounts/{id}/delete", h.adminDo(h.mountDelete))
 }
 
-// oidcRow carries BasePath into the shared provider form.
+// oidcRow carries the form path and public callback base into the provider form.
 type oidcRow struct {
 	config.OIDCProvider
 	BasePath string
+	BaseURL  string
 }
 
 type userRow struct {
@@ -198,7 +199,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 	}
 	oidcRows := []oidcRow{}
 	for _, c := range saved {
-		oidcRows = append(oidcRows, oidcRow{c, h.basePath()})
+		oidcRows = append(oidcRows, oidcRow{c, h.basePath(), h.BaseURL})
 	}
 	aps, _ := h.Auth.Users.AppPasswords(ctx)
 	local, memberships, err := h.Auth.Users.MembershipsByUser(ctx)
@@ -225,7 +226,7 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		}
 		rows = append(rows, row)
 	}
-	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStatus": slmStatus, "SLMStorages": slmStorages, "SLMSourceStorages": slmSourceStorages, "SLMNames": slmNames, "SLMWorker": h.SLMWorker, "Quarantined": quarantined, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath()}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
+	h.render(w, code, "admin.html", map[string]any{"Active": "admin", "Success": code < 400, "User": id.User, "Users": rows, "Groups": groups, "Mounts": mounts, "Folders": folderRows(folders, groups), "SLMPolicies": slmPolicies, "SLMPlans": slmPlans, "SLMStatus": slmStatus, "SLMStorages": slmStorages, "SLMSourceStorages": slmSourceStorages, "SLMNames": slmNames, "SLMWorker": h.SLMWorker, "Quarantined": quarantined, "BaseURL": h.BaseURL, "OIDCFile": h.OIDC, "OIDCSaved": oidcRows, "NewOIDC": oidcRow{BasePath: h.basePath(), BaseURL: h.BaseURL}, "Message": msg, "Tab": adminTab(r), "Scanned": scanned(r), "Rescan": h.rescan.get(), "RescanProgress": h.rescan.progress(), "Perf": perf})
 }
 
 func pathID(r *http.Request) (int64, error) {

@@ -415,7 +415,11 @@ func TestAdminHappyPaths(t *testing.T) {
 	if ps, _ := e.users.OIDCProviders(ctx); len(ps) != 1 || ps[0].ClientSecret != "s3cret" || ps[0].Name != "Renamed" {
 		t.Fatalf("oidc after edit: %+v", ps)
 	}
-	if body := tab("sso"); strings.Contains(body, "s3cret") {
+	bodySSO := tab("sso")
+	if !strings.Contains(bodySSO, e.web.BaseURL+"/login/oidc/corp/callback") {
+		t.Fatal("missing provider redirect URL")
+	}
+	if strings.Contains(bodySSO, "s3cret") {
 		t.Fatal("client secret leaked into admin page")
 	}
 	if e.web.oidcByID("corp") == nil || len(e.web.oidcConfigs()) != 1 {

@@ -18,6 +18,8 @@ Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git
 
 ## Current state
 
+- Admin → Single sign-on now shows a copyable redirect URL for each provider and keeps optional claim mappings under a disclosure. The [Authentik setup guide](../README.md#single-sign-on-with-authentik) covers the authorization code grant, redirect URI, group claims and token exchange errors.
+
 - 2027-01-02, released as 1.0.30 and deployed to production the same day: the advertised Nextcloud version is 35.0.4 (was 30.0.0, and the Nextcloud mobile app asked to upgrade the server). `nextcloud_version` or `KALIUMSTORAGE_NEXTCLOUD_VERSION` overrides it. Not yet tested with a real Nextcloud client: do that before publishing.
 - 2027-01-02, released as 1.0.30 and deployed to production the same day: 1.0 has the 1.1 colours (follows the system light or dark setting; no theme picker), the file page toolbar sits under its heading and row actions wrap, and a long original path wraps in Trash, Search and Favorites instead of pushing the actions off screen. Checked in headless Chromium: file list and Trash. Search and Favorites were not rendered.
 - 2027-01-02: released as 1.0.29 and deployed to production (#227); the repository is now `kaliumsoft/kaliumstorage`. The rename is not ported to `devel/v1.1.0`. Website screenshots still show the old name.
