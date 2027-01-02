@@ -36,6 +36,42 @@ func TestOIDCValidation(t *testing.T) {
 	}
 }
 
+func TestNextcloudVersion(t *testing.T) {
+	t.Setenv("KALIUMSTORAGE_NEXTCLOUD_VERSION", "")
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	get := func(line string) (string, error) {
+		if err := os.WriteFile(path, []byte("base_url: https://x.test\n"+line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path)
+		if err != nil {
+			return "", err
+		}
+		return c.NextcloudVersion, nil
+	}
+	for line, want := range map[string]string{"": "", "nextcloud_version: 31.0.2\n": "31.0.2", "nextcloud_version: \"31.0.2.1\"\n": "31.0.2.1"} {
+		if got, err := get(line); err != nil || got != want {
+			t.Fatalf("%q: got %q, %v", line, got, err)
+		}
+	}
+	for _, bad := range []string{"35", "35.0", "35.0.4.0.1", "v35.0.4", "35.0.x", "35..4"} {
+		if _, err := get("nextcloud_version: " + bad + "\n"); err == nil || !strings.Contains(err.Error(), "nextcloud_version") {
+			t.Fatalf("%q accepted: %v", bad, err)
+		}
+	}
+	t.Setenv("KALIUMSTORAGE_NEXTCLOUD_VERSION", "33.0.1")
+	if got, err := get(""); err != nil || got != "33.0.1" {
+		t.Fatalf("env: got %q, %v", got, err)
+	}
+	if got, err := get("nextcloud_version: 31.0.2\n"); err != nil || got != "31.0.2" {
+		t.Fatalf("file over env: got %q, %v", got, err)
+	}
+	t.Setenv("KALIUMSTORAGE_NEXTCLOUD_VERSION", "latest")
+	if _, err := get(""); err == nil {
+		t.Fatal("bad env value accepted")
+	}
+}
+
 func TestUploadLimits(t *testing.T) {
 	if err := load(t, "uploads:\n  max_chunk_mb: 512\n  max_staged_mb: 102400\n"); err != nil {
 		t.Fatalf("valid limits rejected: %v", err)
