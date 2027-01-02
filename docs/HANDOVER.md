@@ -5,6 +5,7 @@
 Read this first. Then read `docs/DESIGN.md` (architecture) and `README.md` (how to run).
 Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git show 136e455:docs/HANDOVER.md`.
 
+- 2027-01-02: a mirror policy no longer counts files in the trash as unprotected. A deleted file stays in the file list under the trash until the trash is emptied, while its mirror copy moves to the mirror's `.trash/`, so the policy showed `unprotected`. The status now leaves the trash out and says nothing about whether files there have a copy. No database or configuration change. Test: `TestMirrorHealthLeavesOutTrash`.
 - 2026-12-29: the Nextcloud apps can stream: `POST /ocs/v2.php/apps/dav/api/v1/direct` gives a link (`/remote.php/direct/<token>`) that needs no sign-in, reads one file for 8 hours while its maker still can, supports ranges, and is hidden in this server's log (a reverse proxy may log it). Not yet confirmed with the phone. Test: `TestDirectLink`.
 - 2026-12-29: the Nextcloud apps get thumbnails: `GET /index.php/core/preview?fileId=&x=&y=` (96, 256 or 512 px) and `nc:has-preview`. png, jpg and gif up to 20 MB. Folders an app already listed may need a new listing. Not yet confirmed with the phone. Test: `TestAppPreview`.
 - 2026-12-29: `GET /index.php/204` answers 204 (was 404). The Android app sent no uploads or deletes. Not yet confirmed with the phone. Test: the end-to-end flow.
