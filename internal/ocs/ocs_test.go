@@ -63,7 +63,7 @@ func TestUnknownRouteIsNotFound(t *testing.T) {
 
 func TestStatusAndCapabilitiesNeedNoLogin(t *testing.T) {
 	w := httptest.NewRecorder()
-	Status(w, httptest.NewRequest("GET", "/status.php", nil))
+	(&Handler{}).Status(w, httptest.NewRequest("GET", "/status.php", nil))
 	if w.Code != 200 {
 		t.Fatalf("status.php: %d", w.Code)
 	}
@@ -170,10 +170,34 @@ func TestServerVersionNeedsLogin(t *testing.T) {
 		t.Fatalf("POST: %d %s", code, w.Body)
 	}
 	status := httptest.NewRecorder()
-	Status(status, httptest.NewRequest("GET", "/status.php", nil))
+	(&Handler{}).Status(status, httptest.NewRequest("GET", "/status.php", nil))
 	for _, w := range []*httptest.ResponseRecorder{status, get("GET", "/ocs/v2.php/cloud/capabilities", false), get("GET", "/ocs/v2.php/cloud/capabilities", true)} {
 		if w.Code != 200 || strings.Contains(w.Body.String(), build) {
 			t.Fatalf("public answer: %d %s", w.Code, w.Body)
+		}
+	}
+}
+
+func TestAdvertisedVersion(t *testing.T) {
+	for _, tc := range []struct{ set, long, short, numbers string }{
+		{"", "35.0.4.0", "35.0.4", `"major":35,"micro":4,"minor":0`},
+		{"31.2.5", "31.2.5.0", "31.2.5", `"major":31,"micro":5,"minor":2`},
+		{"32.1.0.7", "32.1.0.7", "32.1.0", `"major":32,"micro":0,"minor":1`},
+	} {
+		h := &Handler{Version: tc.set}
+		w := httptest.NewRecorder()
+		h.Status(w, httptest.NewRequest("GET", "/status.php", nil))
+		for _, want := range []string{`"version":"` + tc.long + `"`, `"versionstring":"` + tc.short + `"`} {
+			if !strings.Contains(w.Body.String(), want) {
+				t.Fatalf("%q status.php lacks %s: %s", tc.set, want, w.Body)
+			}
+		}
+		w = httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/ocs/v2.php/cloud/capabilities", nil))
+		for _, want := range []string{tc.numbers, `"string":"` + tc.short + `"`} {
+			if !strings.Contains(w.Body.String(), want) {
+				t.Fatalf("%q capabilities lack %s: %s", tc.set, want, w.Body)
+			}
 		}
 	}
 }

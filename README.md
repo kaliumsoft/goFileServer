@@ -26,6 +26,8 @@ Open http://localhost:8080. The image runs as UID/GID `65532:65532`; the named v
 
 For deployment, set `KALIUMSTORAGE_BASE_URL` to the public HTTPS URL and put a TLS reverse proxy in front. The server refuses to start with an https base URL unless `trusted_proxies` in the config file lists the proxy's address; without it, every client would share the proxy's address for login and public-link throttling. For PostgreSQL, Redis, OIDC or other settings, mount your config read-only and use `-e KALIUMSTORAGE_CONFIG=/config/config.yaml`. For example, add `--mount type=bind,source=/absolute/path/config.yaml,target=/config/config.yaml,readonly` to `docker run`. Keep `data_dir: /data`; leave the SQLite DSN empty unless selecting PostgreSQL. The config must be readable by UID 65532, and any bind-mounted storage must be writable by that UID. Do not copy secrets into the image.
 
+Nextcloud clients are told the server is Nextcloud 35.0.4. To report another version, set `nextcloud_version` in the config file or `KALIUMSTORAGE_NEXTCLOUD_VERSION` (3 or 4 numbers).
+
 Run admin commands with `docker exec kaliumstorage /usr/local/bin/kaliumstorage user list`. Verify a local image with `bash scripts/test-docker.sh kaliumstorage:local` (requires Docker, Bash and curl).
 
 `kaliumstorage -version` prints the version, commit, build time (UTC), Go version and platform. Administrators also see the version, commit and build time at the foot of the web pages.

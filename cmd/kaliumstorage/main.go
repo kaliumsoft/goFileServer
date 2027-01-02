@@ -298,11 +298,11 @@ func newServer(ctx context.Context, cfg *config.Config, d *db.DB) (*app, error) 
 	vfsvc.TempDir = cfg.UploadTempDir()
 	vfsvc.NoActivity = !cfg.ActivityOn()
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /status.php", ocs.Status)
+	v, c := buildInfo()
+	o := &ocs.Handler{Auth: a, Files: fs, FS: vfsvc, BaseURL: cfg.BaseURL, Build: v, Version: cfg.NextcloudVersion}
+	mux.HandleFunc("GET /status.php", o.Status)
 	// The Android app holds back uploads and deletes unless this answers 204: its check for a captive portal.
 	mux.HandleFunc("GET /index.php/204", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	v, c := buildInfo()
-	o := &ocs.Handler{Auth: a, Files: fs, FS: vfsvc, BaseURL: cfg.BaseURL, Build: v}
 	mux.Handle("/ocs/v1.php/", o)
 	mux.Handle("/ocs/v2.php/", o)
 	mux.HandleFunc("GET "+ocs.DirectPath+"{token}", o.ServeDirect)
