@@ -304,3 +304,77 @@ func TestTrashMoveReDelete(t *testing.T) {
 		t.Fatalf("after re-delete: %d copies still at %s, want 0", n, origKey)
 	}
 }
+
+// A copy that is not at its old name must not be queued for the trash again on every pass: its record moves to
+// the trash name when the object is there, and is dropped when the object is gone.
+func TestTrashMoveObjectNotAtOldName(t *testing.T) {
+	for _, moved := range []bool{true, false} {
+		t.Run(fmt.Sprintf("moved=%v", moved), func(t *testing.T) {
+			f := newMirrorFixture(t)
+			f.put(t, "keep", "keep", 10)
+			f.put(t, "a.txt", "data", 10)
+			p, err := SavePolicy(f.ctx, f.d, Policy{Action: "mirror", DestinationID: f.destA, TrashDays: 30})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.runMirror(t, p); err != nil {
+				t.Fatal(err)
+			}
+			w := Worker{Queue: Queue{DB: f.d}, Files: f.fs}
+			b, err := f.fs.Backend(f.ctx, f.destA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var generation, owner int64
+			if err := f.d.QueryRow(f.ctx, "SELECT id FROM slm_generations WHERE source_path='a.txt'").Scan(&generation); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.d.QueryRow(f.ctx, "INSERT INTO users(username,display_name,password_hash,created_at) VALUES ('u','u','',0) RETURNING id").Scan(&owner); err != nil {
+				t.Fatal(err)
+			}
+			key := fmt.Sprintf("storage-%d/a.txt", f.source)
+			trashedKey := fmt.Sprintf(".trash/%s.%d", key, generation)
+			if moved { // an earlier run moved the object and did not record it
+				if err := mkdirParents(f.ctx, b, trashedKey); err != nil {
+					t.Fatal(err)
+				}
+				err = b.Rename(f.ctx, key, trashedKey)
+			} else {
+				err = b.Remove(f.ctx, key)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.fs.Trash(f.ctx, followupEntry(t, f, "a.txt"), owner, "a.txt"); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.followSources(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			drainJobs(t, f.ctx, w)
+			count := func(query string, args ...any) (n int) {
+				t.Helper()
+				if err := f.d.QueryRow(f.ctx, query, args...).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			want := 0
+			if moved {
+				want = 1
+			}
+			if n := count("SELECT COUNT(*) FROM slm_copies WHERE generation_id=?", generation); n != want {
+				t.Fatalf("%d records, want %d", n, want)
+			}
+			if n := count("SELECT COUNT(*) FROM slm_copies WHERE generation_id=? AND object_key=? AND deleted_at>0", generation, trashedKey); n != want {
+				t.Fatalf("%d records in the trash, want %d", n, want)
+			}
+			if err := w.followSources(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if n := count("SELECT COUNT(*) FROM slm_jobs WHERE action='trash-move' AND state='pending'"); n != 0 {
+				t.Fatalf("the move is queued again: %d", n)
+			}
+		})
+	}
+}

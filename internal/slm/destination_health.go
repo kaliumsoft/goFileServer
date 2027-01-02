@@ -95,7 +95,7 @@ func populateMirrorHealth(ctx context.Context, d *db.DB, p *Policy) error {
  ON g.source_storage_id=f.storage_id AND g.source_path=f.path AND g.source_etag=f.etag
  LEFT JOIN slm_copies c ON c.generation_id=g.id AND c.storage_id=j.destination_id
  AND c.object_key=j.object_key AND c.state='verified'
- WHERE NOT f.is_dir AND NOT s.slm_only AND s.kind<>'removed'`
+ WHERE NOT s.slm_only AND s.kind<>'removed'` + notTrashed
 	args := []any{p.ID}
 	switch p.SourceScope {
 	case "home":
