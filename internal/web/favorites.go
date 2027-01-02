@@ -5,7 +5,7 @@ import (
 	"net/url"
 	"path"
 
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/vfs"
 )
 
 func (h *Handler) registerFavorites(mux *http.ServeMux) {

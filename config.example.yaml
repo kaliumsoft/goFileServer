@@ -1,4 +1,4 @@
-# Copy to config.yaml and run: ncclone -config config.yaml server start
+# Copy to config.yaml and run: kaliumstorage -config config.yaml server start
 listen: ":8080"
 # Public URL clients use. Must match what users type into the desktop client.
 base_url: "https://cloud.example.com"
@@ -27,7 +27,7 @@ logging:
     format: text
     level: info
   file:
-    path: ""         # Set a path to append to a file, e.g. /var/log/ncclone/server.log.
+    path: ""         # Set a path to append to a file, e.g. /var/log/kaliumstorage/server.log.
     format: json
     level: info
 
@@ -36,8 +36,8 @@ trusted_proxies: []   # e.g. ["127.0.0.1", "10.0.0.0/8"]
 
 database:
   driver: sqlite      # sqlite | postgres
-  dsn: ""             # sqlite: defaults to <data_dir>/ncclone.db
-  # dsn: "postgres://ncclone:secret@db:5432/ncclone?sslmode=disable"
+  dsn: ""             # sqlite: defaults to <data_dir>/kaliumstorage.db
+  # dsn: "postgres://kaliumstorage:secret@db:5432/kaliumstorage?sslmode=disable"
 
 # Single sign-on (any OpenID Connect provider; Authentik example). Redirect URI to register at the provider:
 #   <base_url>/login/oidc/<id>/callback
@@ -45,13 +45,13 @@ database:
 oidc: []
 #  - id: authentik            # URL-safe, never change after users exist
 #    name: Authentik          # label on the login button
-#    issuer_url: https://auth.example.com/application/o/ncclone/
-#    client_id: ncclone
+#    issuer_url: https://auth.example.com/application/o/kaliumstorage/
+#    client_id: kaliumstorage
 #    client_secret: change-me
 #    scopes: [openid, profile, email, groups]
 #    username_claim: preferred_username
 #    groups_claim: groups
-#    admin_groups: [ncclone-admins]
+#    admin_groups: [kaliumstorage-admins]
 
 # Thumbnails that fail to render: retried this many hours after the last attempt, and marked bad when an attempt fails
 # this many hours after the first. 0 or unset = default.
@@ -64,4 +64,4 @@ oidc: []
 # uploads:
 #   max_chunk_mb: 1024      # one chunk
 #   max_staged_mb: 20480    # all unfinished uploads of one user together
-#   temp_dir: /mnt/big/ncclone-tmp   # chunk staging and upload spooling (default <data_dir>/uploads); needs room for 2x your biggest file
+#   temp_dir: /mnt/big/kaliumstorage-tmp   # chunk staging and upload spooling (default <data_dir>/uploads); needs room for 2x your biggest file

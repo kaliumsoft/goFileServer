@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/files"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/files"
 )
 
 func ListPolicies(ctx context.Context, d *db.DB) ([]Policy, error) {

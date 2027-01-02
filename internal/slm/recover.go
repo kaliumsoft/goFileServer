@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"time"
 
-	"ncclone/internal/files"
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/storage"
 )
 
 // recoverPageLimit bounds one read of candidate generations; the cursor walks the rest.
@@ -170,7 +170,7 @@ func restoreOne(ctx context.Context, w Worker, p Policy, c recoverCandidate) err
 }
 
 // notMovedOrDeleted leaves out a generation whose file is no longer at its recorded path (renamed, not yet followed)
-// or was deleted in ncclone, whose copies then sit in the mirror trash. Recovery is for files lost from the source.
+// or was deleted in KaliumStorage, whose copies then sit in the mirror trash. Recovery is for files lost from the source.
 // A scalar lookup keeps PostgreSQL from hashing all deleted copies for each page.
 const notMovedOrDeleted = ` AND (SELECT 1 FROM slm_copies t WHERE t.generation_id=g.id AND t.deleted_at>0 LIMIT 1) IS NULL
 	AND NOT EXISTS(SELECT 1 FROM filecache f WHERE f.id=g.source_file_id AND g.source_file_id<>0 AND (f.storage_id<>g.source_storage_id OR f.path<>g.source_path))`

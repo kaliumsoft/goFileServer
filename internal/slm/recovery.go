@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"context"
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
 )
 
 type GenerationRecord struct {

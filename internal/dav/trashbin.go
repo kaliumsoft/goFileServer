@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"ncclone/internal/files"
-	"ncclone/internal/users"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/users"
 )
 
 const trashbinPrefix = "/remote.php/dav/trashbin/"

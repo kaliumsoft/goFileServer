@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/files"
+	"kaliumstorage/internal/files"
 )
 
 func TestRestoreNeedsShareAtOriginalPath(t *testing.T) {

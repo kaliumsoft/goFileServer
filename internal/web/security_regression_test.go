@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/auth"
+	"kaliumstorage/internal/auth"
 )
 
 func TestLocalNextRejectsExternalURLs(t *testing.T) {

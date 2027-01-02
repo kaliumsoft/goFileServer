@@ -209,7 +209,7 @@ func (s *S3) Stat(ctx context.Context, p string) (Info, error) {
 	return Info{}, fs.ErrNotExist
 }
 
-// listableName refuses names that keys made outside ncclone (like "pre/../x") would give: they must not become a
+// listableName refuses names that keys made outside KaliumStorage (like "pre/../x") would give: they must not become a
 // path that leaves the folder.
 func listableName(n string) bool {
 	return n != "" && n != "." && n != ".." && !strings.Contains(n, "/")
@@ -229,7 +229,7 @@ func (s *S3) List(ctx context.Context, dir string) ([]Info, error) {
 			continue // the dir's own marker
 		}
 		n := strings.TrimPrefix(o.Key, pre)
-		if dir == "" && strings.TrimSuffix(n, "/") == Internal {
+		if dir == "" && isInternal(strings.TrimSuffix(n, "/")) {
 			continue // hidden like the local backend
 		}
 		if !listableName(strings.TrimSuffix(n, "/")) {
@@ -350,6 +350,10 @@ func (s *S3) Remove(ctx context.Context, p string) error {
 	if err != nil {
 		return err
 	}
+	return s.removeObjects(ctx, objects)
+}
+
+func (s *S3) removeObjects(ctx context.Context, objects []minio.ObjectInfo) error {
 	ch := make(chan minio.ObjectInfo)
 	go func() {
 		defer close(ch)
@@ -373,6 +377,23 @@ func (s *S3) Remove(ctx context.Context, p string) error {
 	return first
 }
 
+// maxSingleCopy is the largest object one copy request takes. A variable so that a test can reach the multipart path.
+var maxSingleCopy int64 = 5 << 30
+
+func (s *S3) copyKey(ctx context.Context, from, to string, size int64) error {
+	// ComposeObject copies in parts even when one request would do, which changes the ETag that proves the
+	// content. It is only for objects over the single-request limit.
+	dst := minio.CopyDestOptions{Bucket: s.bucket, Object: to}
+	src := minio.CopySrcOptions{Bucket: s.bucket, Object: from}
+	var err error
+	if size <= maxSingleCopy {
+		_, err = s.c.CopyObject(ctx, dst, src)
+	} else {
+		_, err = s.c.ComposeObject(ctx, dst, src)
+	}
+	return err
+}
+
 func (s *S3) Copy(ctx context.Context, from, to string) error {
 	fk, err := s.key(from)
 	if err != nil {
@@ -391,15 +412,7 @@ func (s *S3) Copy(ctx context.Context, from, to string) error {
 	}
 	for _, o := range objects {
 		k := o.Key
-		// ComposeObject copies in parts even when one request would do, which changes the ETag that proves the
-		// content. It is only for objects over the single-request limit.
-		dst := minio.CopyDestOptions{Bucket: s.bucket, Object: tk + strings.TrimPrefix(k, fk)}
-		src := minio.CopySrcOptions{Bucket: s.bucket, Object: k}
-		if o.Size <= 5<<30 {
-			_, err = s.c.CopyObject(ctx, dst, src)
-		} else {
-			_, err = s.c.ComposeObject(ctx, dst, src)
-		}
+		err = s.copyKey(ctx, k, tk+strings.TrimPrefix(k, fk), o.Size)
 		if err != nil {
 			return err
 		}

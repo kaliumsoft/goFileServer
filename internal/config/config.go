@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 
 	"gopkg.in/yaml.v3"
 )
@@ -72,7 +72,7 @@ type Config struct {
 		// Parallel is how many mirror copies are uploaded to object stores at once, 1 to 32. 0 = 4.
 		Parallel       Parallel `yaml:"parallel"`
 		MirrorStorages []int64  `yaml:"mirror_storages"`
-		// TimeScale speeds up policy day counts for tests: one day counts as 1/TimeScale real days. 0 = env NCCLONE_SLM_TIME_SCALE, else 1.
+		// TimeScale speeds up policy day counts for tests: one day counts as 1/TimeScale real days. 0 = env KALIUMSTORAGE_SLM_TIME_SCALE, else 1.
 		TimeScale float64 `yaml:"time_scale"`
 		// CheckInterval is how often the background mirror check runs. 0 = 1h.
 		CheckInterval time.Duration `yaml:"check_interval"`
@@ -102,6 +102,8 @@ type Config struct {
 		Driver string `yaml:"driver"` // sqlite | postgres
 		DSN    string `yaml:"dsn"`
 	} `yaml:"database"`
+	// LegacyDB: DSN is the old name's default database, to be renamed by the server.
+	LegacyDB bool `yaml:"-"`
 }
 
 // Parallel is the value of slm.parallel.
@@ -192,6 +194,8 @@ func (c *Config) UploadTempDir() string {
 	return d
 }
 
+const defaultDBFile = "kaliumstorage.db"
+
 func Load(path string) (*Config, error) {
 	c := &Config{Listen: ":8080", DataDir: "./data"}
 	c.Logging.Console.Enabled = true
@@ -205,13 +209,13 @@ func Load(path string) (*Config, error) {
 		}
 	}
 	if c.BaseURL == "" {
-		c.BaseURL = os.Getenv("NCCLONE_BASE_URL")
+		c.BaseURL = Env("KALIUMSTORAGE_BASE_URL")
 	}
 	if c.Redis == "" {
-		c.Redis = os.Getenv("NCCLONE_REDIS_URL")
+		c.Redis = Env("KALIUMSTORAGE_REDIS_URL")
 	}
 	if c.SLM.TimeScale == 0 {
-		if v, err := strconv.ParseFloat(os.Getenv("NCCLONE_SLM_TIME_SCALE"), 64); err == nil {
+		if v, err := strconv.ParseFloat(Env("KALIUMSTORAGE_SLM_TIME_SCALE"), 64); err == nil {
 			c.SLM.TimeScale = v
 		}
 	}
@@ -242,7 +246,7 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("thumbnails: hours must be between 0 and 8760, and give_up_after_hours at least retry_after_hours")
 	}
 	if c.BaseURL == "" {
-		return nil, fmt.Errorf("base_url is required (config file or NCCLONE_BASE_URL)")
+		return nil, fmt.Errorf("base_url is required (config file or KALIUMSTORAGE_BASE_URL)")
 	}
 	for _, s := range c.TrustedProxiesRaw {
 		p, err := netip.ParsePrefix(s)
@@ -267,7 +271,9 @@ func Load(path string) (*Config, error) {
 	case "", "sqlite":
 		c.Database.Driver = "sqlite"
 		if c.Database.DSN == "" {
-			c.Database.DSN = filepath.Join(c.DataDir, "ncclone.db")
+			if c.Database.DSN, c.LegacyDB, err = SQLiteFile(c.DataDir); err != nil {
+				return nil, err
+			}
 		}
 	case "postgres":
 		if c.Database.DSN == "" {

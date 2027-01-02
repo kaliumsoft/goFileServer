@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/dbtest"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/dbtest"
 )
 
 func TestMoveCopyRejectOverlappingTrees(t *testing.T) {

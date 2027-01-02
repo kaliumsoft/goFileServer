@@ -4,7 +4,7 @@ import (
 	"context"
 	"sort"
 
-	"ncclone/internal/users"
+	"kaliumstorage/internal/users"
 )
 
 // ToggleFavorite stars or unstars the item at view path p for u (needs Read) and reports the new state.

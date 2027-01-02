@@ -18,13 +18,13 @@ import (
 	"sync"
 	"time"
 
-	"ncclone/internal/auth"
-	"ncclone/internal/config"
-	"ncclone/internal/files"
-	"ncclone/internal/kv"
-	"ncclone/internal/telemetry"
-	"ncclone/internal/users"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/auth"
+	"kaliumstorage/internal/config"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/kv"
+	"kaliumstorage/internal/telemetry"
+	"kaliumstorage/internal/users"
+	"kaliumstorage/internal/vfs"
 )
 
 //go:embed templates/*.html static/*
@@ -167,7 +167,7 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 
 // session returns the logged-in browser user, or nil.
 func (h *Handler) session(r *http.Request) *auth.Identity {
-	if _, err := r.Cookie("ncc_session"); err != nil {
+	if _, err := r.Cookie("ks_session"); err != nil {
 		return nil
 	}
 	id, err := h.Auth.Authenticate(r)

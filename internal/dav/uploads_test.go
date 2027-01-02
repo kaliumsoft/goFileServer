@@ -12,11 +12,11 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/auth"
-	"ncclone/internal/dbtest"
-	"ncclone/internal/files"
-	"ncclone/internal/users"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/auth"
+	"kaliumstorage/internal/dbtest"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/users"
+	"kaliumstorage/internal/vfs"
 )
 
 func uploadHandler(t *testing.T) (*Handler, *users.User) {

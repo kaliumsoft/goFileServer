@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"ncclone/internal/users"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/users"
+	"kaliumstorage/internal/vfs"
 )
 
 var ifParts = regexp.MustCompile(`<[^>]*>|\[[^\]]*\]|\(|\)|(?i:not)`)

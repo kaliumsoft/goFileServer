@@ -12,8 +12,8 @@ import (
 	"sort"
 	"strings"
 
-	"ncclone/internal/db"
-	"ncclone/internal/files"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/files"
 )
 
 // Policy describes one deterministic placement rule.

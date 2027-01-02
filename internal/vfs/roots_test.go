@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/db"
-	"ncclone/internal/users"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/users"
 )
 
 // Listing the incoming shares must not cost one query per share.

@@ -76,7 +76,7 @@ func (l *Local) List(_ context.Context, dir string) ([]Info, error) {
 	}
 	out := make([]Info, 0, len(ents))
 	for _, e := range ents {
-		if dir == "" && e.Name() == Internal {
+		if dir == "" && isInternal(e.Name()) {
 			continue
 		}
 		if e.Type()&fs.ModeSymlink != 0 {
@@ -101,7 +101,7 @@ func (l *Local) tmpName() string {
 	return Internal + "/tmp/" + hex.EncodeToString(b)
 }
 
-var tracer = otel.Tracer("ncclone/storage")
+var tracer = otel.Tracer("kaliumstorage/storage")
 
 func (l *Local) Write(ctx context.Context, p string, r io.Reader, size int64, mtime time.Time) (Info, error) {
 	tmp := l.tmpName()

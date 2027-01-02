@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/files"
+	"kaliumstorage/internal/files"
 )
 
 // The copies of a mirror are laid out as folders, so opening its storage to users would show them everyone's files.

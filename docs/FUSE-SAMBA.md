@@ -1,6 +1,6 @@
 # Sharing tiered storage through FUSE and Samba
 
-**Proposal, 2026-12-23.** goFileServer has no native FUSE mount or Samba module today. Filesystem integration remains deferred pending design approval, a threat model, migration planning and cost estimates.
+**Proposal, 2026-12-23.** KaliumStorage has no native FUSE mount or Samba module today. Filesystem integration remains deferred pending design approval, a threat model, migration planning and cost estimates.
 
 The goal is to let local Linux applications and SMB clients open the same path even when its contents move between SSD, HDD and S3-compatible storage. For example, a photo editor should be able to reopen an older RAW file by its original name after an administrator approves retirement of the local copy.
 
@@ -18,7 +18,7 @@ Web UI and WebDAV ---------------------------------------> shared vfs.Service
                                                        local disks and S3
 ```
 
-Build an optional Linux adapter with [go-fuse](https://github.com/hanwen/go-fuse) inside the server process. Export the mounted directory through a standard Samba share. Keep the mount outside every backing storage root to prevent recursion. Sharing a backing directory directly would bypass goFileServer permissions, access tracking and tier selection.
+Build an optional Linux adapter with [go-fuse](https://github.com/hanwen/go-fuse) inside the server process. Export the mounted directory through a standard Samba share. Keep the mount outside every backing storage root to prevent recursion. Sharing a backing directory directly would bypass KaliumStorage permissions, access tracking and tier selection.
 
 | Option | Benefit | Cost |
 | --- | --- | --- |
@@ -28,22 +28,22 @@ Build an optional Linux adapter with [go-fuse](https://github.com/hanwen/go-fuse
 
 ## Read-only prototype
 
-Configure an rclone WebDAV remote named `gofileserver` for a dedicated test account. With an empty mount directory, run the following as the Unix account that will read the mount.
+Configure an rclone WebDAV remote named `kaliumstorage` for a dedicated test account. With an empty mount directory, run the following as the Unix account that will read the mount.
 
 ```sh
-rclone mount gofileserver: /mnt/gofileserver --read-only
+rclone mount kaliumstorage: /mnt/kaliumstorage --read-only
 ```
 
 An example Samba share for a single test user follows. Replace `photo_test` with the Samba user mapped to the mounting Unix account. Verify access under that identity before enabling the share. FUSE restricts access to the mount owner by default. If Samba needs access from other identities, review local permissions before enabling `--allow-other`.
 
 ```ini
 [Photos]
-    path = /mnt/gofileserver
+    path = /mnt/kaliumstorage
     read only = yes
     valid users = photo_test
 ```
 
-Keep the underlying empty directory inaccessible to share users when unmounted. Require a healthy mount before serving the share and disable the share on mount loss. All requests through this mount use one WebDAV identity. A shared mount cannot enforce distinct goFileServer accounts based on SMB login alone.
+Keep the underlying empty directory inaccessible to share users when unmounted. Require a healthy mount before serving the share and disable the share on mount loss. All requests through this mount use one WebDAV identity. A shared mount cannot enforce distinct KaliumStorage accounts based on SMB login alone.
 
 ## Native adapter
 
@@ -81,7 +81,7 @@ For a lab test, combine the read-only Photos share above with this global transp
     server smb transports = +quic
 ```
 
-The plus sign retains existing transports. Limit TCP 445 to trusted networks and allow UDP 443 only where required. Check for an existing HTTP/3 listener on the same address and UDP port. A conventional HTTPS reverse proxy does not forward SMB traffic. QUIC provides TLS 1.3 transport protection. Samba still authenticates users and the mount still needs an explicit goFileServer identity.
+The plus sign retains existing transports. Limit TCP 445 to trusted networks and allow UDP 443 only where required. Check for an existing HTTP/3 listener on the same address and UDP port. A conventional HTTPS reverse proxy does not forward SMB traffic. QUIC provides TLS 1.3 transport protection. Samba still authenticates users and the mount still needs an explicit KaliumStorage identity.
 
 On a [Windows 11 client](https://learn.microsoft.com/en-us/windows-server/storage/file-server/smb-over-quic), force QUIC so a successful TCP connection cannot mask a failed test.
 
@@ -93,17 +93,17 @@ This path requires no WinFsp installation or separate VPN when the client can re
 
 ### Windows WebDAV baseline
 
-Install [WinFsp](https://winfsp.dev/) and [rclone](https://rclone.org/commands/rclone_mount/). Configure a WebDAV remote named `gofileserver` with the user's credentials and URL `https://files.example.com/remote.php/dav/files/USERNAME/`. Run in the Windows session that uses Explorer. This path needs no Samba or server-side FUSE.
+Install [WinFsp](https://winfsp.dev/) and [rclone](https://rclone.org/commands/rclone_mount/). Configure a WebDAV remote named `kaliumstorage` with the user's credentials and URL `https://files.example.com/remote.php/dav/files/USERNAME/`. Run in the Windows session that uses Explorer. This path needs no Samba or server-side FUSE.
 
 ```powershell
-rclone mount gofileserver: G: --network-mode --read-only --vfs-cache-mode full --vfs-cache-max-size 200G --vfs-cache-max-age 168h --dir-cache-time 5m --cache-dir C:\GoFileServerCache
+rclone mount kaliumstorage: G: --network-mode --read-only --vfs-cache-mode full --vfs-cache-max-size 200G --vfs-cache-max-age 168h --dir-cache-time 5m --cache-dir C:\KaliumStorageCache
 ```
 
 Use a private NTFS cache directory. Full mode caches downloaded ranges in sparse files. The size target can be exceeded while files are open. The example allows stale directory listings for up to five minutes under normal caching. Keep the trial read-only because cached writes can remain local after close.
 
 ### When to build a dedicated client
 
-Keep existing sync as an option. A proposed goFileServerClient mount could share a Go cache and request engine across WinFsp on Windows, FUSE3 on Linux and macFUSE on macOS. Offer on-demand reads, a persistent SSD cache and optionally pinned offline folders. Start with WebDAV over HTTPS. Existing support includes range reads, conditional writes, chunked uploads and persisted DAV locks. Large Depth 1 listings return the entire directory, and chunked upload alone does not provide in-place edits.
+Keep existing sync as an option. A proposed KaliumStorageClient mount could share a Go cache and request engine across WinFsp on Windows, FUSE3 on Linux and macFUSE on macOS. Offer on-demand reads, a persistent SSD cache and optionally pinned offline folders. Start with WebDAV over HTTPS. Existing support includes range reads, conditional writes, chunked uploads and persisted DAV locks. Large Depth 1 listings return the entire directory, and chunked upload alone does not provide in-place edits.
 
 For a RAW photo library, cache metadata separately from file contents. Fetch previews when available, prefetch sequential reads and key cached ranges by file identity and generation. Revalidate before mixing cached and remote ranges. Journal pending writes durably, never evict dirty data before verified commit, and preserve both versions on a reconnect conflict.
 

@@ -24,7 +24,7 @@ func TestS3PathMapping(t *testing.T) {
 			t.Errorf("key(%q) should fail", bad)
 		}
 	}
-	for p, want := range map[string]string{"": "pre/", "a": "pre/a", "a/b": "pre/a/b", ".ncc/tmp/x": "pre/.ncc/tmp/x", "a..b": "pre/a..b"} {
+	for p, want := range map[string]string{"": "pre/", "a": "pre/a", "a/b": "pre/a/b", ".kaliumstorage/tmp/x": "pre/.kaliumstorage/tmp/x", "a..b": "pre/a..b"} {
 		if k, err := s.key(p); err != nil || k != want && p != "" {
 			t.Errorf("key(%q)=%q,%v want %q", p, k, err, want)
 		}
@@ -44,9 +44,9 @@ func TestS3PathMapping(t *testing.T) {
 }
 
 func TestS3Live(t *testing.T) {
-	cfg := os.Getenv("NCCLONE_TEST_S3")
+	cfg := os.Getenv("KALIUMSTORAGE_TEST_S3")
 	if cfg == "" {
-		t.Skip("NCCLONE_TEST_S3 not set")
+		t.Skip("KALIUMSTORAGE_TEST_S3 not set")
 	}
 	var c s3Config
 	if err := json.Unmarshal([]byte(cfg), &c); err != nil {
@@ -75,10 +75,10 @@ func TestS3Live(t *testing.T) {
 	if i, err := b.Stat(ctx, "d"); err != nil || !i.IsDir {
 		t.Fatalf("implied dir: %+v %v", i, err)
 	}
-	if err := b.Mkdir(ctx, ".ncc"); err != nil {
+	if err := b.Mkdir(ctx, ".kaliumstorage"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.Write(ctx, ".ncc/tmp/x", bytes.NewReader(data), 10, time.Time{}); err != nil {
+	if _, err := b.Write(ctx, ".kaliumstorage/tmp/x", bytes.NewReader(data), 10, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if l, err := b.List(ctx, ""); err != nil || len(l) != 1 || l[0].Name != "d" || !l[0].IsDir {
@@ -249,11 +249,11 @@ type zeros struct{}
 func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
 
 // TestS3CopyOver5GiB covers the server-side copy of an object past S3's single-copy limit. It moves 5 GiB, so it
-// runs only when NCCLONE_TEST_S3_BIG is set (with NCCLONE_TEST_S3).
+// runs only when KALIUMSTORAGE_TEST_S3_BIG is set (with KALIUMSTORAGE_TEST_S3).
 func TestS3CopyOver5GiB(t *testing.T) {
-	cfg := os.Getenv("NCCLONE_TEST_S3")
-	if cfg == "" || os.Getenv("NCCLONE_TEST_S3_BIG") == "" {
-		t.Skip("NCCLONE_TEST_S3 and NCCLONE_TEST_S3_BIG not set")
+	cfg := os.Getenv("KALIUMSTORAGE_TEST_S3")
+	if cfg == "" || os.Getenv("KALIUMSTORAGE_TEST_S3_BIG") == "" {
+		t.Skip("KALIUMSTORAGE_TEST_S3 and KALIUMSTORAGE_TEST_S3_BIG not set")
 	}
 	var c s3Config
 	if err := json.Unmarshal([]byte(cfg), &c); err != nil {
@@ -364,5 +364,40 @@ func TestS3CopyRequests(t *testing.T) {
 				t.Fatalf("%d single copies, %d multipart uploads, %d stats, %d bytes reported", single, uploads, heads, reported)
 			}
 		})
+	}
+}
+
+// legacy name, removed in 1.1 (the copy above the single-request limit stays)
+func TestS3CopiesLargeObjectsInParts(t *testing.T) {
+	cfg := os.Getenv("KALIUMSTORAGE_TEST_S3")
+	if cfg == "" {
+		t.Skip("KALIUMSTORAGE_TEST_S3 not set")
+	}
+	var c s3Config
+	if err := json.Unmarshal([]byte(cfg), &c); err != nil {
+		t.Fatal(err)
+	}
+	c.Prefix += "/m" + time.Now().Format("150405.000000")
+	b, err := NewS3(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	old := maxSingleCopy
+	maxSingleCopy = 1 << 20
+	defer func() { maxSingleCopy = old }()
+	data := bytes.Repeat([]byte("x"), 11<<20)
+	if _, err := b.Write(ctx, ".ncc/versions/big", bytes.NewReader(data), int64(len(data)), time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.CopyObject(ctx, ".ncc/versions/big", ".kaliumstorage/versions/big", int64(len(data))); err != nil {
+		t.Fatal(err)
+	}
+	objects, err := b.Objects(ctx, ".kaliumstorage")
+	if err != nil || objects[".kaliumstorage/versions/big"] != int64(len(data)) {
+		t.Fatal(objects, err)
+	}
+	if err := b.DeleteObjects(ctx, []string{".ncc/versions/big", ".kaliumstorage/versions/big"}); err != nil {
+		t.Fatal(err)
 	}
 }

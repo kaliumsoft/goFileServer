@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"ncclone/internal/auth"
-	"ncclone/internal/slm"
+	"kaliumstorage/internal/auth"
+	"kaliumstorage/internal/slm"
 )
 
 // slmCleanup names a destination removed by a policy save whose retained copies the admin chose to delete.

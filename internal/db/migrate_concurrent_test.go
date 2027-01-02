@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"ncclone/internal/dbtest"
+	"kaliumstorage/internal/dbtest"
 )
 
 // Two nodes starting together must both succeed: on PostgreSQL the migration lock makes the second one wait and then find nothing to do.

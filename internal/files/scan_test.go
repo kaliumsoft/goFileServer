@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/dbtest"
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/dbtest"
+	"kaliumstorage/internal/storage"
 )
 
 func TestScan(t *testing.T) {

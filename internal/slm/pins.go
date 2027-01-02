@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
 )
 
 func Pin(ctx context.Context, d *db.DB, storageID, actorID int64, path string) error {

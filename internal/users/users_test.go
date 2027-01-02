@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"ncclone/internal/dbtest"
-	"ncclone/internal/files"
+	"kaliumstorage/internal/dbtest"
+	"kaliumstorage/internal/files"
 )
 
 func testService(t *testing.T) (*Service, context.Context) {

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"io/fs"
 
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
 )
 
 // Change identifies a committed file or subtree. The periodic scan covers a full channel.

@@ -20,8 +20,8 @@ import (
 	"sync"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/storage"
 
 	"go.opentelemetry.io/otel"
 )
@@ -1092,7 +1092,7 @@ func (s *Service) parentDir(ctx context.Context, sid int64, p string) (*Entry, e
 
 // Put writes a file. mtime 0 means now. Returns the entry and whether it was newly created. The caller must serialize
 // writes to one path, as vfs does: the bytes and the index row are written in two steps.
-var filesTracer = otel.Tracer("ncclone/files")
+var filesTracer = otel.Tracer("kaliumstorage/files")
 
 func (s *Service) Put(ctx context.Context, sid int64, p string, r io.Reader, size, mtime int64, checksum string) (*Entry, bool, error) {
 	parent, err := s.parentDir(ctx, sid, p)

@@ -15,11 +15,11 @@ import (
 	"sync"
 	"time"
 
-	"ncclone/internal/auth"
-	"ncclone/internal/files"
-	"ncclone/internal/telemetry"
-	"ncclone/internal/users"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/auth"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/telemetry"
+	"kaliumstorage/internal/users"
+	"kaliumstorage/internal/vfs"
 )
 
 type Handler struct {

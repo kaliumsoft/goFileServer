@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/storage"
 )
 
 func (s *Service) Trash(ctx context.Context, e *Entry, ownerID int64, viewPath string) (*TrashEntry, error) {

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"ncclone/internal/auth"
-	"ncclone/internal/dav"
+	"kaliumstorage/internal/auth"
+	"kaliumstorage/internal/dav"
 )
 
 // DirectTTL is how long a direct link works, as in Nextcloud.

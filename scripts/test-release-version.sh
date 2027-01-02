@@ -3,8 +3,8 @@ set -euo pipefail
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/release-version.sh"
 temp_root=$(realpath "${TMPDIR:-/tmp}")
-repo=$(mktemp -d "$temp_root/ncclone-release.XXXXXXXX")
-[[ "$repo" == "$temp_root/ncclone-release."* ]]
+repo=$(mktemp -d "$temp_root/kaliumstorage-release.XXXXXXXX")
+[[ "$repo" == "$temp_root/kaliumstorage-release."* ]]
 trap 'rm -rf -- "$repo"' EXIT
 cd "$repo"
 git init --quiet

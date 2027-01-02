@@ -4,7 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/storage"
 	"sort"
 	"strings"
 )
@@ -69,7 +70,7 @@ func (p *Policy) normalizeTargets() error {
 
 func validateTarget(ctx context.Context, tx *db.Tx, t *Destination) error {
 	t.Prefix = strings.Trim(strings.TrimSpace(t.Prefix), "/")
-	if v := t.Prefix; v != "" && (!fs.ValidPath(v) || strings.ContainsAny(v, "\\:\x00") || strings.Contains("/"+v+"/", "/.ncc/") || v == ".") {
+	if v := t.Prefix; v != "" && (!fs.ValidPath(v) || strings.ContainsAny(v, "\\:\x00") || strings.Contains("/"+v+"/", "/"+storage.Internal+"/") || strings.Contains("/"+v+"/", "/"+storage.LegacyInternal+"/") || v == ".") {
 		return fmt.Errorf("invalid destination prefix")
 	}
 	if t.StorageID != 0 {

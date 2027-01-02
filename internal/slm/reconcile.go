@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/files"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/files"
 )
 
 func (w Worker) reconcile(ctx context.Context) {

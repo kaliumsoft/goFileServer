@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/vfs"
 )
 
 func TestVersionListDownloadDelete(t *testing.T) {

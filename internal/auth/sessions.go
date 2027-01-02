@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"ncclone/internal/users"
+	"kaliumstorage/internal/users"
 )
 
 // SessionInfo is one signed-in browser of a user.

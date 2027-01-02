@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/dbtest"
+	"kaliumstorage/internal/dbtest"
 )
 
 // An older program must not run on a database that a newer one has migrated.

@@ -1,4 +1,4 @@
-# ncclone — design
+# KaliumStorage — design
 
 A file server that speaks the Nextcloud sync protocol, without the rest of Nextcloud.
 No calendar, contacts, talk, office, apps, notifications, activity.
@@ -20,7 +20,7 @@ No calendar, contacts, talk, office, apps, notifications, activity.
 - Login Flow v2: `POST /index.php/login/v2`, browser page `/index.php/login/v2/flow/{token}`, `POST /index.php/login/v2/poll`
 - Client then uses HTTP Basic with `loginName:appPassword` on everything below
 - OCS: `/ocs/v{1,2}.php/cloud/capabilities`, `/ocs/v{1,2}.php/cloud/user`, `DELETE /ocs/v2.php/core/apppassword`, share API `/ocs/v2.php/apps/files_sharing/api/v1/shares`
-- Our own sync client only: `GET /ocs/v{1,2}.php/apps/gofileserver/version` returns the server's real version to a signed-in user. `status.php` and capabilities keep the imitated Nextcloud version
+- Our own sync client only: `GET /ocs/v{1,2}.php/apps/kaliumstorage/version` returns the server's real version to a signed-in user. `status.php` and capabilities keep the imitated Nextcloud version
 - WebDAV: `/remote.php/dav/files/{user}/…` (+ legacy `/remote.php/webdav/…`)
 - Chunked upload v2: `/remote.php/dav/uploads/{user}/{transfer}/…`
 
@@ -43,7 +43,7 @@ shares(id, owner_id, file_id, type user|group|link, share_with?, token?, permiss
 kv(key, value, expires_at)                      -- sessions, login-flow tokens, locks
 ```
 
-Each storage keeps its internal data in a reserved `.ncc/` folder at its root (`versions/`, `trash/`), which is hidden from listings and cannot be created by users.
+Each storage keeps its internal data in a reserved `.kaliumstorage/` folder at its root (`versions/`, `trash/`), which is hidden from listings and cannot be created by users.
 Versions and trash copies stay on the same backend as the file. On S3 that is a server-side copy.
 
 ### User view (VFS)

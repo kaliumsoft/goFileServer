@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/dbtest"
-	"ncclone/internal/files"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/dbtest"
+	"kaliumstorage/internal/files"
 )
 
 func TestQueueDeduplicatesClaimsAndRejectsStaleCompletion(t *testing.T) {
@@ -443,9 +443,9 @@ func mustFiles(t *testing.T, d *db.DB) *files.Service {
 }
 
 func TestWorkerMultipartLive(t *testing.T) {
-	configJSON := os.Getenv("NCCLONE_TEST_S3")
+	configJSON := os.Getenv("KALIUMSTORAGE_TEST_S3")
 	if configJSON == "" {
-		t.Skip("NCCLONE_TEST_S3 not set")
+		t.Skip("KALIUMSTORAGE_TEST_S3 not set")
 	}
 	ctx := context.Background()
 	d := dbtest.Open(t)
@@ -503,9 +503,9 @@ func TestWorkerMultipartLive(t *testing.T) {
 }
 
 func TestWorkerLiveS3AfterDatabaseRestart(t *testing.T) {
-	configJSON := os.Getenv("NCCLONE_TEST_S3")
+	configJSON := os.Getenv("KALIUMSTORAGE_TEST_S3")
 	if configJSON == "" {
-		t.Skip("NCCLONE_TEST_S3 not set")
+		t.Skip("KALIUMSTORAGE_TEST_S3 not set")
 	}
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "restart.db")
@@ -587,9 +587,9 @@ func TestWorkerLiveS3AfterDatabaseRestart(t *testing.T) {
 }
 
 func TestWorkerLiveS3OutagesRemainRetryable(t *testing.T) {
-	raw := os.Getenv("NCCLONE_TEST_S3")
+	raw := os.Getenv("KALIUMSTORAGE_TEST_S3")
 	if raw == "" {
-		t.Skip("NCCLONE_TEST_S3 not set")
+		t.Skip("KALIUMSTORAGE_TEST_S3 not set")
 	}
 	var base map[string]any
 	if err := json.Unmarshal([]byte(raw), &base); err != nil {
@@ -662,11 +662,11 @@ func TestWorkerLiveS3OutagesRemainRetryable(t *testing.T) {
 }
 
 func TestWorkerDiskExhaustionLeavesJobRetryable(t *testing.T) {
-	root := os.Getenv("NCCLONE_TEST_DISK_DIR")
+	root := os.Getenv("KALIUMSTORAGE_TEST_DISK_DIR")
 	if root == "" {
-		t.Skip("NCCLONE_TEST_DISK_DIR not set")
+		t.Skip("KALIUMSTORAGE_TEST_DISK_DIR not set")
 	}
-	diskRoot, err := os.MkdirTemp(root, "ncclone-disk-full-")
+	diskRoot, err := os.MkdirTemp(root, "kaliumstorage-disk-full-")
 	if err != nil {
 		t.Fatal(err)
 	}

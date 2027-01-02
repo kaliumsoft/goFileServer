@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/vfs"
 )
 
 func TestTransferJobPanicFailsAndReleasesResources(t *testing.T) {

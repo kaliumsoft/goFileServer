@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 // forgetfulS3 knows only the uploads it started itself.

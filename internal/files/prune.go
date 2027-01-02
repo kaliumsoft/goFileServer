@@ -7,7 +7,7 @@ import (
 	"io/fs"
 	"time"
 
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
 )
 
 var pruneBatch, pruneRounds = 500, 20

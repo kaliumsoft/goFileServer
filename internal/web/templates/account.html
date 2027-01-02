@@ -1,4 +1,4 @@
-{{template "head" "Account · ncclone"}}
+{{template "head" "Account · KaliumStorage"}}
 <main class="files-shell">
 {{template "header" .}}
 <header class="toolbar">
@@ -61,7 +61,7 @@
   </tbody></table></div>
   {{else}}<p class="muted">No app passwords yet. Create one below. Clients that sign in through the browser also appear here.</p>{{end}}
   <form method="post" action="{{.BasePath}}/account/apppasswords" class="app-password">
-    <div class="field"><label for="app-name">App password name</label><input id="app-name" name="name" value="gofileserver-sync" maxlength="200"></div>
+    <div class="field"><label for="app-name">App password name</label><input id="app-name" name="name" value="kaliumstorage-sync" maxlength="200"></div>
     <button class="secondary" type="submit">Create app password</button>
   </form>
 </section>

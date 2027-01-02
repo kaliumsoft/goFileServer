@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"ncclone/internal/files"
+	"kaliumstorage/internal/files"
 )
 
 // followupMirror makes a mirror of the named source files and returns its policy with auto-recovery on.
@@ -37,7 +37,7 @@ func followupEntry(t *testing.T, f mirrorFixture, name string) *files.Entry {
 	return e
 }
 
-// A file deleted in ncclone must not come back from the mirror, and neither must a file renamed before the follower ran.
+// A file deleted in KaliumStorage must not come back from the mirror, and neither must a file renamed before the follower ran.
 func TestRecoveryLeavesDeletedAndMovedFilesAlone(t *testing.T) {
 	f, w, p := followupMirror(t, "keep", "gone.txt", "moved.txt")
 	var uid int64
@@ -84,7 +84,7 @@ func TestLiveJobCannotBeRemoved(t *testing.T) {
 	}
 }
 
-// The last file of a storage, deleted in ncclone, still moves to the mirror trash.
+// The last file of a storage, deleted in KaliumStorage, still moves to the mirror trash.
 func TestDeletingLastFileIsMirrored(t *testing.T) {
 	f, w, _ := followupMirror(t, "only.txt")
 	var uid int64
@@ -120,7 +120,7 @@ func TestWatchKeepsLiveSourceAfterUnrunEdit(t *testing.T) {
 	}
 }
 
-// The last folder of a storage, deleted in ncclone, takes the copies of the files inside to the mirror trash.
+// The last folder of a storage, deleted in KaliumStorage, takes the copies of the files inside to the mirror trash.
 func TestDeletingLastFolderIsMirrored(t *testing.T) {
 	f := newMirrorFixture(t)
 	if _, err := f.fs.Mkdir(f.ctx, f.source, "dir"); err != nil {

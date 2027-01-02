@@ -7,10 +7,10 @@ import (
 	"net/netip"
 	"testing"
 
-	"ncclone/internal/dbtest"
-	"ncclone/internal/files"
-	"ncclone/internal/kv"
-	"ncclone/internal/users"
+	"kaliumstorage/internal/dbtest"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/kv"
+	"kaliumstorage/internal/users"
 )
 
 func TestMain(m *testing.M) { dbtest.Main(m) }

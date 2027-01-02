@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/dbtest"
-	"ncclone/internal/files"
-	"ncclone/internal/users"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/dbtest"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/users"
 )
 
 type fixture struct {

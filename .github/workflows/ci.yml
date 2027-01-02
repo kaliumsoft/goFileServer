@@ -27,12 +27,12 @@ jobs:
         image: public.ecr.aws/docker/library/postgres:17-alpine
         env:
           POSTGRES_PASSWORD: test
-          POSTGRES_DB: ncc
+          POSTGRES_DB: kaliumstorage
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      NCCLONE_TEST_PG: postgres://postgres:test@localhost:5432/ncc?sslmode=disable
+      KALIUMSTORAGE_TEST_PG: postgres://postgres:test@localhost:5432/kaliumstorage?sslmode=disable
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"ncclone/internal/files"
-	"ncclone/internal/storage"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/storage"
+	"kaliumstorage/internal/vfs"
 )
 
 // itemInfo answers the file list's Info dialog with label and value pairs. Server paths and link tokens are left out.

@@ -123,7 +123,7 @@ func Setup(ctx context.Context, o Options) (shutdown func(context.Context) error
 	if err != nil {
 		return nil, err
 	}
-	res, err := resource.New(ctx, resource.WithAttributes(attribute.String("service.name", "ncclone")), resource.WithFromEnv(),
+	res, err := resource.New(ctx, resource.WithAttributes(attribute.String("service.name", "kaliumstorage")), resource.WithFromEnv(),
 		resource.WithAttributes(o.resourceAttributes()...), resource.WithProcess(), resource.WithHost())
 	if err != nil {
 		return nil, err
@@ -171,7 +171,7 @@ func Middleware(h http.Handler) http.Handler {
 			attribute.Int64("http.request.body.declared_size", r.ContentLength))
 		h.ServeHTTP(w, r)
 	})
-	return otelhttp.NewHandler(annotated, "ncclone", otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
+	return otelhttp.NewHandler(annotated, "kaliumstorage", otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
 		return r.Method + " " + Endpoint(r.URL.Path)
 	}))
 }

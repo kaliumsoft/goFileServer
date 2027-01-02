@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/files"
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/storage"
 )
 
 var ErrInvalidMount = errors.New("invalid mount")

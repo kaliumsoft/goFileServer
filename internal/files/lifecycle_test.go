@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/dbtest"
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/dbtest"
+	"kaliumstorage/internal/storage"
 )
 
 func lifecycleService(t *testing.T) (*Service, int64, int64) {
@@ -417,7 +417,7 @@ func TestRecoveryCompletesInterruptedTrash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureDir(ctx, be, ".ncc/trash"); err != nil {
+	if err := ensureDir(ctx, be, ".kaliumstorage/trash"); err != nil {
 		t.Fatal(err)
 	}
 	tree, err := backendTree(ctx, be, e.Path)
@@ -425,7 +425,7 @@ func TestRecoveryCompletesInterruptedTrash(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := operation{Kind: "trash", FileID: e.ID, SrcSID: sid, SrcPath: e.Path, DstSID: sid,
-		DstPath: ".ncc/trash/interrupted", ActorID: uid, Details: operationDetails{ViewPath: e.Path, Fingerprint: fingerprint(tree)}}
+		DstPath: ".kaliumstorage/trash/interrupted", ActorID: uid, Details: operationDetails{ViewPath: e.Path, Fingerprint: fingerprint(tree)}}
 	if err := s.beginOperation(ctx, &o); err != nil {
 		t.Fatal(err)
 	}
@@ -457,12 +457,12 @@ func TestSweepStagingRemovesOnlyUnownedOldFolders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range []string{".ncc/tmp/orphan", ".ncc/tmp/live"} {
+	for _, d := range []string{".kaliumstorage/tmp/orphan", ".kaliumstorage/tmp/live"} {
 		if err := ensureDir(ctx, be, d); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := be.Write(ctx, ".ncc/tmp/orphan/new", strings.NewReader("x"), 1, time.Time{}); err != nil {
+	if _, err := be.Write(ctx, ".kaliumstorage/tmp/orphan/new", strings.NewReader("x"), 1, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	o := operation{ID: "live", Kind: "copy", SrcSID: sid, SrcPath: "a", DstSID: sid, DstPath: "b"}
@@ -473,17 +473,17 @@ func TestSweepStagingRemovesOnlyUnownedOldFolders(t *testing.T) {
 	if err := s.SweepStaging(ctx, time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := be.Stat(ctx, ".ncc/tmp/orphan"); err != nil {
+	if _, err := be.Stat(ctx, ".kaliumstorage/tmp/orphan"); err != nil {
 		t.Fatalf("fresh orphan removed: %v", err)
 	}
 	// Any age counts as old here; the folder with a row must still survive.
 	if err := s.SweepStaging(ctx, -time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := be.Stat(ctx, ".ncc/tmp/orphan"); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := be.Stat(ctx, ".kaliumstorage/tmp/orphan"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("orphan staging folder kept: %v", err)
 	}
-	if _, err := be.Stat(ctx, ".ncc/tmp/live"); err != nil {
+	if _, err := be.Stat(ctx, ".kaliumstorage/tmp/live"); err != nil {
 		t.Fatalf("staging folder with a row removed: %v", err)
 	}
 }

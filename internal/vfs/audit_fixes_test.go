@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/files"
-	"ncclone/internal/users"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/users"
 )
 
 func TestReservedNameMatchesCaseInsensitiveFileSystems(t *testing.T) {
-	for _, p := range []string{".ncc", ".NCC", ".Ncc.", ".ncc ", "x/.NCC", ".ncc/tmp", "x/.ncc./y"} {
+	for _, p := range []string{".ncc", ".NCC", ".Ncc.", ".ncc ", "x/.NCC", ".ncc/tmp", "x/.ncc./y", ".kaliumstorage", ".KaliumStorage ", "x/.kaliumstorage/y"} {
 		if validPath(p) {
 			t.Errorf("validPath(%q) = true, want false", p)
 		}
@@ -21,7 +21,7 @@ func TestReservedNameMatchesCaseInsensitiveFileSystems(t *testing.T) {
 			t.Errorf("hidden(%q) = false, want true", p)
 		}
 	}
-	for _, p := range []string{"ncc", ".nccx", "a/.ncc", ".ncc2"} {
+	for _, p := range []string{"ncc", ".nccx", "a/.ncc", ".ncc2", ".kaliumstorage2", "a/.kaliumstorage"} {
 		if hidden(p) {
 			t.Errorf("hidden(%q) = true, want false", p)
 		}

@@ -17,10 +17,10 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 
-	"ncclone/internal/users"
+	"kaliumstorage/internal/users"
 )
 
-var chunkTracer = otel.Tracer("ncclone/dav")
+var chunkTracer = otel.Tracer("kaliumstorage/dav")
 
 // Chunked upload v2: MKCOL uploads/{user}/{id}; PUT …/{id}/{n}; MOVE …/{id}/.file → final path; DELETE aborts.
 // Chunks are staged on local disk under UploadDir/{userID}/{id}.

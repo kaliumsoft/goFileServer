@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/dbtest"
-	"ncclone/internal/files"
+	"kaliumstorage/internal/dbtest"
+	"kaliumstorage/internal/files"
 )
 
 func TestStoredPlanRejectsChangedPolicy(t *testing.T) {

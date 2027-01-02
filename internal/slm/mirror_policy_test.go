@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/db"
-	"ncclone/internal/dbtest"
-	"ncclone/internal/files"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/dbtest"
+	"kaliumstorage/internal/files"
 )
 
 // mirrorFixture holds a source and two local storages for mirror policy tests.

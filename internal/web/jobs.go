@@ -13,10 +13,10 @@ import (
 	"sync"
 	"time"
 
-	"ncclone/internal/auth"
-	"ncclone/internal/files"
-	"ncclone/internal/users"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/auth"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/users"
+	"kaliumstorage/internal/vfs"
 )
 
 // A transfer job runs Move/Copy in the background so a large transfer blocks neither the page nor a request.

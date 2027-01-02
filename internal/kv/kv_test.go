@@ -12,7 +12,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"ncclone/internal/dbtest"
+	"kaliumstorage/internal/dbtest"
 )
 
 func TestStores(t *testing.T) {
@@ -26,9 +26,9 @@ func TestStores(t *testing.T) {
 			return New(d)
 		},
 		"redis": func(t *testing.T) *Store {
-			u := os.Getenv("NCCLONE_TEST_REDIS")
+			u := os.Getenv("KALIUMSTORAGE_TEST_REDIS")
 			if u == "" {
-				t.Skip("NCCLONE_TEST_REDIS not set")
+				t.Skip("KALIUMSTORAGE_TEST_REDIS not set")
 			}
 			d := dbtest.Open(t)
 			if err := d.Migrate(ctx); err != nil {
@@ -113,7 +113,7 @@ func TestRedisFallback(t *testing.T) {
 	addr := l.Addr().String()
 	l.Close() // nothing answers here until the proxy below starts
 	var opts *redis.Options
-	if u := os.Getenv("NCCLONE_TEST_REDIS"); u != "" {
+	if u := os.Getenv("KALIUMSTORAGE_TEST_REDIS"); u != "" {
 		if opts, err = redis.ParseURL(u); err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +133,7 @@ func TestRedisFallback(t *testing.T) {
 		t.Fatalf("incr on the database: %d %v", n, err)
 	}
 	if opts == nil {
-		t.Skip("NCCLONE_TEST_REDIS not set: the switch to Redis is not tested")
+		t.Skip("KALIUMSTORAGE_TEST_REDIS not set: the switch to Redis is not tested")
 	}
 
 	if l, err = net.Listen("tcp", addr); err != nil {

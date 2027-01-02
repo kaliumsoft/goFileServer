@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/users"
+	"kaliumstorage/internal/users"
 )
 
 func sha256Sum(s string) string {

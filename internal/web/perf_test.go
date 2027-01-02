@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/slm"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/slm"
 )
 
 func TestPerformanceTab(t *testing.T) {

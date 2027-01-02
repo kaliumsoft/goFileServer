@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"strings"
 
-	"ncclone/internal/auth"
-	"ncclone/internal/files"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/auth"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/vfs"
 )
 
 // Advertised Nextcloud version. The client refuses or warns about old servers, so claim a current one.
@@ -72,7 +72,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.capabilities(w, r)
 	case "/cloud/user":
 		h.Auth.Require(http.HandlerFunc(h.user)).ServeHTTP(w, r)
-	case "/apps/gofileserver/version":
+	case "/apps/kaliumstorage/version", legacyVersionRoute:
 		h.Auth.Require(http.HandlerFunc(h.version)).ServeHTTP(w, r)
 	case "/core/apppassword":
 		h.Auth.Require(http.HandlerFunc(h.revoke)).ServeHTTP(w, r)
@@ -133,7 +133,7 @@ func (h *Handler) version(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, http.StatusMethodNotAllowed, nil)
 		return
 	}
-	reply(w, r, 200, map[string]any{"product": "goFileServer", "version": h.Build})
+	reply(w, r, 200, map[string]any{"product": "KaliumStorage", "version": h.Build})
 }
 
 // revoke is called by the client when the account is removed.

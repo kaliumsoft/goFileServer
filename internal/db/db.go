@@ -66,9 +66,9 @@ func Open(driver, dsn string) (*DB, error) {
 			if errors.As(err, &cause) {
 				switch cause.Code() & 0xff {
 				case sqlite3.SQLITE_CANTOPEN:
-					hint = "; check that the parent folder exists and ncclone has write permission to the database file, its folder and the temporary folder"
+					hint = "; check that the parent folder exists and KaliumStorage has write permission to the database file, its folder and the temporary folder"
 				case sqlite3.SQLITE_READONLY:
-					hint = "; give ncclone write permission to the database file and its folder"
+					hint = "; give KaliumStorage write permission to the database file and its folder"
 				}
 			}
 			err = fmt.Errorf("cannot open SQLite database %q%s: %w", name, hint, err)
@@ -248,7 +248,7 @@ func (d *DB) migrate(ctx context.Context) error {
 	}
 	// An older program on a newer database can destroy data: it does not know what the newer rows mean.
 	if latest := number(files[len(files)-1].Name()); cur > latest {
-		return fmt.Errorf("the database has schema version %d, but this program knows only up to %d: start the newer version of ncclone, or restore the database backup made before the update", cur, latest)
+		return fmt.Errorf("the database has schema version %d, but this program knows only up to %d: start the newer version of KaliumStorage, or restore the database backup made before the update", cur, latest)
 	}
 	for _, f := range files {
 		n := number(f.Name())

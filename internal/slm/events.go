@@ -14,8 +14,8 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"ncclone/internal/files"
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/storage"
 )
 
 // Watch only local sources of live mirrors.

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
 )
 
 func TestDeleteMissingPolicyReportsNotFound(t *testing.T) {

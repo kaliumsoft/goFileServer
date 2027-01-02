@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/vfs"
 )
 
 // rescanState is the one "rescan all mounts" run of this process; its status text is shown on the Mounts tab.

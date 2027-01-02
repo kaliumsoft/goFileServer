@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"ncclone/internal/files"
-	"ncclone/internal/users"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/users"
+	"kaliumstorage/internal/vfs"
 )
 
 const (

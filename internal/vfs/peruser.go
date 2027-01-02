@@ -6,7 +6,7 @@ import (
 	"path"
 	"strings"
 
-	"ncclone/internal/files"
+	"kaliumstorage/internal/files"
 )
 
 // userVar in a mount's local folder or S3 prefix gives every user in the mount's scope their own folder. The part

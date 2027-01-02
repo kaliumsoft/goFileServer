@@ -3,6 +3,8 @@
 
 # runtime data (databases hold password hashes and S3 keys)
 /data/
+/cmd/kaliumstorage/data/
+# legacy name, removed in 1.1
 /cmd/ncclone/data/
 *.db
 *.db-shm

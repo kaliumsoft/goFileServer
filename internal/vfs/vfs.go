@@ -24,12 +24,12 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 
-	"ncclone/internal/files"
-	"ncclone/internal/storage"
-	"ncclone/internal/users"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/storage"
+	"kaliumstorage/internal/users"
 )
 
-var tracer = otel.Tracer("ncclone/vfs")
+var tracer = otel.Tracer("kaliumstorage/vfs")
 
 const (
 	Read = 1 << iota
@@ -98,13 +98,15 @@ func validPath(p string) bool {
 	return true
 }
 
-// reserved reports whether a path segment names the internal .ncc directory. Case-insensitive file systems and
-// Windows map ".NCC", ".ncc." and ".ncc " to the same directory, so compare the way they do.
+// reserved reports whether a path segment names the internal directory, or its name from before the rename.
+// Case-insensitive file systems and Windows map ".NCC", ".ncc." and ".ncc " to the same directory, so compare the
+// way they do.
 func reserved(segment string) bool {
-	return strings.EqualFold(strings.TrimRight(segment, ". "), ".ncc")
+	s := strings.TrimRight(segment, ". ")
+	return strings.EqualFold(s, storage.Internal) || strings.EqualFold(s, storage.LegacyInternal)
 }
 
-// hidden reports whether a storage-relative path lies inside the internal .ncc directory of its storage.
+// hidden reports whether a storage-relative path lies inside the internal directory of its storage.
 func hidden(p string) bool {
 	first, _, _ := strings.Cut(p, "/")
 	return reserved(first)

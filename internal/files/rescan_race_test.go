@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 // hidesName lists the folder as it was before a save: the name is missing, but the file is there.

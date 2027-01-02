@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/storage"
 )
 
 // stamping is not a local disk: like S3 it gives every file a new time when it writes, copies or renames it.

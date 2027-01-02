@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
 )
 
 // BreakMirror removes every verified replica of one mirror policy and disables the policy. The worker deletes the

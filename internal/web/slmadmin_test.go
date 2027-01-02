@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/slm"
+	"kaliumstorage/internal/slm"
 )
 
 func TestSLMAdminPolicyAPI(t *testing.T) {

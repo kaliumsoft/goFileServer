@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 // remote makes a local folder look like S3, where a rename is a copy and a delete, and runs during in each of them.
@@ -195,9 +195,9 @@ func TestFollowContinuesPastFailingDestination(t *testing.T) {
 
 // Edit, rename, delete and purge against a real S3 server.
 func TestMirrorMovesLiveS3(t *testing.T) {
-	config := os.Getenv("NCCLONE_TEST_S3")
+	config := os.Getenv("KALIUMSTORAGE_TEST_S3")
 	if config == "" {
-		t.Skip("NCCLONE_TEST_S3 not set")
+		t.Skip("KALIUMSTORAGE_TEST_S3 not set")
 	}
 	f := newMirrorFixture(t)
 	if _, err := f.d.Exec(f.ctx, "UPDATE storages SET kind='s3', config=? WHERE id=?", config, f.destA); err != nil {

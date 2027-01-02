@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/storage"
 )
 
 func copyBetween(ctx context.Context, src storage.Backend, sp string, dst storage.Backend, dp string) error {
@@ -153,7 +153,7 @@ func (s *Service) CopyTo(ctx context.Context, src *Entry, dstSID int64, dst stri
 }
 
 func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst string, overwrite, move bool) (e *Entry, created bool, err error) {
-	ctx, span := otel.Tracer("ncclone/files").Start(ctx, "files.transfer", trace.WithAttributes(attribute.Bool("move", move)))
+	ctx, span := otel.Tracer("kaliumstorage/files").Start(ctx, "files.transfer", trace.WithAttributes(attribute.Bool("move", move)))
 	defer func() {
 		if err != nil {
 			span.RecordError(err)
@@ -734,7 +734,7 @@ func (s *Service) cleanupTransfer(ctx context.Context, o operation, keepSource b
 	return s.forgetOperation(ctx, o)
 }
 
-// SweepStaging removes files and folders under .ncc/tmp of local storages that no file_operations row owns (a rollback
+// SweepStaging removes files and folders under the internal tmp folder of local storages that no file_operations row owns (a rollback
 // that failed while the storage was down, a crash before the row was written, or a crash during an upload). Folders
 // with a row belong to Recover and are never touched; anything younger than maxAge may still be in use and is kept.
 func (s *Service) underLock(ctx context.Context, sid int64, fn func() error) error {

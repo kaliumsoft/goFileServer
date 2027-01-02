@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"ncclone/internal/users"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/users"
+	"kaliumstorage/internal/vfs"
 )
 
 // pageSize is how many rows one folder page renders.

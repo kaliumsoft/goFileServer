@@ -1,4 +1,4 @@
-/* ncclone design tokens + components. Three layers: primitive -> semantic -> component.
+/* KaliumStorage design tokens + components. Three layers: primitive -> semantic -> component.
    Components reference only semantic/component tokens; only the primitive block holds raw values.
    Palette: Klotse "Harbour" (dark, default) and "Daylight" (light), laid out like KyroTerm's site tokens. */
 :root {

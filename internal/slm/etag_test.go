@@ -18,7 +18,7 @@ import (
 	"time"
 	"unsafe"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 // etagStore makes a local folder look like an object store that returns ETags and counts the downloads.
@@ -328,7 +328,7 @@ func TestETagRejectsDamagedSource(t *testing.T) {
 	}
 }
 
-// damage changes the source file behind ncclone's back.
+// damage changes the source file behind KaliumStorage's back.
 func damage(t *testing.T, f reuseFixture, body string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(f.fs.DataDir, "source", "a.txt"), []byte(body), 0o640); err != nil {

@@ -15,12 +15,12 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
-	"ncclone/internal/auth"
-	"ncclone/internal/config"
-	"ncclone/internal/users"
+	"kaliumstorage/internal/auth"
+	"kaliumstorage/internal/config"
+	"kaliumstorage/internal/users"
 )
 
-const oidcCookie = "ncc_oidc"
+const oidcCookie = "ks_oidc"
 
 // A request context has no deadline, so only a client timeout frees sign-ins from a silent identity provider.
 var oidcClient = &http.Client{Timeout: 10 * time.Second}

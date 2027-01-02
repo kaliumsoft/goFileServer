@@ -12,7 +12,7 @@ import (
 	"log/slog"
 	"time"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 // checkReplicas runs the background mirror check every CheckInterval. Each verified replica is read back in full

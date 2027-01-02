@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/files"
-	"ncclone/internal/users"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/users"
 )
 
 func (f *fixture) put(u *users.User, p string, mtime int64) {
