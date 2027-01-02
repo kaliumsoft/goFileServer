@@ -18,6 +18,12 @@ Last updated: 2026-12-23. The long change log through 2026-12-19 is in git: `git
 
 ## Current state
 
+- Account → Profile links a new OIDC login after password confirmation and verification in the same browser session. Only an admin can [merge a duplicate](../README.md#link-a-login-to-an-existing-account). The destination gets fresh file IDs, and the disabled source holds the recovery copy. No schema migration. Released in 1.0.32, not deployed, not checked in a browser.
+
+- Audit of 2027-01-02, all five fixed: traces no longer carry the path (public and direct link secrets were in `url.path`; older traces in Tempo still hold them); a linked login can be unlinked by its owner or an admin when the account has a password, and deleting a provider unlinks those accounts (SSO-only accounts keep the link); thumbnail builds keep their read slot until they finish; the account merge is a background job with progress, after a quota check; the stale `docs/CLAUDE-HANDOFF.md` is removed. A restart forgets a running merge.
+
+- Second audit of 2027-01-02, released in 1.0.32, not deployed: a waiting `trash-purge` job deleted the mirror copy of a file restored meanwhile (data loss, in production since the job-based purge of #194); it now checks that the source is still gone, and finished trash jobs can be queued again. The worker keeps its claim cache between rounds (`expire` ran every second) and waits longer after a slow round that found nothing. Not checked whether production lost copies this way.
+
 - Admin → Single sign-on now shows a copyable redirect URL for each provider and keeps optional claim mappings under a disclosure. The [Authentik setup guide](../README.md#single-sign-on-with-authentik) covers the authorization code grant, redirect URI, group claims and token exchange errors.
 
 - 2027-01-02, released as 1.0.30 and deployed to production the same day: the advertised Nextcloud version is 35.0.4 (was 30.0.0, and the Nextcloud mobile app asked to upgrade the server). `nextcloud_version` or `KALIUMSTORAGE_NEXTCLOUD_VERSION` overrides it. Not yet tested with a real Nextcloud client: do that before publishing.

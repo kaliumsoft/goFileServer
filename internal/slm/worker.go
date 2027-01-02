@@ -92,16 +92,24 @@ func (w Worker) Run(ctx context.Context, owner string) {
 	}
 	background.Go(func() { w.follower(ctx, follow) })
 	defer background.Wait()
-	t := time.NewTicker(time.Second)
+	w.claims = &claimCache{} // kept between drains, so that expire runs once a minute and not on every one
+	t := time.NewTimer(time.Second)
 	defer t.Stop()
 	for {
-		w.drain(ctx, owner)
+		start := time.Now()
+		idle := w.drain(ctx, owner) == 0
 		if err := resumeDeletions(ctx, w.Queue.DB); err != nil && ctx.Err() == nil {
 			slog.Warn("resume mirror deletion", "err", err)
 		}
 		if err := w.CleanupAbandoned(ctx, 24*time.Hour); err != nil && ctx.Err() == nil {
 			slog.Warn("SLM abandoned upload cleanup", "err", err)
 		}
+		// Looking through a large queue that has nothing ready is slow: wait longer after such a look.
+		pause := time.Second
+		if idle {
+			pause = max(pause, followPause(time.Since(start)))
+		}
+		t.Reset(pause)
 		select {
 		case <-ctx.Done():
 			return
@@ -114,8 +122,11 @@ func (w Worker) Run(ctx context.Context, owner string) {
 // drain runs ready jobs back to back until nothing is ready or claiming fails. This goroutine claims; up to Parallel
 // copies to object stores run beside it and are committed one by one. Every other job runs alone. Local copies are
 // staged under one deferred-fsync batch and committed after the batch is flushed.
-func (w Worker) drain(ctx context.Context, owner string) {
-	w.claims = &claimCache{}
+func (w Worker) drain(ctx context.Context, owner string) (claimed int) {
+	if w.claims == nil {
+		w.claims = &claimCache{}
+	}
+	w.claims.ids, w.claims.failed = nil, nil
 	batch := w.newCopyBatch(ctx)
 	type result struct {
 		job *Job
@@ -160,6 +171,7 @@ func (w Worker) drain(ctx context.Context, owner string) {
 			wait()
 			continue
 		}
+		claimed++
 		if h.job.Action == "copy" && w.objectStore(ctx, h.job.DestinationID) {
 			if target, err := w.target(ctx, h.job); err == nil {
 				// shortcut: a job that overlaps a running one holds back the jobs behind it; park it and claim on if
@@ -190,6 +202,7 @@ func (w Worker) drain(ctx context.Context, owner string) {
 	if err := w.commitBatch(ctx, batch); err != nil && ctx.Err() == nil {
 		slog.Warn("mirror batch failed", "err", err)
 	}
+	return claimed
 }
 
 // copyTarget is what two copies running at once must not share.
@@ -418,10 +431,11 @@ func (w Worker) delete(ctx context.Context, job *Job) error {
 		return err
 	}
 	// trash-purge removes replicas of already-deleted source files; keepLastCopy would wrongly block it.
-	if job.Action != "trash-purge" {
-		if err := w.keepLastCopy(ctx, b, job); err != nil {
-			return err
-		}
+	if job.Action == "trash-purge" {
+		return w.purge(ctx, mirrored{generation: job.GenerationID, dst: job.DestinationID, key: job.ObjectKey})
+	}
+	if err := w.keepLastCopy(ctx, b, job); err != nil {
+		return err
 	}
 	if err := b.Remove(ctx, job.ObjectKey); err != nil {
 		return err

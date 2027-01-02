@@ -143,7 +143,24 @@
 {{if .AppPasswords}}    <table class="data-table"><caption>App passwords of {{.Username}}</caption><thead><tr><th>Name</th><th>Last used</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>
 {{range .AppPasswords}}      <tr><td>{{.Name}}</td><td>{{if .LastUsed}}{{unixDate .LastUsed}}{{else}}never{{end}}</td><td class="row-actions"><form method="post" action="{{$.BasePath}}/admin/apppasswords/{{.ID}}/revoke"><button class="quiet" type="submit">Revoke</button></form></td></tr>
 {{end}}    </tbody></table>
-{{end}}    <form method="post" action="{{$.BasePath}}/admin/users/{{.ID}}/delete" class="danger-zone"><span class="muted">Deleting removes the account; its files stay on the server.</span> <button class="small danger" type="submit">Delete {{.Username}}</button></form>
+{{end}}    {{if .Linked}}<p class="muted">Linked sign-ins: {{range .Linked}}<strong>{{.}}</strong> {{end}}</p>{{end}}
+    {{if .HasPassword}}{{range .Linked}}<form method="post" action="{{$.BasePath}}/admin/users/{{$u.ID}}/unlink" data-confirm="Unlink {{.}} from {{$u.Username}}?"><input type="hidden" name="provider" value="{{.}}"><button class="small danger" type="submit">Unlink {{.}}</button></form>{{end}}{{end}}
+    {{if and (not .HasPassword) (eq (len .Linked) 1) (not .Disabled) (not .LocalAdmin) (ne .ID $.User.ID)}}
+    <details class="merge-login">
+      <summary>Merge {{.Username}} into an existing account</summary>
+      <form method="post" action="{{$.BasePath}}/admin/users/{{.ID}}/merge">
+        <p>Verify both accounts belong to the same person. The <strong>{{index .Linked 0}}</strong> login will give access to the destination account and all its files.</p>
+        <p>Home files go into <strong>Files from {{.Username}}</strong>. The duplicate is disabled and keeps an archive. Shares, permissions, sessions and passwords stay separate.</p>
+        <input type="hidden" name="provider" value="{{index .Linked 0}}">
+        <div class="form-grid">
+          <div class="field"><label for="merge-target-{{.ID}}">Local username to keep</label><input id="merge-target-{{.ID}}" name="destination" required autocomplete="off"></div>
+          <div class="field"><label for="merge-source-{{.ID}}">Type {{.Username}} to confirm</label><input id="merge-source-{{.ID}}" name="confirm" required autocomplete="off"></div>
+        </div>
+        <div class="form-actions"><button class="danger" type="submit">Merge and disable {{.Username}}</button></div>
+      </form>
+    </details>
+    {{end}}
+    <form method="post" action="{{$.BasePath}}/admin/users/{{.ID}}/delete" class="danger-zone"><span class="muted">Deleting removes the account; its files stay on the server.</span> <button class="small danger" type="submit">Delete {{.Username}}</button></form>
   </div>
 </details>{{end}}
 </div>
@@ -316,7 +333,7 @@
 {{end}}{{range .OIDCSaved}}<details>
   <summary class="sso-summary"><span><strong>{{or .Name .ID}}</strong> <span class="muted">{{.ID}}</span><span class="muted sso-issuer">{{.IssuerURL}}</span></span><span class="chev" aria-hidden="true">›</span></summary>
   <div class="row-body">{{template "oidcform" .}}
-    <form method="post" action="{{.BasePath}}/admin/oidc/{{.ID}}/delete" class="danger-zone"><span class="muted">Users keep their accounts and lose the option to sign in with this provider.</span> <button class="small danger" type="submit">Delete {{.ID}}</button></form>
+    <form method="post" action="{{.BasePath}}/admin/oidc/{{.ID}}/delete" class="danger-zone"><span class="muted">Users keep their accounts and lose the option to sign in with this provider. Accounts with a password are also unlinked from it.</span> <button class="small danger" type="submit">Delete {{.ID}}</button></form>
   </div>
 </details>{{end}}
 </div>

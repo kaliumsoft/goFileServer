@@ -28,6 +28,15 @@ func (a *Auth) recordSession(r *http.Request, tok string, u *users.User) error {
 	return err
 }
 
+// SessionHash binds a pending account link to the browser that verified its password.
+func SessionHash(r *http.Request) string {
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		return ""
+	}
+	return hash(c.Value)
+}
+
 // SessionLive reports whether the browser in r still has a session row (a revoke deletes it).
 func (a *Auth) SessionLive(r *http.Request) bool {
 	c, err := r.Cookie(cookieName)

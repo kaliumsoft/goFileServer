@@ -168,7 +168,9 @@ func Middleware(h http.Handler) http.Handler {
 	// Depth (PROPFIND folder walk) and declared body size tell big-folder and big-upload requests apart.
 	annotated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("http.request.depth", r.Header.Get("Depth")),
-			attribute.Int64("http.request.body.declared_size", r.ContentLength))
+			attribute.Int64("http.request.body.declared_size", r.ContentLength),
+			// otelhttp records the raw path, and public and direct links carry their secret in it.
+			attribute.String("url.path", Endpoint(r.URL.Path)))
 		h.ServeHTTP(w, r)
 	})
 	return otelhttp.NewHandler(annotated, "kaliumstorage", otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {

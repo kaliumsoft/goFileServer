@@ -145,14 +145,24 @@ func (s *Service) repairRename(ctx context.Context, src *Entry, o operation, cau
 }
 
 func (s *Service) MoveTo(ctx context.Context, src *Entry, dstSID int64, dst string, overwrite bool) (*Entry, bool, error) {
-	return s.transfer(ctx, src, dstSID, dst, overwrite, true)
+	return s.transfer(ctx, src, dstSID, dst, overwrite, true, nil)
 }
 
 func (s *Service) CopyTo(ctx context.Context, src *Entry, dstSID int64, dst string, overwrite bool) (*Entry, bool, error) {
-	return s.transfer(ctx, src, dstSID, dst, overwrite, false)
+	return s.transfer(ctx, src, dstSID, dst, overwrite, false, nil)
 }
 
-func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst string, overwrite, move bool) (e *Entry, created bool, err error) {
+// ImportHome publishes a private copy and the account change in the same transaction.
+// The disabled source retains its own file IDs so its shares never follow the import.
+func (s *Service) ImportHome(ctx context.Context, root *Entry, dstSID int64, folder string, finish func(*db.Tx, int64) error) error {
+	if root.Path != "" || !root.IsDir || root.StorageID == dstSID || strings.Contains(folder, "/") || finish == nil {
+		return ErrInvalid
+	}
+	_, _, err := s.transfer(ctx, root, dstSID, folder, false, false, finish)
+	return err
+}
+
+func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst string, overwrite, move bool, finish func(*db.Tx, int64) error) (e *Entry, created bool, err error) {
 	ctx, span := otel.Tracer("kaliumstorage/files").Start(ctx, "files.transfer", trace.WithAttributes(attribute.Bool("move", move)))
 	defer func() {
 		if err != nil {
@@ -273,7 +283,7 @@ func (s *Service) transfer(ctx context.Context, src *Entry, dstSID int64, dst st
 	if o.readTimes(ctx, dstBE, t) { // the rename above copied once more
 		staged = o.after // a copy is indexed with these times
 	}
-	if err := s.commitTransfer(ctx, &o, staged); err != nil {
+	if err := s.commitTransferWith(ctx, &o, staged, finish); err != nil {
 		return nil, false, errors.Join(err, s.rollbackOp(context.WithoutCancel(ctx), o, true))
 	}
 	s.changed(dstSID, dst, src.IsDir)
@@ -379,15 +389,24 @@ func (s *Service) unchangedSince(ctx context.Context, srcBE storage.Backend, src
 }
 
 func (s *Service) commitTransfer(ctx context.Context, o *operation, staged tree) error {
+	return s.commitTransferWith(ctx, o, staged, nil)
+}
+
+func (s *Service) commitTransferWith(ctx context.Context, o *operation, staged tree, finish func(*db.Tx, int64) error) error {
 	return s.DB.InTx(ctx, func(tx *db.Tx) error {
 		// Two moves between the same storages in opposite directions would otherwise update the rows in opposite
 		// orders and deadlock. Take the storage locks in id order, as every writer does.
 		sids := []int64{o.DstSID}
-		if o.Kind == "move" && o.SrcSID != o.DstSID {
+		if (o.Kind == "move" || finish != nil) && o.SrcSID != o.DstSID {
 			sids = []int64{min(o.DstSID, o.SrcSID), max(o.DstSID, o.SrcSID)}
 		}
 		for _, sid := range sids {
 			if err := tx.Lock(ctx, sid); err != nil {
+				return err
+			}
+		}
+		if finish != nil {
+			if err := finish(tx, staged.size); err != nil {
 				return err
 			}
 		}

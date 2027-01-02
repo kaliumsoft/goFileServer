@@ -822,6 +822,7 @@ func TestParallelFollowAndPurgeWaitForPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.exec(t, "UPDATE slm_copies SET deleted_at=1 WHERE object_key=?", label(f, "c.txt"))
+	f.exec(t, "DELETE FROM filecache WHERE storage_id=? AND path='c.txt'", f.source) // purge checks that the file is gone
 	gone := mirrored{dst: f.destA, key: label(f, "c.txt")}
 	if err := f.d.QueryRow(f.ctx, "SELECT id,generation_id FROM slm_copies WHERE object_key=?", gone.key).Scan(&gone.id, &gone.generation); err != nil {
 		t.Fatal(err)

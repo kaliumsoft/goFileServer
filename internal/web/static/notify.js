@@ -21,7 +21,14 @@ if (jobsBox) {
   const seenDone = new Set(JSON.parse(sessionStorage.getItem("jobsDone") || "[]"));
   let timer = null, sawRunning = false, reloadDue = false;
   const size = b => { const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return b.toFixed(i && b < 10 ? 1 : 0) + " " + u[i]; };
+  const mergeText = j => {
+    if (j.state === "running") return `Merging ${j.dest}` + (j.files > 0 ? ` · ${j.files_done} of ${j.files} files copied · ${size(j.bytes_done)} of ${size(j.bytes)}` : "…");
+    if (j.state === "done") return `Merged ${j.dest}`;
+    if (j.state === "cancelled") return `Merge of ${j.dest} cancelled; nothing changed`;
+    return `Merge of ${j.dest} failed: ${j.error}`;
+  };
   const text = j => {
+    if (j.op === "merge") return mergeText(j);
     const verb = j.op === "copy" ? "Copying" : "Moving";
     const to = j.dest || "Home";
     if (j.state === "running") {

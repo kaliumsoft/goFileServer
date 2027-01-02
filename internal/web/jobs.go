@@ -23,7 +23,7 @@ import (
 // shortcut: jobs live in memory, so a server restart forgets them (the copy itself is staged and safe); persist them if that matters.
 type job struct {
 	ID      string   `json:"id"`
-	Op      string   `json:"op"` // "move" or "copy"
+	Op      string   `json:"op"` // "move", "copy", "delete" or "merge"
 	Dest    string   `json:"dest"`
 	Total   int      `json:"total"`
 	Done    int      `json:"done"`
@@ -44,6 +44,7 @@ type job struct {
 	lastT     time.Time // for the speed estimate
 	lastBytes int64
 	ended     time.Time
+	merge     [2]int64 // the accounts of a merge; one account is in one merge at a time
 }
 
 type jobSet struct {
@@ -149,16 +150,7 @@ func (s *jobSet) run(base context.Context, fs *vfs.Service, u *users.User, j *jo
 		defer func() { <-s.sem }()
 	case <-base.Done(): // cancelled while queued: the loop below starts nothing
 	}
-	ctx := files.WithTransferProgress(base, func(n, b int64, total bool) {
-		s.update(j, func() {
-			if total {
-				j.Files, j.Bytes = j.Files+n, j.Bytes+b
-			} else {
-				j.FilesDone, j.BytesDone = j.FilesDone+n, j.BytesDone+b
-				j.measure(time.Now())
-			}
-		})
-	})
+	ctx := files.WithTransferProgress(base, s.progress(j))
 	var errs []string
 	for _, p := range paths {
 		if ctx.Err() != nil {
@@ -214,6 +206,65 @@ func (s *jobSet) run(base context.Context, fs *vfs.Service, u *users.User, j *jo
 			j.State, j.Error = "failed", strings.Join(errs, "; ")
 		}
 	})
+}
+
+// startMerge copies in the background: a large home outlives the request that asked for it.
+func (h *Handler) startMerge(admin int64, src, dst *users.User, provider string) error {
+	base, cancel := context.WithCancel(vfs.Background(context.Background()))
+	j := &job{ID: auth.RandomToken(), Op: "merge", Dest: src.Username + " into " + dst.Username, Current: src.Username,
+		Total: 1, State: "running", userID: admin, merge: [2]int64{src.ID, dst.ID}, cancel: cancel, Items: []string{}}
+	if _, ok := h.jobs.add(j); !ok {
+		cancel()
+		return errors.New("a merge of one of these accounts is already running, or too many jobs are")
+	}
+	go h.jobs.runMerge(base, j, func(ctx context.Context) error { return h.Auth.Users.MergeOIDC(ctx, src, dst, provider) })
+	return nil
+}
+
+func (s *jobSet) runMerge(base context.Context, j *job, merge func(context.Context) error) {
+	var err error
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("account merge panicked", "id", j.ID, "panic", p)
+			err = errors.New("panic")
+		}
+		s.update(j, func() {
+			j.Current, j.ended = "", time.Now()
+			switch {
+			case err == nil:
+				j.State, j.Done = "done", 1
+			case base.Err() != nil:
+				j.State = "cancelled"
+			case errors.Is(err, users.ErrMergeConflict), errors.Is(err, users.ErrMergeQuota):
+				j.State, j.Error = "failed", err.Error()
+			default:
+				slog.Warn("account merge failed", "err", err)
+				j.State, j.Error = "failed", reason(err)
+			}
+		})
+		j.cancel()
+	}()
+	select {
+	case s.sem <- struct{}{}:
+		defer func() { <-s.sem }()
+	case <-base.Done():
+		err = base.Err()
+		return
+	}
+	err = merge(files.WithTransferProgress(base, s.progress(j)))
+}
+
+func (s *jobSet) progress(j *job) func(n, b int64, total bool) {
+	return func(n, b int64, total bool) {
+		s.update(j, func() {
+			if total {
+				j.Files, j.Bytes = j.Files+n, j.Bytes+b
+			} else {
+				j.FilesDone, j.BytesDone = j.FilesDone+n, j.BytesDone+b
+				j.measure(time.Now())
+			}
+		})
+	}
 }
 
 // measure updates the smoothed speed at most once a second (caller holds the lock).
@@ -337,6 +388,10 @@ func (s *jobSet) add(j *job) (job, bool) {
 	for _, o := range s.jobs {
 		if o.userID == j.userID && o.State == "running" {
 			n++
+		}
+		if j.Op == "merge" && o.Op == "merge" && o.State == "running" &&
+			(slices.Contains(o.merge[:], j.merge[0]) || slices.Contains(o.merge[:], j.merge[1])) {
+			return job{}, false
 		}
 	}
 	if n >= maxJobsPerUser {
