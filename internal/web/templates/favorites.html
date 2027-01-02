@@ -5,7 +5,7 @@
 <section class="file-panel" aria-label="Favorites">
 {{if .Hits}}
 <table class="file-table"><thead><tr><th scope="col">Name</th><th scope="col">Folder</th><th scope="col" class="size">Size</th></tr></thead><tbody>
-{{range .Hits}}<tr><td><a class="filename" href="{{.URL}}">{{.Name}}{{if .IsDir}}/{{end}}</a></td><td class="file-meta">{{.Where}}</td><td class="file-meta size">{{if not .IsDir}}{{.SizeText}}{{end}}</td></tr>{{end}}
+{{range .Hits}}<tr><td><a class="filename" href="{{.URL}}">{{.Name}}{{if .IsDir}}/{{end}}</a></td><td class="file-meta where">{{.Where}}</td><td class="file-meta size">{{if not .IsDir}}{{.SizeText}}{{end}}</td></tr>{{end}}
 </tbody></table>
 {{else}}<div class="empty-state"><h2>No favorites yet</h2></div>{{end}}
 </section>
