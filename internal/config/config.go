@@ -25,6 +25,8 @@ const (
 	DefaultThumbGiveUpHours = 24
 )
 
+var nextcloudVersion = regexp.MustCompile(`^\d{1,4}(\.\d{1,4}){2,3}$`)
+
 var oidcID = regexp.MustCompile(`^[a-z0-9_-]{1,40}$`)
 
 type Logging struct {
@@ -49,7 +51,9 @@ type Config struct {
 	DataDir string  `yaml:"data_dir"`
 	// Name served beside remote.php, default "files".
 	FilesPath string `yaml:"files_path"`
-	Redis     string `yaml:"redis_url"` // empty = DB-backed kv; may hold a password, never log it
+	// Nextcloud version reported to clients, 3 or 4 numbers such as 35.0.4; empty = built-in default.
+	NextcloudVersion string `yaml:"nextcloud_version"`
+	Redis            string `yaml:"redis_url"` // empty = DB-backed kv; may hold a password, never log it
 	// Reverse proxies whose X-Forwarded-For is trusted for client IPs (login throttling), e.g. ["10.0.0.0/8"].
 	TrustedProxiesRaw []string       `yaml:"trusted_proxies"`
 	TrustedProxies    []netip.Prefix `yaml:"-"`
@@ -219,6 +223,12 @@ func Load(path string) (*Config, error) {
 	}
 	if c.FilesPath == "" {
 		c.FilesPath = os.Getenv("NCCLONE_FILES_PATH")
+	}
+	if c.NextcloudVersion == "" {
+		c.NextcloudVersion = os.Getenv("NCCLONE_NEXTCLOUD_VERSION")
+	}
+	if v := c.NextcloudVersion; v != "" && !nextcloudVersion.MatchString(v) {
+		return nil, fmt.Errorf("nextcloud_version: %q is not valid; use 3 or 4 numbers separated by dots, such as 35.0.4", v)
 	}
 	if c.Redis == "" {
 		c.Redis = os.Getenv("NCCLONE_REDIS_URL")

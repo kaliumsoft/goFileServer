@@ -4,6 +4,7 @@ package ocs
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"ncclone/internal/auth"
@@ -11,11 +12,8 @@ import (
 	"ncclone/internal/vfs"
 )
 
-// Advertised Nextcloud version. The client refuses or warns about old servers, so claim a current one.
-const (
-	Version       = "30.0.0.0"
-	VersionString = "30.0.0"
-)
+// DefaultVersion is the advertised Nextcloud version. Clients refuse or warn about old servers, so claim a current one.
+const DefaultVersion = "35.0.4"
 
 type Handler struct {
 	Auth  *auth.Auth
@@ -23,6 +21,24 @@ type Handler struct {
 	FS    *vfs.Service
 	// BaseURL builds public link URLs.
 	BaseURL string
+	// Version is the advertised Nextcloud version, 3 or 4 numbers as checked by config.Load; empty = DefaultVersion.
+	Version string
+}
+
+// version returns the advertised version as status.php sends it (4 numbers, then 3) and its first three numbers.
+func (h *Handler) version() (long, short string, n [3]int) {
+	v := h.Version
+	if v == "" {
+		v = DefaultVersion
+	}
+	p := strings.Split(v, ".")
+	if len(p) == 3 {
+		p = append(p, "0")
+	}
+	for i := range n {
+		n[i], _ = strconv.Atoi(p[i])
+	}
+	return strings.Join(p, "."), strings.Join(p[:3], "."), n
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -31,10 +47,12 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-func Status(w http.ResponseWriter, _ *http.Request) {
+// Status serves status.php.
+func (h *Handler) Status(w http.ResponseWriter, _ *http.Request) {
+	long, short, _ := h.version()
 	writeJSON(w, 200, map[string]any{
 		"installed": true, "maintenance": false, "needsDbUpgrade": false,
-		"version": Version, "versionstring": VersionString, "edition": "",
+		"version": long, "versionstring": short, "edition": "",
 		"productname": "Nextcloud", "extendedSupport": false,
 	})
 }
@@ -92,8 +110,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request) {
+	_, short, n := h.version()
 	reply(w, r, 200, map[string]any{
-		"version": map[string]any{"major": 30, "minor": 0, "micro": 0, "string": VersionString, "edition": "", "extendedSupport": false},
+		"version": map[string]any{"major": n[0], "minor": n[1], "micro": n[2], "string": short, "edition": "", "extendedSupport": false},
 		"capabilities": map[string]any{
 			"core": map[string]any{"pollinterval": 60, "webdav-root": "remote.php/webdav"},
 			"dav":  map[string]any{"chunking": "1.0"},
