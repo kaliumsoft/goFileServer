@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 // acceptEmpty is the file an admin creates to open a storage that was emptied or replaced on purpose.
@@ -30,7 +30,7 @@ func (s *Service) checkDisk(ctx context.Context, sid int64, config string) (mark
 	if err != nil || !noInternal && !empty {
 		return "", err
 	}
-	// Trashed files are indexed under .ncc: they explain an empty root, but not a missing .ncc.
+	// Trashed files are indexed under the internal folder: they explain an empty root, but not a missing folder.
 	var known bool
 	if err := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM filecache WHERE storage_id = ? AND path <> '' AND (? OR path NOT LIKE '`+storage.Internal+`/%'))
 		OR EXISTS(SELECT 1 FROM slm_copies WHERE storage_id = ? AND state = 'verified')`, sid, noInternal, sid).Scan(&known); err != nil {
@@ -49,7 +49,7 @@ func (s *Service) checkDisk(ctx context.Context, sid int64, config string) (mark
 	return "", fmt.Errorf("%s is empty or has no %s folder, but the database lists files on it: mount its disk, or create %s to accept it as it is", root, storage.Internal, marker)
 }
 
-// diskState reports whether root has no .ncc folder, and whether it holds nothing at all: no files, trash, versions
+// diskState reports whether root has no internal folder, and whether it holds nothing at all: no files, trash, versions
 // or staged data.
 func diskState(root string) (noInternal, empty bool, err error) {
 	ents, err := os.ReadDir(root)
@@ -70,7 +70,7 @@ func diskState(root string) (noInternal, empty bool, err error) {
 	if noInternal || !empty {
 		return noInternal, empty, nil
 	}
-	// A crash can leave the only file in .ncc, where Recover needs it.
+	// A crash can leave the only file in the internal folder, where Recover needs it.
 	dirs, err := os.ReadDir(filepath.Join(root, storage.Internal))
 	if err != nil {
 		return false, false, err

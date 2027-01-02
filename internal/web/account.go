@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"ncclone/internal/auth"
-	"ncclone/internal/users"
+	"kaliumstorage/internal/auth"
+	"kaliumstorage/internal/users"
 )
 
 func (h *Handler) registerAccount(mux *http.ServeMux) {
@@ -148,7 +148,7 @@ func (h *Handler) accountAppPassword(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.FormValue("name"))
 	name = strings.ToValidUTF8(name[:min(len(name), 200)], "") // drops a character the cut split
 	if name == "" {
-		name = "gofileserver-sync"
+		name = "kaliumstorage-sync"
 	}
 	pw, err := h.Auth.Users.NewAppPassword(r.Context(), id.User.ID, name)
 	if err != nil {

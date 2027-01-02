@@ -8,31 +8,31 @@ import (
 	"strconv"
 	"testing"
 
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
 )
 
 // BenchmarkCachedChildrenScale measures indexed folder listing cost without making scale runs part of the unit suite.
 func BenchmarkCachedChildrenScale(b *testing.B) {
 	count := 1000
-	if raw := os.Getenv("NCCLONE_BENCH_FILES"); raw != "" {
+	if raw := os.Getenv("KALIUMSTORAGE_BENCH_FILES"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 1 {
-			b.Fatalf("invalid NCCLONE_BENCH_FILES %q", raw)
+			b.Fatalf("invalid KALIUMSTORAGE_BENCH_FILES %q", raw)
 		}
 		count = parsed
 	}
 	ctx := context.Background()
 	root := b.TempDir()
-	if raw := os.Getenv("NCCLONE_BENCH_ROOT"); raw != "" {
+	if raw := os.Getenv("KALIUMSTORAGE_BENCH_ROOT"); raw != "" {
 		var err error
-		root, err = os.MkdirTemp(raw, "ncclone-scale-")
+		root, err = os.MkdirTemp(raw, "kaliumstorage-scale-")
 		if err != nil {
 			b.Fatalf("create benchmark root: %v", err)
 		}
 		b.Cleanup(func() { os.RemoveAll(root) })
 	}
 	driver, dsn := "sqlite", filepath.Join(root, "bench.db")
-	if raw := os.Getenv("NCCLONE_BENCH_PG"); raw != "" {
+	if raw := os.Getenv("KALIUMSTORAGE_BENCH_PG"); raw != "" {
 		driver, dsn = "postgres", raw
 	}
 	d, err := db.Open(driver, dsn)
@@ -73,7 +73,7 @@ func BenchmarkCachedChildrenScale(b *testing.B) {
 		b.Fatal(err)
 	}
 	b.ResetTimer()
-	if os.Getenv("NCCLONE_BENCH_PARALLEL") == "1" {
+	if os.Getenv("KALIUMSTORAGE_BENCH_PARALLEL") == "1" {
 		b.RunParallel(func(pb *testing.PB) {
 			for pb.Next() {
 				entries, err := service.CachedChildren(ctx, dir)

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/files"
+	"kaliumstorage/internal/files"
 )
 
 func TestMirrorCommittedChanges(t *testing.T) {

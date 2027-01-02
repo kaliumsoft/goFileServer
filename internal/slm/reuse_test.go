@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 // reuseFixture mirrors source to destA and holds that storage's folder, so tests can leave files there first.
@@ -301,7 +301,7 @@ func TestReusableDoesNotReadFileOfOtherSize(t *testing.T) {
 	}
 }
 
-// renameMirrored mirrors a.txt and renames it to b.txt in ncclone; the mirror has not followed yet.
+// renameMirrored mirrors a.txt and renames it to b.txt in KaliumStorage; the mirror has not followed yet.
 func renameMirrored(t *testing.T) (reuseFixture, string) {
 	t.Helper()
 	f := newReuseFixture(t)

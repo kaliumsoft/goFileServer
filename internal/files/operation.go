@@ -14,8 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"ncclone/internal/db"
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/storage"
 )
 
 type operationDetails struct {

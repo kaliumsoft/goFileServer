@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"strings"
 
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
 )
 
 // Account changes share a transaction lock so concurrent demotions cannot remove the last admin.

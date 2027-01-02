@@ -48,9 +48,9 @@ Before it is built: sync clients also delete their local copy, a restored file m
 CLI policy controls:
 
 ```text
-ncclone -config FILE slm policy save -action ACTION [-glob GLOB] [-size-gte BYTES] [-priority N] [-grace-days N]
-ncclone -config FILE slm policy plan -policy ID
-ncclone -config FILE slm policy approve -plan ID
+kaliumstorage -config FILE slm policy save -action ACTION [-glob GLOB] [-size-gte BYTES] [-priority N] [-grace-days N]
+kaliumstorage -config FILE slm policy plan -policy ID
+kaliumstorage -config FILE slm policy approve -plan ID
 ```
 
 Administrator browser controls are under `Admin → Storage lifecycle`. The JSON API is:
@@ -80,8 +80,8 @@ go vet ./...
 CI also passed `go test -race -count=1 ./...` for PRs #57–#61. PostgreSQL full-suite and live provider evidence are recorded below; client compatibility remains incomplete:
 
 ```text
-NCCLONE_TEST_PG="postgres://postgres:test@localhost:55432/ncc?sslmode=disable" go test -count=1 ./...
-NCCLONE_TEST_S3="..." go test -count=1 ./internal/slm -run 'Live'
+KALIUMSTORAGE_TEST_PG="postgres://postgres:test@localhost:55432/kaliumstorage?sslmode=disable" go test -count=1 ./...
+KALIUMSTORAGE_TEST_S3="..." go test -count=1 ./internal/slm -run 'Live'
 ```
 
 ### Crash-recovery verification
@@ -100,24 +100,24 @@ Disk exhaustion is not simulated on the shared host. It can affect Docker, Postg
 
 VM evidence: on `192.168.98.163`, the compiled SLM test binary ran inside bubblewrap with a read-only binary and a dedicated 16 MiB `/mnt` tmpfs. `TestWorkerDiskExhaustionLeavesJobRetryable` passed. The VM's user-local Go toolchain and test binary are disposable; no system packages or mounts were changed.
 
-Repeat the VM run after copying the compiled test binary to `/home/vboxuser/ncclone-slm.test`:
+Repeat the VM run after copying the compiled test binary to `/home/vboxuser/kaliumstorage-slm.test`:
 
 ```sh
-bwrap --ro-bind /home/vboxuser/ncclone-slm.test /test \
+bwrap --ro-bind /home/vboxuser/kaliumstorage-slm.test /test \
   --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 --ro-bind /etc /etc \
   --proc /proc --dev /dev --size 16777216 --tmpfs /mnt \
   --size 268435456 --tmpfs /tmp \
-  --setenv NCCLONE_TEST_DISK_DIR /mnt /test \
+  --setenv KALIUMSTORAGE_TEST_DISK_DIR /mnt /test \
   -test.run TestWorkerDiskExhaustionLeavesJobRetryable -test.v
 ```
 
 The VM-gated test is `TestWorkerDiskExhaustionLeavesJobRetryable`:
 
 ```sh
-NCCLONE_TEST_DISK_DIR=/mnt/ncclone-test go test -count=1 ./internal/slm -run TestWorkerDiskExhaustionLeavesJobRetryable
+KALIUMSTORAGE_TEST_DISK_DIR=/mnt/kaliumstorage-test go test -count=1 ./internal/slm -run TestWorkerDiskExhaustionLeavesJobRetryable
 ```
 
-Prepare `/mnt/ncclone-test` as a disposable filesystem with a small quota. The test fills only a temporary child directory, expects `ENOSPC`, then verifies the SLM job remains pending and no copy is published. The equivalent safe container run uses `--tmpfs /mnt/ncclone-test:rw,size=16m` and a read-only repository mount. Remove the VM or reset the filesystem after the run.
+Prepare `/mnt/kaliumstorage-test` as a disposable filesystem with a small quota. The test fills only a temporary child directory, expects `ENOSPC`, then verifies the SLM job remains pending and no copy is published. The equivalent safe container run uses `--tmpfs /mnt/kaliumstorage-test:rw,size=16m` and a read-only repository mount. Remove the VM or reset the filesystem after the run.
 
 Run the full SQLite matrix:
 
@@ -128,15 +128,15 @@ go test -count=1 ./...
 Run PostgreSQL in a disposable local container:
 
 ```sh
-docker run -d --rm --name ncc-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=ncc -p 55432:5432 postgres:17-alpine
-NCCLONE_TEST_PG='postgres://postgres:test@localhost:55432/ncc?sslmode=disable' go test -count=1 ./...
-docker stop ncc-pg
+docker run -d --rm --name kaliumstorage-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=kaliumstorage -p 55432:5432 postgres:17-alpine
+KALIUMSTORAGE_TEST_PG='postgres://postgres:test@localhost:55432/kaliumstorage?sslmode=disable' go test -count=1 ./...
+docker stop kaliumstorage-pg
 ```
 
 Run guarded live S3 coverage with the JSON provider configuration stored outside the repository:
 
 ```sh
-NCCLONE_TEST_S3="$(sed -n '1,200p' /home/mbartsch/.config/ncclone/slm-test-s3.json)" go test -count=1 ./internal/slm -run 'Live'
+KALIUMSTORAGE_TEST_S3="$(sed -n '1,200p' /home/mbartsch/.config/kaliumstorage/slm-test-s3.json)" go test -count=1 ./internal/slm -run 'Live'
 ```
 
 The live command covers multipart transfer and reverse migration. Never commit or print the provider JSON.
@@ -146,19 +146,19 @@ The live command covers multipart transfer and reverse migration. Never commit o
 The focused race suite covers files, VFS, DAV and the client command package:
 
 ```sh
-go test -race -count=1 ./internal/files ./internal/vfs ./internal/dav ./cmd/ncclone
-NCCLONE_TEST_PG='postgres://postgres:test@localhost:55436/ncc?sslmode=disable' go test -race -count=1 ./internal/files ./internal/vfs ./internal/dav ./cmd/ncclone
+go test -race -count=1 ./internal/files ./internal/vfs ./internal/dav ./cmd/kaliumstorage
+KALIUMSTORAGE_TEST_PG='postgres://postgres:test@localhost:55436/kaliumstorage?sslmode=disable' go test -race -count=1 ./internal/files ./internal/vfs ./internal/dav ./cmd/kaliumstorage
 ```
 
 Both focused runs pass 120 tests. The full SQLite race suite also passes 240 tests. Coverage includes opposing cross-storage moves, parallel copies, path locks, ranges, ETags, permissions, links, versions, trash and the HTTP client flow. The installed Nextcloud desktop-client test is opt-in:
 
 ```sh
-NCCLONE_NEXTCLOUDCMD=/path/to/nextcloudcmd go test -count=1 ./cmd/ncclone -run TestDesktopSync
+KALIUMSTORAGE_NEXTCLOUDCMD=/path/to/nextcloudcmd go test -count=1 ./cmd/kaliumstorage -run TestDesktopSync
 ```
 
-It was not run here because `NCCLONE_NEXTCLOUDCMD` is unset. Browser-level compatibility remains outside this gate.
+It was not run here because `KALIUMSTORAGE_NEXTCLOUDCMD` is unset. Browser-level compatibility remains outside this gate.
 
-Do not commit S3 credentials. The disposable test credential file used in this session is outside the repository at `/home/mbartsch/.config/ncclone/slm-test-s3.json` with restrictive permissions.
+Do not commit S3 credentials. The disposable test credential file used in this session is outside the repository at `/home/mbartsch/.config/kaliumstorage/slm-test-s3.json` with restrictive permissions.
 
 ## Next work
 
@@ -185,11 +185,11 @@ Prior VM evidence: a 2026-12-17 run against this dataset stalled during a three-
 Scale benchmark command:
 
 ```sh
-NCCLONE_BENCH_FILES=1000000 go test -run '^$' -bench BenchmarkCachedChildrenScale -benchtime=1x -benchmem ./internal/files
-NCCLONE_BENCH_FILES=1000 NCCLONE_BENCH_PG='postgres://...' go test -run '^$' -bench BenchmarkCachedChildrenScale -benchtime=1x -benchmem ./internal/files
-NCCLONE_BENCH_FILES=1000 NCCLONE_BENCH_PARALLEL=1 go test -run '^$' -bench BenchmarkCachedChildrenScale -benchtime=1x -benchmem ./internal/files
+KALIUMSTORAGE_BENCH_FILES=1000000 go test -run '^$' -bench BenchmarkCachedChildrenScale -benchtime=1x -benchmem ./internal/files
+KALIUMSTORAGE_BENCH_FILES=1000 KALIUMSTORAGE_BENCH_PG='postgres://...' go test -run '^$' -bench BenchmarkCachedChildrenScale -benchtime=1x -benchmem ./internal/files
+KALIUMSTORAGE_BENCH_FILES=1000 KALIUMSTORAGE_BENCH_PARALLEL=1 go test -run '^$' -bench BenchmarkCachedChildrenScale -benchtime=1x -benchmem ./internal/files
 # Disposable VM: place benchmark database and data directly on the mounted filesystem.
-NCCLONE_BENCH_FILES=1000000 NCCLONE_BENCH_ROOT=/run/media/vboxuser/Samples go test -run '^$' -bench '^BenchmarkCachedChildrenScale$' -benchtime=1x ./internal/files
+KALIUMSTORAGE_BENCH_FILES=1000000 KALIUMSTORAGE_BENCH_ROOT=/run/media/vboxuser/Samples go test -run '^$' -bench '^BenchmarkCachedChildrenScale$' -benchtime=1x ./internal/files
 ```
 
 Run million-entry measurements on a disposable VM. Recorded VM limits: 4 CPUs, 3.3 GiB RAM, no swap, and 25 GiB disk. This benchmark measures indexed folder listing only.
@@ -200,10 +200,10 @@ The 10 TB requirement was removed from Project 10 scope. VM `192.168.98.163` exp
 
 The worker exports bounded OpenTelemetry metrics:
 
-- `ncclone.slm.jobs`, labeled only by `action` and `result`.
-- `ncclone.slm.bytes`, labeled only by `action`. It counts bytes as they are sent, including those sent again after an error.
+- `kaliumstorage.slm.jobs`, labeled only by `action` and `result`.
+- `kaliumstorage.slm.bytes`, labeled only by `action`. It counts bytes as they are sent, including those sent again after an error.
 
-Configure alerts outside ncclone. Alert on failed jobs for 15 minutes, five or more failures in 10 minutes, and transfer volume without completed jobs for longer than your largest file needs. Use `ncclone.slm.bytes` for S3 request and egress budget tracking. Export failure, alert delivery, budget, and quota-exhaustion notifications through the configured collector and monitoring system; ncclone does not send provider-specific notifications.
+Configure alerts outside KaliumStorage. Alert on failed jobs for 15 minutes, five or more failures in 10 minutes, and transfer volume without completed jobs for longer than your largest file needs. Use `kaliumstorage.slm.bytes` for S3 request and egress budget tracking. Export failure, alert delivery, budget, and quota-exhaustion notifications through the configured collector and monitoring system; KaliumStorage does not send provider-specific notifications.
 
 ## Phase 10: deferred capabilities and prioritization
 

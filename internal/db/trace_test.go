@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/dbtest"
+	"kaliumstorage/internal/dbtest"
 
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"

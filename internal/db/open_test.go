@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
 
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -16,7 +16,7 @@ import (
 
 func TestSQLiteOpenErrorExplainsMissingFolder(t *testing.T) {
 	t.Chdir(t.TempDir())
-	name := filepath.Join("missing", "ncclone.db")
+	name := filepath.Join("missing", "kaliumstorage.db")
 	d, openErr := db.Open("sqlite", name)
 	if d != nil {
 		d.Close()

@@ -46,7 +46,7 @@ func TestTraceExportFailureFailsProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(binary, "-test.run=^TestDatabasesAreIsolated$")
-	cmd.Env = append(os.Environ(), "NCCLONE_TEST_PG=",
+	cmd.Env = append(os.Environ(), "KALIUMSTORAGE_TEST_PG=",
 		"OTEL_EXPORTER_OTLP_ENDPOINT="+collector.URL,
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="+collector.URL+"/v1/traces",
 		"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT="+collector.URL+"/v1/metrics",

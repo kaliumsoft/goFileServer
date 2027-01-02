@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/auth"
-	"ncclone/internal/dbtest"
-	"ncclone/internal/files"
-	"ncclone/internal/kv"
-	"ncclone/internal/users"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/auth"
+	"kaliumstorage/internal/dbtest"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/kv"
+	"kaliumstorage/internal/users"
+	"kaliumstorage/internal/vfs"
 )
 
 func envelope(t *testing.T, w *httptest.ResponseRecorder) (int, map[string]any) {
@@ -144,7 +144,12 @@ func TestServerVersionNeedsLogin(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w
 	}
-	const route = "/apps/gofileserver/version"
+	const route = "/apps/kaliumstorage/version"
+
+	// The old route stays for older sync clients. legacy name, removed in 1.1
+	if w := get("GET", "/ocs/v2.php"+legacyVersionRoute, true); w.Code != 200 || !strings.Contains(w.Body.String(), `"version":"`+build+`"`) {
+		t.Fatalf("legacy route: %d %s", w.Code, w.Body)
+	}
 
 	for _, v := range []string{"/ocs/v1.php", "/ocs/v2.php"} {
 		if w := get("GET", v+route, false); w.Code != 401 || strings.Contains(w.Body.String(), build) {
@@ -156,7 +161,7 @@ func TestServerVersionNeedsLogin(t *testing.T) {
 			want = 100
 		}
 		if code, meta := envelope(t, w); code != 200 || meta["statuscode"] != want ||
-			!strings.Contains(w.Body.String(), `"data":{"product":"goFileServer","version":"`+build+`"}`) {
+			!strings.Contains(w.Body.String(), `"data":{"product":"KaliumStorage","version":"`+build+`"}`) {
 			t.Fatalf("%s signed in: %d %s", v, code, w.Body)
 		}
 	}

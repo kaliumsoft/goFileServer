@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
 )
 
 // ScanStats counts what Scan did.

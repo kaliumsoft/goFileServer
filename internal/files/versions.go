@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"time"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 type Version struct {

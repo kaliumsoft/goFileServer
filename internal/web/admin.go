@@ -3,16 +3,16 @@ package web
 import (
 	"encoding/json"
 	"errors"
-	"ncclone/internal/config"
+	"kaliumstorage/internal/config"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
-	"ncclone/internal/auth"
-	"ncclone/internal/slm"
-	"ncclone/internal/users"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/auth"
+	"kaliumstorage/internal/slm"
+	"kaliumstorage/internal/users"
+	"kaliumstorage/internal/vfs"
 )
 
 func (h *Handler) registerAdmin(mux *http.ServeMux) {
@@ -341,7 +341,7 @@ func (h *Handler) mountCreate(r *http.Request) (int, error) {
 }
 
 // mountRescan reads the whole tree now, not folder by folder as users open them.
-// shortcut: runs inside the request, so a huge bucket can outlast the HTTP timeout; use `ncclone mount rescan` for those.
+// shortcut: runs inside the request, so a huge bucket can outlast the HTTP timeout; use `kaliumstorage mount rescan` for those.
 func (h *Handler) mountRescan(r *http.Request) (int, error) {
 	id, err := pathID(r)
 	if err != nil {

@@ -7,7 +7,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 // copyWorkers is how many small files a copy handles at once (shortcut: fixed, make it a setting if disks differ a lot).

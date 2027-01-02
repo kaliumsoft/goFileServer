@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"ncclone/internal/files"
-	"ncclone/internal/users"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/users"
 )
 
 // shortcut: one process owns the lock snapshot. Multiple servers would need a shared transaction.

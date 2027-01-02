@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/dbtest"
+	"kaliumstorage/internal/dbtest"
 )
 
 // cleanupAbandoned runs one pass over two old uploads on the given S3 stub and returns the object keys left.

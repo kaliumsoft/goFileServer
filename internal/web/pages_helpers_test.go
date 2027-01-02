@@ -1,5 +1,5 @@
 package web
 
-import "ncclone/internal/vfs"
+import "kaliumstorage/internal/vfs"
 
 var vfsNoCond = vfs.Conditions{}

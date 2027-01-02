@@ -7,7 +7,7 @@ import (
 	"errors"
 	"slices"
 
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
 )
 
 // liveMirrors lists the mirrors as they are running. An edit does not change a running mirror: until a job of the new

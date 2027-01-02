@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/storage"
 )
 
 // A mirror copy keeps its source's folders and name: <prefix>/<source label>/<path>. A copy is written and checked

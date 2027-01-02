@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"ncclone/internal/dbtest"
+	"kaliumstorage/internal/dbtest"
 )
 
 // Mirror scans join slm_generations.source_path to filecache.path; different collations make PostgreSQL skip the index.

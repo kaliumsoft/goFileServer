@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"ncclone/internal/auth"
-	"ncclone/internal/files"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/auth"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/vfs"
 )
 
 // Nextcloud share types.

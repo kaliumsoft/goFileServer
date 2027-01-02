@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/dbtest"
-	"ncclone/internal/files"
-	"ncclone/internal/kv"
-	"ncclone/internal/users"
+	"kaliumstorage/internal/dbtest"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/kv"
+	"kaliumstorage/internal/users"
 )
 
 func TestForwardedRequestsRequireTrustedProxy(t *testing.T) {

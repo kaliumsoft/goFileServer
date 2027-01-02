@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// mirrorAndDropSource mirrors docs/a.txt with auto-recover on, then removes the source bytes outside ncclone.
+// mirrorAndDropSource mirrors docs/a.txt with auto-recover on, then removes the source bytes outside kaliumstorage.
 func mirrorAndDropSource(t *testing.T) (mirrorFixture, Policy) {
 	t.Helper()
 	return dropMirroredSource(t, false)
@@ -229,7 +229,7 @@ func TestAutoRecoverRefusesReplicaWithWrongChecksum(t *testing.T) {
 
 func TestAutoRecoverKeepsFileThatReappeared(t *testing.T) {
 	f, p := mirrorAndDropSource(t)
-	// Recreate the file outside ncclone, as a user would.
+	// Recreate the file outside KaliumStorage, as a user would.
 	src, err := f.fs.Backend(f.ctx, f.source)
 	if err != nil {
 		t.Fatal(err)

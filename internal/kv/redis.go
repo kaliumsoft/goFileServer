@@ -9,7 +9,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const redisPrefix = "ncclone:"
+const redisPrefix = "kaliumstorage:"
 
 type redisStore struct{ c *redis.Client }
 

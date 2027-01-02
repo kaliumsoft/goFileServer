@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"ncclone/internal/db"
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/storage"
 )
 
 // opens counts the files opened for reading.
@@ -171,7 +171,7 @@ func TestMoveToOtherStorageNoticesDamagedCopy(t *testing.T) {
 				wrapBackend(t, s, sid, func(b storage.Backend) storage.Backend { return opens{b, new(atomic.Int64)} })
 			}
 
-			wantMismatch(t, moveDamaged(t, s, e, dst, "a.raw", false, "other/.ncc/tmp/*/new"), "a.raw")
+			wantMismatch(t, moveDamaged(t, s, e, dst, "a.raw", false, "other/.kaliumstorage/tmp/*/new"), "a.raw")
 
 			now := entry(t, s, sid, "a.raw")
 			if now.ID != e.ID || now.ETag != e.ETag || readText(t, s, sid, "a.raw") != "good photo" {
@@ -222,7 +222,7 @@ func TestMoveFolderWithOneDamagedFile(t *testing.T) {
 		s, sid, _ := lifecycleService(t)
 		src := photoFolder(t, s, sid)
 		dst := otherStorage(t, s)
-		wantMismatch(t, moveDamaged(t, s, src, dst, "shoot", false, "other/.ncc/tmp/*/new/sub/"+bad), bad)
+		wantMismatch(t, moveDamaged(t, s, src, dst, "shoot", false, "other/.kaliumstorage/tmp/*/new/sub/"+bad), bad)
 		wantPhotos(t, s, sid, "shoot")
 		if now := entry(t, s, sid, "shoot"); now.ID != src.ID || now.ETag != src.ETag {
 			t.Fatalf("source changed: %+v", now)
@@ -276,7 +276,7 @@ func TestReplacingMoveInsideLocalStorageNoticesDamagedCopy(t *testing.T) {
 			if !recorded {
 				forgetHashes(t, s)
 			}
-			wantMismatch(t, moveDamaged(t, s, src, sid, "b.raw", true, "home/test/.ncc/tmp/*/new"), "a.raw")
+			wantMismatch(t, moveDamaged(t, s, src, sid, "b.raw", true, "home/test/.kaliumstorage/tmp/*/new"), "a.raw")
 			for p, want := range map[*Entry]string{src: "good photo", old: "older photo"} {
 				if now := entry(t, s, sid, p.Path); now.ID != p.ID || now.ETag != p.ETag || readText(t, s, sid, p.Path) != want {
 					t.Fatalf("%s changed: %+v", p.Path, now)

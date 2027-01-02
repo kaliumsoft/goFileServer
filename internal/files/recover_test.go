@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 // interrupted starts a move of src to dst and stops it: before the commit, or right after it, before the source is deleted.
@@ -78,7 +78,7 @@ func TestRecoverKeepsNewFileAtMovedSource(t *testing.T) {
 		t.Fatalf("a.txt %q, b.txt %q", a, b)
 	}
 
-	// A file the index has not seen, put there outside ncclone.
+	// A file the index has not seen, put there outside kaliumstorage.
 	o = interrupted(t, s, putText(t, s, sid, "c.txt", "old"), "d.txt", nil, true)
 	be, err := s.Backend(ctx, sid)
 	if err != nil {

@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/files"
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/storage"
 )
 
 // A mirror copy follows its source file. A rename or move renames the copy. A deleted file's copies go to
@@ -173,7 +173,7 @@ func (w Worker) follow(ctx context.Context, s sourceFile, online map[int64]bool,
 		return err
 	}
 	if !found {
-		// A file deleted in ncclone, alone or with its folder, is in its trash: an empty source is then no unplugged disk.
+		// A file deleted in KaliumStorage, alone or with its folder, is in its trash: an empty source is then no unplugged disk.
 		var trashed bool
 		if err := w.Queue.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM filecache WHERE id=? AND path LIKE '`+storage.Internal+`/trash/%')`, s.file).Scan(&trashed); err != nil {
 			return err

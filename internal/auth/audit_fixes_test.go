@@ -7,10 +7,10 @@ import (
 	"net/netip"
 	"testing"
 
-	"ncclone/internal/dbtest"
-	"ncclone/internal/files"
-	"ncclone/internal/kv"
-	"ncclone/internal/users"
+	"kaliumstorage/internal/dbtest"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/kv"
+	"kaliumstorage/internal/users"
 )
 
 // Proxies may send one X-Forwarded-For line per hop. The client is the first address past the trusted hops,

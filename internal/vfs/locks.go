@@ -14,7 +14,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
-	"ncclone/internal/users"
+	"kaliumstorage/internal/users"
 )
 
 // metaLock serializes changes to shares, favorites, mounts and group folders. Storage ids start at 1.
@@ -45,7 +45,7 @@ type lockTable struct {
 	wake chan struct{} // closed on every release
 }
 
-var lockWait, _ = otel.Meter("ncclone/vfs").Float64Histogram("ncclone.lock.wait", metric.WithUnit("s"),
+var lockWait, _ = otel.Meter("kaliumstorage/vfs").Float64Histogram("kaliumstorage.lock.wait", metric.WithUnit("s"),
 	metric.WithDescription("time a request waited for the path locks it needs"),
 	metric.WithExplicitBucketBoundaries(0.0001, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10, 30))
 

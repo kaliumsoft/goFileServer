@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/telemetry"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/telemetry"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -44,12 +44,12 @@ func Main(m *testing.M) {
 	os.Exit(code)
 }
 
-// Open uses SQLite by default, or a fresh PostgreSQL schema when NCCLONE_TEST_PG is set.
+// Open uses SQLite by default, or a fresh PostgreSQL schema when KALIUMSTORAGE_TEST_PG is set.
 // PostgreSQL connections use only that schema; existing tables and other tests stay untouched.
 func Open(t *testing.T) *db.DB {
 	t.Helper()
 	driver, dsn := "sqlite", filepath.Join(t.TempDir(), "test.db")
-	if raw := os.Getenv("NCCLONE_TEST_PG"); raw != "" {
+	if raw := os.Getenv("KALIUMSTORAGE_TEST_PG"); raw != "" {
 		driver = "postgres"
 		cfg, err := pgx.ParseConfig(raw)
 		if err != nil {
@@ -60,7 +60,7 @@ func Open(t *testing.T) *db.DB {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { admin.Close() })
-		schema := "ncc_test_" + rand.Text()
+		schema := "ks_test_" + rand.Text()
 		ident := pgx.Identifier{schema}.Sanitize()
 		if _, err := admin.Exec(context.Background(), "CREATE SCHEMA "+ident); err != nil {
 			t.Fatal(err)

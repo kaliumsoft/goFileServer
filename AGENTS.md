@@ -1,8 +1,8 @@
-# Agent instructions — ncclone
+# Agent instructions — KaliumStorage
 
 ## Project website
 
-Edit the public project website in [`site/gofileserver/` in `kaliumsoft/.github`](https://github.com/kaliumsoft/.github/tree/main/site/gofileserver). With sibling checkouts, use `../dot_github/site/gofileserver/`. The site is published at https://kaliumsoft.dev/gofileserver/.
+Edit the public project website in [`site/kaliumstorage/` in `kaliumsoft/.github`](https://github.com/kaliumsoft/.github/tree/main/site/kaliumstorage). With sibling checkouts, use `../dot_github/site/kaliumstorage/`. The site is published at https://kaliumsoft.dev/kaliumstorage/.
 
 ## Style
 - `/ponytail ultra` (smallest complete change) and `/ultracave` (terse replies) stay on all session. Persisted text (code, comments, docs, commits) is plain prose.
@@ -21,10 +21,10 @@ Edit the public project website in [`site/gofileserver/` in `kaliumsoft/.github`
 - Container images are published only by the Release workflow, never by CI on a master push.
 - Session start: read `docs/HANDOVER.md`, then `docs/DESIGN.md`; read other docs only when relevant to the task.
 - Codebase questions: if `graphify-out/` exists, `/graphify query ...` first; `/graphify . --update` after large changes.
-- Tests: `go test ./...`; Postgres needs `NCCLONE_TEST_PG`.
+- Tests: `go test ./...`; Postgres needs `KALIUMSTORAGE_TEST_PG`.
 - `dbtest.Open` does not migrate: Postgres tests call `Migrate(ctx)` before writing rows.
 - Data copies (migrations between databases): dry run and per-table verification before commit; rename or delete the source only after commit.
-- Traces: Tempo at `tempo.srv.bartsch.red:3200` (no auth; check `/ready` first). Metrics arrive by OTLP push to Prometheus, so there is no `up{job="ncclone"}` series.
+- Traces: Tempo at `tempo.srv.bartsch.red:3200` (no auth; check `/ready` first). Metrics arrive by OTLP push to Prometheus, so there is no `up{job="kaliumstorage"}` series.
 - `start.ps1` runs on the Windows host. The assistant cannot restart the server.
 - CI runs no Docker test: run `scripts/test-docker.sh` before tagging a release.
 - One shared `vfs.Service` (path locks in `vfs/locks.go` only work as a singleton). User-facing file operations go through `vfs`, never `files`.
@@ -44,7 +44,7 @@ Edit the public project website in [`site/gofileserver/` in `kaliumsoft/.github`
 - After Go edits: `rtk gofmt -l internal cmd` and `rtk go vet ./...`.
 - After scripted multi-part edits: grep each new string. A typo once skipped a replacement silently.
 - Renamed or removed helper: grep every caller, including `_test.go` files.
-- Before claiming done: `go test -count=1 ./...` on SQLite and with `NCCLONE_TEST_PG`. Stop any disposable Postgres container you started. Report both counts.
+- Before claiming done: `go test -count=1 ./...` on SQLite and with `KALIUMSTORAGE_TEST_PG`. Stop any disposable Postgres container you started. Report both counts.
 - A test that asserts old behavior: if the change was intended, update the test and say so. Never weaken a test silently.
 - UI: write "not checked in a browser" unless you opened the page.
 

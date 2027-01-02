@@ -9,13 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/config"
+	"kaliumstorage/internal/config"
 )
 
 func TestMapClaims(t *testing.T) {
-	c := config.OIDCProvider{GroupsClaim: "groups", AdminGroups: []string{"ncc-admins"}, AdminClaim: "is_admin"}
-	p, g, admin := mapClaims(c, map[string]any{"preferred_username": "ann", "name": "Ann", "email": "a@x.test", "groups": []any{"staff", "ncc-admins", 7}})
-	if p.Username != "ann" || p.DisplayName != "Ann" || p.Email != "a@x.test" || !admin || !reflect.DeepEqual(g, []string{"staff", "ncc-admins"}) {
+	c := config.OIDCProvider{GroupsClaim: "groups", AdminGroups: []string{"ks-admins"}, AdminClaim: "is_admin"}
+	p, g, admin := mapClaims(c, map[string]any{"preferred_username": "ann", "name": "Ann", "email": "a@x.test", "groups": []any{"staff", "ks-admins", 7}})
+	if p.Username != "ann" || p.DisplayName != "Ann" || p.Email != "a@x.test" || !admin || !reflect.DeepEqual(g, []string{"staff", "ks-admins"}) {
 		t.Fatalf("got %+v %v %v", p, g, admin)
 	}
 	if _, _, admin = mapClaims(c, map[string]any{"groups": []any{"staff"}}); admin {

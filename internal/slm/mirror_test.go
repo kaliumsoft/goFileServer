@@ -7,15 +7,15 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/db"
-	"ncclone/internal/dbtest"
-	"ncclone/internal/files"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/dbtest"
+	"kaliumstorage/internal/files"
 )
 
 func TestTierSchedulerLiveS3(t *testing.T) {
-	configJSON := os.Getenv("NCCLONE_TEST_S3")
+	configJSON := os.Getenv("KALIUMSTORAGE_TEST_S3")
 	if configJSON == "" {
-		t.Skip("NCCLONE_TEST_S3 not set")
+		t.Skip("KALIUMSTORAGE_TEST_S3 not set")
 	}
 	ctx := context.Background()
 	d := dbtest.Open(t)

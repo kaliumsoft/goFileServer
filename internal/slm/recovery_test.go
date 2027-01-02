@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/dbtest"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/dbtest"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -105,12 +105,12 @@ func TestManifestRestoreAfterOriginalDatabaseLoss(t *testing.T) {
 }
 
 func TestManifestRestoreAfterOriginalPostgresDatabaseLoss(t *testing.T) {
-	raw := os.Getenv("NCCLONE_TEST_PG")
+	raw := os.Getenv("KALIUMSTORAGE_TEST_PG")
 	if raw == "" {
-		t.Skip("NCCLONE_TEST_PG not set")
+		t.Skip("KALIUMSTORAGE_TEST_PG not set")
 	}
 	ctx := context.Background()
-	name := fmt.Sprintf("ncc_loss_%d", time.Now().UnixNano())
+	name := fmt.Sprintf("ks_loss_%d", time.Now().UnixNano())
 	adminCfg, err := pgx.ParseConfig(raw)
 	if err != nil {
 		t.Fatal(err)

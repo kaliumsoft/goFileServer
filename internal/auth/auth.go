@@ -20,12 +20,12 @@ import (
 	"sync"
 	"time"
 
-	"ncclone/internal/kv"
-	"ncclone/internal/users"
+	"kaliumstorage/internal/kv"
+	"kaliumstorage/internal/users"
 )
 
 const (
-	cookieName  = "ncc_session"
+	cookieName  = "ks_session"
 	sessionTTL  = 14 * 24 * time.Hour
 	failWindow  = 15 * time.Minute
 	maxFailures = 30
@@ -357,7 +357,7 @@ func (a *Auth) Require(h http.Handler) http.Handler {
 			return
 		}
 		if err != nil {
-			w.Header().Set("WWW-Authenticate", `Basic realm="ncclone", charset="UTF-8"`)
+			w.Header().Set("WWW-Authenticate", `Basic realm="kaliumstorage", charset="UTF-8"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}

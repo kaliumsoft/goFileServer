@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/users"
+	"kaliumstorage/internal/users"
 )
 
 // Saving the user form as rendered must not turn what the sign-in service gave into local rights.

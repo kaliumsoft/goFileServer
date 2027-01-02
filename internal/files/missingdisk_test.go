@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 // A storage whose disk is not mounted must be refused, not indexed as empty.
@@ -88,7 +88,7 @@ func TestAcceptEmptyMarker(t *testing.T) {
 	}
 }
 
-// Deleting the last file through ncclone leaves an empty root that is no missing disk.
+// Deleting the last file through KaliumStorage leaves an empty root that is no missing disk.
 func TestAllFilesTrashedIsNoMissingDisk(t *testing.T) {
 	ctx := context.Background()
 	s, sid, uid := lifecycleService(t)

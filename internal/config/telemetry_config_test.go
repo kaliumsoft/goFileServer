@@ -16,14 +16,14 @@ func loadYAML(t *testing.T, body string) (*Config, error) {
 }
 
 func TestTelemetryAndTimeScaleFromYAML(t *testing.T) {
-	t.Setenv("NCCLONE_SLM_TIME_SCALE", "99")
+	t.Setenv("KALIUMSTORAGE_SLM_TIME_SCALE", "99")
 	c, err := loadYAML(t, `
 base_url: "http://localhost:8080"
 slm:
   time_scale: 288
 telemetry:
   endpoint: "http://otel:4318"
-  service_name: "ncclone-vm"
+  service_name: "kaliumstorage-vm"
   resource_attributes:
     deployment.environment: "test"
   headers:
@@ -38,20 +38,20 @@ telemetry:
 		t.Errorf("time_scale %v: YAML must win over the environment", c.SLM.TimeScale)
 	}
 	tel := c.Telemetry
-	if tel.Endpoint != "http://otel:4318" || tel.ServiceName != "ncclone-vm" || tel.ResourceAttributes["deployment.environment"] != "test" ||
+	if tel.Endpoint != "http://otel:4318" || tel.ServiceName != "kaliumstorage-vm" || tel.ResourceAttributes["deployment.environment"] != "test" ||
 		tel.Headers["x-token"] != "abc" || tel.TracesSampler != "traceidratio" || *tel.TracesSamplerArg != 0.5 {
 		t.Errorf("telemetry not parsed: %+v", tel)
 	}
 }
 
 func TestTimeScaleFallsBackToEnvironment(t *testing.T) {
-	t.Setenv("NCCLONE_SLM_TIME_SCALE", "288")
+	t.Setenv("KALIUMSTORAGE_SLM_TIME_SCALE", "288")
 	c, err := loadYAML(t, "base_url: \"http://localhost:8080\"\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.SLM.TimeScale != 288 {
-		t.Errorf("time_scale %v, want 288 from NCCLONE_SLM_TIME_SCALE", c.SLM.TimeScale)
+		t.Errorf("time_scale %v, want 288 from KALIUMSTORAGE_SLM_TIME_SCALE", c.SLM.TimeScale)
 	}
 }
 

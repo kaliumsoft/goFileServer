@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"ncclone/internal/kv"
+	"kaliumstorage/internal/kv"
 )
 
 // With the counters unreadable, every throttle check refuses; a store outage must not switch guessing limits off.

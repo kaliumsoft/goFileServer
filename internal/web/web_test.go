@@ -12,12 +12,12 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/auth"
-	"ncclone/internal/dbtest"
-	"ncclone/internal/files"
-	"ncclone/internal/kv"
-	"ncclone/internal/users"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/auth"
+	"kaliumstorage/internal/dbtest"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/kv"
+	"kaliumstorage/internal/users"
+	"kaliumstorage/internal/vfs"
 )
 
 type browserEnv struct {
@@ -122,7 +122,7 @@ func TestBrowserListingNavigationAndIsolation(t *testing.T) {
 			t.Errorf("unsafe folder %q: got %d", p, w.Code)
 		}
 	}
-	for _, p := range []string{".ncc", "missing", "folder name/" + filename} {
+	for _, p := range []string{".kaliumstorage", "missing", "folder name/" + filename} {
 		w := e.request("GET", "/cloud/?dir="+url.QueryEscape(p), nil, true)
 		if w.Code != http.StatusNotFound {
 			t.Errorf("unavailable folder %q: got %d", p, w.Code)

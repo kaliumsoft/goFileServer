@@ -9,7 +9,7 @@ import (
 	"io"
 	"testing"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 // The counter of sent bytes is process-wide: these tests reset it and must not run in parallel.

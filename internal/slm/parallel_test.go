@@ -19,7 +19,7 @@ import (
 	"time"
 	"unsafe"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 // uploads counts what the slowStores of one test do.

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 // listedRename lists folders right after a rename, as an unlocked request can before the index is moved.

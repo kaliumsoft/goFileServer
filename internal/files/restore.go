@@ -9,8 +9,8 @@ import (
 	"path"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/storage"
 )
 
 // RestoreMissing writes r to p only when nothing exists there, and returns ErrExist otherwise.

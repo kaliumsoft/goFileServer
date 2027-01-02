@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"ncclone/internal/files"
-	"ncclone/internal/users"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/users"
 )
 
 // mountTrashStorages returns the storages of the mounts u may delete in: their trash is shared by everyone with that right.

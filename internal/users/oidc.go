@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode"
 
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
 )
 
 // oidcAdminTTL is how long an IdP admin grant lasts without a new OIDC login. A removed or disabled identity cannot

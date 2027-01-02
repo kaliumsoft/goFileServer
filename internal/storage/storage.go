@@ -15,7 +15,9 @@ import (
 )
 
 // Internal is the reserved top-level folder for versions, trash and temp files.
-const Internal = ".ncc"
+const Internal = ".kaliumstorage"
+
+func isInternal(name string) bool { return name == Internal || name == LegacyInternal }
 
 // ErrSourceLeft marks a failed rename whose copy at the destination is complete.
 var ErrSourceLeft = errors.New("everything was copied, but the source could not be removed completely")

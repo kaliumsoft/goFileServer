@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"ncclone/internal/auth"
-	"ncclone/internal/users"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/auth"
+	"kaliumstorage/internal/users"
+	"kaliumstorage/internal/vfs"
 )
 
 func lockTarget(t *testing.T, h *Handler, u *users.User, path string) string {

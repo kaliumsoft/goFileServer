@@ -5,7 +5,7 @@ import (
 	"io"
 	"time"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 // A mirror copy too large for the read cache is read in full to check it. Where that is expensive (not a local

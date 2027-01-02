@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"ncclone/internal/files"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/vfs"
 )
 
 func (h *Handler) registerLifecycle(mux *http.ServeMux) {

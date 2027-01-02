@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
-	"ncclone/internal/config"
+	"kaliumstorage/internal/config"
 )
 
 // OIDCProviders returns the providers an admin saved in the database (the config file ones are separate).

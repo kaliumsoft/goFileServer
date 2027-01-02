@@ -4,7 +4,7 @@ import (
 	"iter"
 	"testing"
 
-	"ncclone/internal/files"
+	"kaliumstorage/internal/files"
 )
 
 func TestPolicyPreviewChoosesSpecificRuleAndRejectsStaleApproval(t *testing.T) {

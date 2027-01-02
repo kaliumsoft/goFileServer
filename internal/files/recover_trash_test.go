@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 func pendingOperations(t *testing.T, s *Service) int {
@@ -66,8 +66,8 @@ func halfTrash(t *testing.T, s *Service, e *Entry, uid int64) operation {
 	}
 	o := operation{ID: randHex(16), Kind: "trash", FileID: e.ID, SrcSID: e.StorageID, SrcPath: e.Path, DstSID: e.StorageID,
 		ActorID: uid, Details: operationDetails{ViewPath: e.Path, Fingerprint: fingerprint(tr)}}
-	o.DstPath = ".ncc/trash/" + o.ID
-	if err := errors.Join(ensureDir(ctx, be, ".ncc/trash"), s.beginOperation(ctx, &o), be.Rename(ctx, e.Path, o.DstPath)); err != nil {
+	o.DstPath = ".kaliumstorage/trash/" + o.ID
+	if err := errors.Join(ensureDir(ctx, be, ".kaliumstorage/trash"), s.beginOperation(ctx, &o), be.Rename(ctx, e.Path, o.DstPath)); err != nil {
 		t.Fatal(err)
 	}
 	return o
@@ -155,7 +155,7 @@ func TestRecoverTrashKeepsNewerFile(t *testing.T) {
 	}
 }
 
-// A file put at the old path outside ncclone: the index still shows the deleted item, unchanged.
+// A file put at the old path outside kaliumstorage: the index still shows the deleted item, unchanged.
 func TestRecoverTrashKeepsOutsideFile(t *testing.T) {
 	ctx := context.Background()
 	s, sid, uid := lifecycleService(t)
@@ -184,7 +184,7 @@ func TestRecoverContinuesAfterFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gone := operation{ID: "gone", Kind: "trash", FileID: x.ID, SrcSID: sid, SrcPath: "x", DstSID: sid, DstPath: ".ncc/trash/gone", ActorID: uid}
+	gone := operation{ID: "gone", Kind: "trash", FileID: x.ID, SrcSID: sid, SrcPath: "x", DstSID: sid, DstPath: ".kaliumstorage/trash/gone", ActorID: uid}
 	if err := errors.Join(be.Remove(ctx, "x"), s.beginOperation(ctx, &gone)); err != nil {
 		t.Fatal(err)
 	}
@@ -523,9 +523,9 @@ func TestRecoverOperationWithBothPathsMissing(t *testing.T) {
 				e := putText(t, s, sid, "a.txt", "one")
 				be, err := s.Backend(ctx, sid)
 				must(t, err)
-				must(t, ensureDir(ctx, be, ".ncc/trash"))
+				must(t, ensureDir(ctx, be, ".kaliumstorage/trash"))
 				o := operation{ID: randHex(16), Kind: kind, FileID: e.ID, SrcSID: sid, SrcPath: "a.txt", DstSID: sid, ActorID: uid}
-				o.DstPath = ".ncc/trash/" + o.ID
+				o.DstPath = ".kaliumstorage/trash/" + o.ID
 				gone := "a.txt"
 				var item *TrashEntry
 				if kind == "restore" {
@@ -545,7 +545,7 @@ func TestRecoverOperationWithBothPathsMissing(t *testing.T) {
 					listRoot(t, s, sid)
 				}
 				if tc.noTrashDir {
-					must(t, be.Remove(ctx, ".ncc/trash"))
+					must(t, be.Remove(ctx, ".kaliumstorage/trash"))
 				}
 				if tc.left != nil {
 					tc.left(t, s, o)

@@ -3,7 +3,7 @@ package slm
 import (
 	"context"
 
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
 )
 
 // CleanupOrphans prunes finished jobs that no policy owns and generations nothing refers to.

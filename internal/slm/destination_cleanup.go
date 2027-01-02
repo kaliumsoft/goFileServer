@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
 )
 
 // CleanupDestination queues deletion of verified replicas left by a removed mirror target.

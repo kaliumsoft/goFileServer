@@ -5,7 +5,7 @@ import (
 	"path"
 	"sync"
 
-	"ncclone/internal/users"
+	"kaliumstorage/internal/users"
 )
 
 // A Reservation holds quota for a background transfer from the moment it starts, so uploads and other

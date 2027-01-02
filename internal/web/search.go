@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"strings"
 
-	"ncclone/internal/users"
+	"kaliumstorage/internal/users"
 )
 
 const (

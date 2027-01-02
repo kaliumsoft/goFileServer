@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"time"
 
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
 )
 
 const (

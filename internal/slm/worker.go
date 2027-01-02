@@ -21,20 +21,20 @@ import (
 	"sync/atomic"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/files"
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/storage"
 
 	"go.opentelemetry.io/otel/metric"
 )
 
 var (
-	slmJobs  = counter("ncclone.slm.jobs", metric.WithDescription("SLM jobs completed or failed"))
-	slmBytes = counter("ncclone.slm.bytes", metric.WithUnit("By"), metric.WithDescription("bytes sent to destinations by SLM jobs"))
+	slmJobs  = counter("kaliumstorage.slm.jobs", metric.WithDescription("SLM jobs completed or failed"))
+	slmBytes = counter("kaliumstorage.slm.bytes", metric.WithUnit("By"), metric.WithDescription("bytes sent to destinations by SLM jobs"))
 )
 
 func counter(name string, options ...metric.Int64CounterOption) metric.Int64Counter {
-	c, _ := otel.Meter("ncclone/slm").Int64Counter(name, options...)
+	c, _ := otel.Meter("kaliumstorage/slm").Int64Counter(name, options...)
 	return c
 }
 
@@ -360,7 +360,7 @@ func retryAt(job *Job) time.Time { return time.Now().Add(time.Minute << min(job.
 // run does a claimed job. Copies to local storages are staged into batch and committed later; the rest finishes here.
 func (w Worker) run(ctx context.Context, h *held, batch *copyBatch) error {
 	job := h.job
-	ctx, span := otel.Tracer("ncclone/slm").Start(ctx, "slm.job", trace.WithAttributes(attribute.String("slm.action", job.Action)))
+	ctx, span := otel.Tracer("kaliumstorage/slm").Start(ctx, "slm.job", trace.WithAttributes(attribute.String("slm.action", job.Action)))
 	defer span.End()
 	if job.Action == "copy" || job.Action == "tier" {
 		if !w.objectStore(ctx, job.DestinationID) {

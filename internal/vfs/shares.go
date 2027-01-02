@@ -12,8 +12,8 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"ncclone/internal/files"
-	"ncclone/internal/users"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/users"
 )
 
 var ErrInvalidShare = errors.New("invalid share")

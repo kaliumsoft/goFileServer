@@ -88,7 +88,7 @@ func TestUpdateS3Keys(t *testing.T) {
 	refuse = ""
 	f.must(f.s.UpdateMount(f.ctx, m.ID, "Cloud", "", "all", "", false, false))
 	f.must(f.s.UpdateS3Keys(f.ctx, m.ID, " NEWACCESSKEY5678 ", ""))
-	if len(writes) != 1 || !strings.HasPrefix(writes[0], "/bucket/.ncc/key-check-") {
+	if len(writes) != 1 || !strings.HasPrefix(writes[0], "/bucket/.kaliumstorage/key-check-") {
 		t.Fatalf("test objects: %v", writes)
 	}
 	if got := mount(); got.AccessKey != "******5678" || got.SecretKey != "******abcd" || got.StorageID != m.StorageID || got.Where != m.Where {
@@ -199,9 +199,9 @@ func TestForgetS3Keys(t *testing.T) {
 	f.must(f.d.QueryRow(f.ctx, `INSERT INTO storages (kind, config) VALUES ('s3', '{"Bucket":"bucket-left","AccessKey":"a","SecretKey":"b"}') RETURNING id`).Scan(&left))
 	prune()
 	check(left, true)
-	f.must(f.d.QueryRow(f.ctx, `INSERT INTO filecache (storage_id, path, name, is_dir, size, mtime, storage_mtime, etag) VALUES (?, '.ncc/trash/1', '1', FALSE, 1, 1, 1, 'e') RETURNING id`, left).Scan(&file))
-	exec(`INSERT INTO trash (owner_id, root_file_id, storage_id, blob_path, original_path, is_dir, size, deleted_at) VALUES (?, ?, ?, '.ncc/trash/1', 'old.txt', FALSE, 1, 1)`, f.a.ID, file, left)
-	exec(`INSERT INTO versions (file_id, storage_id, blob_path, size, mtime, created_at) VALUES (?, ?, '.ncc/versions/1', 1, 1, 1)`, file, left)
+	f.must(f.d.QueryRow(f.ctx, `INSERT INTO filecache (storage_id, path, name, is_dir, size, mtime, storage_mtime, etag) VALUES (?, '.kaliumstorage/trash/1', '1', FALSE, 1, 1, 1, 'e') RETURNING id`, left).Scan(&file))
+	exec(`INSERT INTO trash (owner_id, root_file_id, storage_id, blob_path, original_path, is_dir, size, deleted_at) VALUES (?, ?, ?, '.kaliumstorage/trash/1', 'old.txt', FALSE, 1, 1)`, f.a.ID, file, left)
+	exec(`INSERT INTO versions (file_id, storage_id, blob_path, size, mtime, created_at) VALUES (?, ?, '.kaliumstorage/versions/1', 1, 1, 1)`, file, left)
 	prune() // the expired trash and version are skipped, not failed
 	if items, err := f.s.TrashItems(f.ctx, f.a); err != nil || len(items) != 0 {
 		t.Fatalf("trash of a removed storage is listed: %v %v", items, err)

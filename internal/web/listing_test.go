@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/files"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/vfs"
 )
 
 func TestListingFiltersSortsAndPages(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"ncclone/internal/users"
+	"kaliumstorage/internal/users"
 )
 
 const activityKeepDays = 90 // shortcut: fixed retention, make it a config value if anyone needs a different one

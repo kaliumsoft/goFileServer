@@ -8,8 +8,8 @@ import (
 	"errors"
 	"strings"
 
-	"ncclone/internal/db"
-	"ncclone/internal/files"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/files"
 )
 
 var ErrInvalidFolder = errors.New("invalid group folder: use a name without slashes, and a name no other group folder has")

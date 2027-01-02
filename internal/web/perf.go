@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/slm"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/slm"
 )
 
 const (

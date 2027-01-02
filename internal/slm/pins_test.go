@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"ncclone/internal/dbtest"
-	"ncclone/internal/files"
+	"kaliumstorage/internal/dbtest"
+	"kaliumstorage/internal/files"
 )
 
 func TestPinnedPathIsExcludedFromTierPlan(t *testing.T) {

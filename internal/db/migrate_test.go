@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"ncclone/internal/db"
-	"ncclone/internal/dbtest"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/dbtest"
 )
 
 // sourceDB is a SQLite database with the current schema and a few rows of every kind the copy must handle:
@@ -39,7 +39,7 @@ func sourceDB(t *testing.T) *db.DB {
 func TestMigrateSQLiteCopiesAndVerifies(t *testing.T) {
 	dst := dbtest.Open(t)
 	if !dst.PG {
-		t.Skip("PostgreSQL only: set NCCLONE_TEST_PG")
+		t.Skip("PostgreSQL only: set KALIUMSTORAGE_TEST_PG")
 	}
 	ctx := context.Background()
 	if err := dst.Migrate(ctx); err != nil {
@@ -92,7 +92,7 @@ func TestMigrateSQLiteCopiesAndVerifies(t *testing.T) {
 func TestMigrateSQLiteRefusesNonEmptyTarget(t *testing.T) {
 	dst := dbtest.Open(t)
 	if !dst.PG {
-		t.Skip("PostgreSQL only: set NCCLONE_TEST_PG")
+		t.Skip("PostgreSQL only: set KALIUMSTORAGE_TEST_PG")
 	}
 	ctx := context.Background()
 	if err := dst.Migrate(ctx); err != nil {

@@ -24,9 +24,9 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/users"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/users"
+	"kaliumstorage/internal/vfs"
 )
 
 func form(kv ...string) *strings.Reader {
@@ -721,7 +721,7 @@ func TestAccountCreatesOwnAppPassword(t *testing.T) {
 		}
 		names[a.Name] = true
 	}
-	if len(all) != 3 || !names["gofileserver-sync"] || !names["a"+strings.Repeat("é", 99)] {
+	if len(all) != 3 || !names["kaliumstorage-sync"] || !names["a"+strings.Repeat("é", 99)] {
 		t.Fatalf("names: %v", names)
 	}
 
@@ -1547,7 +1547,7 @@ func TestTrashPages(t *testing.T) {
 	for i := range pageSize + 4 {
 		name := fmt.Sprintf("f%d", i)
 		if _, err := e.files.DB.Exec(ctx, `INSERT INTO trash (owner_id, root_file_id, storage_id, blob_path, original_path, view_path, is_dir, size, deleted_at)
-			SELECT owner_id, root_file_id, storage_id, ?, ?, ?, is_dir, size, 2 FROM trash WHERE id = ?`, ".ncc/trash/"+name, name, name, items[0].ID); err != nil {
+			SELECT owner_id, root_file_id, storage_id, ?, ?, ?, is_dir, size, 2 FROM trash WHERE id = ?`, ".kaliumstorage/trash/"+name, name, name, items[0].ID); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"testing"
 
-	"ncclone/internal/dbtest"
+	"kaliumstorage/internal/dbtest"
 )
 
 // Connections in use at once must stay open afterwards, or parallel queries reconnect all the time.

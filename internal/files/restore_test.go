@@ -114,7 +114,7 @@ func requireNoStaging(t *testing.T, s *Service, sid int64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if left, err := be.List(context.Background(), ".ncc/tmp"); err != nil || len(left) != 0 {
+	if left, err := be.List(context.Background(), ".kaliumstorage/tmp"); err != nil || len(left) != 0 {
 		t.Fatalf("left in staging: %v, %v", left, err)
 	}
 }
@@ -127,12 +127,12 @@ func TestSweepStagingRemovesOldUploadFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{".ncc/tmp/stale", ".ncc/tmp/fresh"} {
+	for _, p := range []string{".kaliumstorage/tmp/stale", ".kaliumstorage/tmp/fresh"} {
 		if _, err := be.Write(ctx, p, strings.NewReader("x"), 1, time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := ensureDir(ctx, be, ".ncc/tmp/live"); err != nil {
+	if err := ensureDir(ctx, be, ".kaliumstorage/tmp/live"); err != nil {
 		t.Fatal(err)
 	}
 	o := operation{ID: "live", Kind: "copy", SrcSID: sid, SrcPath: "a", DstSID: sid, DstPath: "b"}
@@ -141,14 +141,14 @@ func TestSweepStagingRemovesOldUploadFiles(t *testing.T) {
 	}
 	old := time.Now().Add(-72 * time.Hour)
 	for _, p := range []string{"stale", "live"} {
-		if err := os.Chtimes(filepath.Join(s.DataDir, "home/test/.ncc/tmp", p), old, old); err != nil {
+		if err := os.Chtimes(filepath.Join(s.DataDir, "home/test/.kaliumstorage/tmp", p), old, old); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := s.SweepStaging(ctx, 24*time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	left, err := be.List(ctx, ".ncc/tmp")
+	left, err := be.List(ctx, ".kaliumstorage/tmp")
 	if err != nil {
 		t.Fatal(err)
 	}

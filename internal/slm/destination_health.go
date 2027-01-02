@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"ncclone/internal/db"
-	"ncclone/internal/files"
+	"kaliumstorage/internal/db"
+	"kaliumstorage/internal/files"
 )
 
 // Health reads every file, so a result is reused for a short while. A policy change gets a new key.

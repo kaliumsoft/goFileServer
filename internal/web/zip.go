@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"ncclone/internal/dav"
-	"ncclone/internal/files"
-	"ncclone/internal/users"
+	"kaliumstorage/internal/dav"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/users"
 )
 
 func (h *Handler) registerSearch(mux *http.ServeMux) { mux.HandleFunc("GET /search", h.searchPage) }
@@ -65,7 +65,7 @@ func (h *Handler) zipPage(w http.ResponseWriter, r *http.Request) {
 	z.zw.Close()
 }
 
-// zipSafeName refuses names made outside ncclone (straight on a mount's disk or in its bucket) that an unzip tool
+// zipSafeName refuses names made outside KaliumStorage (straight on a mount's disk or in its bucket) that an unzip tool
 // could turn into another path: a backslash is a separator on Windows, and . and .. are not names.
 func zipSafeName(n string) bool {
 	return n != "" && n != "." && n != ".." && !strings.ContainsAny(n, `\`)

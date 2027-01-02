@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"ncclone/internal/storage"
+	"kaliumstorage/internal/storage"
 )
 
 // s3Rename is not a local disk: like S3 it renames by copying everything and then deleting the source.

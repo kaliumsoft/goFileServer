@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"ncclone/internal/db"
+	"kaliumstorage/internal/db"
 )
 
 // QuarantinedCopy is a replica that failed its check and waits for an admin decision.

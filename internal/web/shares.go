@@ -9,13 +9,13 @@ import (
 	"strings"
 	"time"
 
-	"ncclone/internal/auth"
-	"ncclone/internal/dav"
-	"ncclone/internal/files"
-	"ncclone/internal/vfs"
+	"kaliumstorage/internal/auth"
+	"kaliumstorage/internal/dav"
+	"kaliumstorage/internal/files"
+	"kaliumstorage/internal/vfs"
 )
 
-const linkCookie = "ncc_link"
+const linkCookie = "ks_link"
 
 func (h *Handler) registerShares(mux *http.ServeMux) {
 	mux.HandleFunc("GET /shares", h.sharesPage)
