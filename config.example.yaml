@@ -45,15 +45,18 @@ database:
 # Single sign-on (any OpenID Connect provider; Authentik example). Redirect URI to register at the provider:
 #   <base_url>/login/oidc/<id>/callback
 # Accounts bind to (provider id, subject) only; email/username never link to an existing account.
+# To enable the example, replace oidc: [] with oidc: and uncomment the provider through groups_claim.
+# Enable the authorization code grant in Authentik. See README.md for the full setup.
 oidc: []
 #  - id: authentik            # URL-safe, never change after users exist
 #    name: Authentik          # label on the login button
 #    issuer_url: https://auth.example.com/application/o/kaliumstorage/
 #    client_id: kaliumstorage
 #    client_secret: change-me
-#    scopes: [openid, profile, email, groups]
+#    scopes: [openid, profile, email]  # add groups only if the mapping needs a separate scope
 #    username_claim: preferred_username
-#    groups_claim: groups
+#    groups_claim: groups    # list of group names in the ID token
+# Uncomment admin_groups only to grant administrator access to members of these groups.
 #    admin_groups: [kaliumstorage-admins]
 
 # Thumbnails that fail to render: retried this many hours after the last attempt, and marked bad when an attempt fails

@@ -165,7 +165,32 @@ dialog p { overflow-wrap: anywhere; }
 .rows summary { cursor: pointer; list-style: none; overflow-wrap: anywhere; }
 .rows summary::-webkit-details-marker { display: none; }
 .rows summary:hover { background: var(--color-surface-subtle); }
-.rows .sso-summary { grid-template-columns: 1fr 1.2rem; }
+/* Single sign-on */
+.sso > h2 { margin-bottom: var(--space-1); }
+.sso h3 { font-size: 1rem; margin: var(--space-5) 0 var(--space-2); }
+.sso .rows .sso-summary { grid-template-columns: minmax(0, 1fr) 1.2rem; }
+.sso-issuer, .sso .group-row .muted { display: block; overflow-wrap: anywhere; }
+.sso .group-row > div { min-width: 0; overflow-wrap: anywhere; }
+.sso .add > summary { color: var(--color-primary); }
+.oidc-form fieldset { margin: 0; min-width: 0; border: 0; padding: 0 0 var(--space-5); }
+.oidc-form legend { font-weight: 600; padding: 0 0 var(--space-3); font-size: 1.05rem; }
+.oidc-form .form-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: var(--space-4); }
+.oidc-form .field { min-width: 0; }
+.oidc-form .oidc-wide { grid-column: 1 / -1; }
+.oidc-form small { display: block; margin-top: var(--space-1); color: var(--color-text-muted); font-size: var(--text-sm); }
+.oidc-redirect { padding: var(--space-3) var(--space-4); margin-top: var(--space-4); border-radius: var(--radius-md); background: var(--color-hover); }
+.oidc-redirect label { margin-top: 0; font-size: var(--text-sm); }
+.oidc-copy { display: flex; gap: var(--space-2); }
+.oidc-copy input { min-width: 0; font: var(--text-sm) var(--font-mono); }
+.oidc-copy button { white-space: nowrap; }
+.oidc-copy button[hidden] { display: none; }
+.oidc-options { border-block: 1px solid var(--color-divider); }
+.oidc-form .oidc-options > summary { display: list-item; padding: var(--space-4) 0; font-weight: 600; color: var(--color-primary); cursor: pointer; }
+.oidc-options[open] { padding-bottom: var(--space-5); }
+@media (max-width: 560px) {
+  .oidc-copy { flex-direction: column; }
+  .oidc-copy button { align-self: start; }
+}
 .chev { color: var(--color-text-muted); font-size: 1.3rem; line-height: 1; transition: transform .15s; }
 details[open] > summary .chev { transform: rotate(90deg); }
 .row-body { padding: var(--space-4) 1.2rem var(--space-5); border-top: 1px solid var(--color-divider); background: var(--color-surface-subtle); }

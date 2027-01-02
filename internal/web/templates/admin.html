@@ -1,7 +1,7 @@
 {{template "head" "Admin · KaliumStorage"}}
 <main class="files-shell">
 {{template "header" .}}
-<section class="toolbar"><div><h1>Administration</h1><p class="muted">Users, groups and server folders mounted into user trees.</p></div></section>
+<section class="toolbar"><div><h1>Administration</h1><p class="muted">{{if eq .Tab "sso"}}Manage how people sign in to KaliumStorage.{{else}}Users, groups and server folders mounted into user trees.{{end}}</p></div></section>
 {{if ge .Scanned 0}}<p class="notice" role="status">Rescan finished: {{.Scanned}} folder{{if ne .Scanned 1}}s{{end}} read.</p>{{end}}
 {{if .Message}}<p class="notice{{if not .Success}} error{{end}}" role="{{if .Success}}status{{else}}alert{{end}}">{{.Message}}</p>{{end}}
 
@@ -302,38 +302,87 @@
 {{end}}
 
 {{if eq .Tab "sso"}}
-<section aria-label="Single sign-on">
-<p class="muted">Redirect URL to register at the provider: <code>{{.BaseURL}}/login/oidc/&lt;id&gt;/callback</code>. Providers from the config file are listed but cannot be edited here. Secrets are never shown; leave the secret empty to keep the stored one.</p>
-<details class="add"><summary>Add a provider</summary>{{template "oidcform" .NewOIDC}}</details>
-<div class="rows sso" role="list">
-{{range .OIDCFile}}  <div class="group-row" role="listitem"><span><strong>{{.ID}}</strong> <span class="muted">{{.IssuerURL}}</span></span> <span class="badge">config file</span></div>
-{{end}}{{range .OIDCSaved}}<details role="listitem">
-  <summary class="sso-summary"><span><strong>{{.ID}}</strong> <span class="muted">{{.IssuerURL}}</span></span><span class="chev" aria-hidden="true">›</span></summary>
+<section class="sso" aria-label="Single sign-on">
+<h2>Single sign-on</h2>
+<p class="muted">Connect an OpenID Connect provider to add a sign-in button to the login page.</p>
+<details class="add"{{if not (or .OIDCFile .OIDCSaved)}} open{{end}}>
+  <summary>Add a provider</summary>
+  {{template "oidcform" .NewOIDC}}
+</details>
+{{if or .OIDCFile .OIDCSaved}}
+<h3>Configured providers</h3>
+<div class="rows">
+{{range .OIDCFile}}  <div class="group-row"><div><strong>{{or .Name .ID}}</strong><div class="muted">{{.IssuerURL}}</div></div><span class="muted">Managed in the config file</span></div>
+{{end}}{{range .OIDCSaved}}<details>
+  <summary class="sso-summary"><span><strong>{{or .Name .ID}}</strong> <span class="muted">{{.ID}}</span><span class="muted sso-issuer">{{.IssuerURL}}</span></span><span class="chev" aria-hidden="true">›</span></summary>
   <div class="row-body">{{template "oidcform" .}}
-    <form method="post" action="{{.BasePath}}/admin/oidc/{{.ID}}/delete" class="danger-zone"><span class="muted">Users who signed in with it keep their accounts but cannot sign in this way.</span> <button class="small danger" type="submit">Delete {{.ID}}</button></form>
+    <form method="post" action="{{.BasePath}}/admin/oidc/{{.ID}}/delete" class="danger-zone"><span class="muted">Users keep their accounts and lose the option to sign in with this provider.</span> <button class="small danger" type="submit">Delete {{.ID}}</button></form>
   </div>
-</details>{{else}}{{if not $.OIDCFile}}  <p class="muted empty-row">No providers yet.</p>{{end}}{{end}}
+</details>{{end}}
 </div>
+{{end}}
 </section>
 {{end}}
 
-{{define "oidcform"}}<form method="post" action="{{.BasePath}}/admin/oidc">
-  <div class="form-grid">
-    <div class="field"><label for="o{{.ID}}i">Id (a-z 0-9 _ -)</label><input id="o{{.ID}}i" name="id" required value="{{.ID}}"{{if .ID}} readonly{{end}}></div>
-    <div class="field"><label for="o{{.ID}}n">Button name</label><input id="o{{.ID}}n" name="name" value="{{.Name}}"></div>
-    <div class="field"><label for="o{{.ID}}u">Issuer URL (https)</label><input id="o{{.ID}}u" name="issuer_url" required value="{{.IssuerURL}}"></div>
-    <div class="field"><label for="o{{.ID}}c">Client id</label><input id="o{{.ID}}c" name="client_id" required value="{{.ClientID}}"></div>
-    <div class="field"><label for="o{{.ID}}s">Client secret</label><input id="o{{.ID}}s" name="client_secret" type="password" autocomplete="new-password"{{if not .ID}} required{{end}}></div>
-    <div class="field"><label for="o{{.ID}}o">Scopes (empty = openid profile email)</label><input id="o{{.ID}}o" name="scopes" value="{{range $i, $x := .Scopes}}{{if $i}} {{end}}{{$x}}{{end}}"></div>
-    <div class="field"><label for="o{{.ID}}a">Username claim</label><input id="o{{.ID}}a" name="username_claim" value="{{.UsernameClaim}}"></div>
-    <div class="field"><label for="o{{.ID}}d">Display name claim</label><input id="o{{.ID}}d" name="display_name_claim" value="{{.DisplayNameClaim}}"></div>
-    <div class="field"><label for="o{{.ID}}e">Email claim</label><input id="o{{.ID}}e" name="email_claim" value="{{.EmailClaim}}"></div>
-    <div class="field"><label for="o{{.ID}}g">Groups claim</label><input id="o{{.ID}}g" name="groups_claim" value="{{.GroupsClaim}}"></div>
-    <div class="field"><label for="o{{.ID}}m">Admin groups (comma separated)</label><input id="o{{.ID}}m" name="admin_groups" value="{{range $i, $x := .AdminGroups}}{{if $i}}, {{end}}{{$x}}{{end}}"></div>
-    <div class="field"><label for="o{{.ID}}b">Admin claim</label><input id="o{{.ID}}b" name="admin_claim" value="{{.AdminClaim}}"></div>
-  </div>
-  <div class="form-actions"><button type="submit">Save provider</button></div>
+{{define "oidcform"}}<form class="oidc-form" method="post" action="{{.BasePath}}/admin/oidc">
+  <fieldset>
+    <legend>Sign-in button</legend>
+    <div class="form-grid">
+      <div class="field"><label for="o{{.ID}}i">Provider ID</label>
+        <input id="o{{.ID}}i" name="id" required value="{{.ID}}"{{if .ID}} readonly{{else}} placeholder="authentik" pattern="[a-z0-9_\-]{1,40}"{{end}} aria-describedby="o{{.ID}}-id-help">
+        <small id="o{{.ID}}-id-help">{{if .ID}}This ID links users to their accounts.{{else}}Use 1–40 lowercase letters, digits, underscores or hyphens.{{end}}</small>
+      </div>
+      <div class="field"><label for="o{{.ID}}n">Button name</label><input id="o{{.ID}}n" name="name" value="{{.Name}}" placeholder="{{or .ID "Authentik"}}" aria-describedby="o{{.ID}}-name-help">
+        <small id="o{{.ID}}-name-help">Shown after “Sign in with”. Defaults to the provider ID.</small>
+      </div>
+    </div>
+    <div class="oidc-redirect">
+      <label for="o{{.ID}}-redirect">Redirect URL</label>
+      <div class="oidc-copy">
+        <input id="o{{.ID}}-redirect" readonly value="{{.BaseURL}}/login/oidc/{{if .ID}}{{.ID}}{{else}}&lt;id&gt;{{end}}/callback" aria-describedby="o{{.ID}}-redirect-help">
+        <button type="button" class="secondary" aria-live="polite" hidden>Copy URL</button>
+      </div>
+      <small id="o{{.ID}}-redirect-help">Register this exact URL with your provider. Enable the authorization code grant with PKCE.</small>
+    </div>
+  </fieldset>
+  <fieldset>
+    <legend>Provider connection</legend>
+    <div class="form-grid">
+      <div class="field oidc-wide"><label for="o{{.ID}}u">Issuer URL</label><input id="o{{.ID}}u" name="issuer_url" required value="{{.IssuerURL}}" placeholder="https://auth.example.com/application/o/kaliumstorage/" aria-describedby="o{{.ID}}-issuer-help">
+        <small id="o{{.ID}}-issuer-help">Copy the HTTPS issuer URL exactly, including any trailing slash.</small>
+      </div>
+      <div class="field"><label for="o{{.ID}}c">Client ID</label><input id="o{{.ID}}c" name="client_id" required value="{{.ClientID}}" placeholder="kaliumstorage"></div>
+      <div class="field"><label for="o{{.ID}}s">Client secret</label><input id="o{{.ID}}s" name="client_secret" type="password" autocomplete="new-password"{{if not .ID}} required{{end}} aria-describedby="o{{.ID}}-secret-help">
+        <small id="o{{.ID}}-secret-help">{{if .ID}}Leave blank to keep the saved secret. {{end}}Paste only the secret, without extra characters.</small>
+      </div>
+    </div>
+  </fieldset>
+  <details class="oidc-options">
+    <summary>Scopes, profile and group access</summary>
+    <div class="form-grid">
+      <div class="field oidc-wide"><label for="o{{.ID}}o">Scopes</label><input id="o{{.ID}}o" name="scopes" value="{{range $i, $x := .Scopes}}{{if $i}} {{end}}{{$x}}{{end}}" placeholder="openid profile email" aria-describedby="o{{.ID}}-scope-help">
+        <small id="o{{.ID}}-scope-help">Separate scopes with spaces. Leave blank for openid profile email.</small>
+      </div>
+      <div class="field"><label for="o{{.ID}}a">Username claim</label><input id="o{{.ID}}a" name="username_claim" value="{{.UsernameClaim}}" placeholder="preferred_username"></div>
+      <div class="field"><label for="o{{.ID}}d">Display name claim</label><input id="o{{.ID}}d" name="display_name_claim" value="{{.DisplayNameClaim}}" placeholder="name"></div>
+      <div class="field"><label for="o{{.ID}}e">Email claim</label><input id="o{{.ID}}e" name="email_claim" value="{{.EmailClaim}}" placeholder="email"></div>
+      <div class="field"><label for="o{{.ID}}g">Groups claim</label><input id="o{{.ID}}g" name="groups_claim" value="{{.GroupsClaim}}" aria-describedby="o{{.ID}}-groups-help">
+        <small id="o{{.ID}}-groups-help">Enter <code>groups</code> if your ID token lists group names under that claim.</small>
+      </div>
+    </div>
+    <h3>Administrator access</h3>
+    <p class="muted">Leave both fields blank to keep administrator access local.</p>
+    <div class="form-grid">
+      <div class="field"><label for="o{{.ID}}m">Admin groups</label><input id="o{{.ID}}m" name="admin_groups" value="{{range $i, $x := .AdminGroups}}{{if $i}}, {{end}}{{$x}}{{end}}" aria-describedby="o{{.ID}}-admin-help">
+        <small id="o{{.ID}}-admin-help">Members of any listed group become admins. Separate names with commas.</small>
+      </div>
+      <div class="field"><label for="o{{.ID}}b">Admin claim</label><input id="o{{.ID}}b" name="admin_claim" value="{{.AdminClaim}}" aria-describedby="o{{.ID}}-claim-help">
+        <small id="o{{.ID}}-claim-help">Grants admin access when this claim is the boolean <code>true</code>.</small>
+      </div>
+    </div>
+  </details>
+  <div class="form-actions"><button type="submit">{{if .ID}}Save changes{{else}}Save provider{{end}}</button></div>
 </form>{{end}}
 </main>
-{{if or (eq .Tab "mounts") (eq .Tab "slm") (eq .Tab "perf")}}<script src="{{.BasePath}}/static/admin.js" defer></script>{{end}}
+{{if or (eq .Tab "mounts") (eq .Tab "slm") (eq .Tab "perf") (eq .Tab "sso")}}<script src="{{.BasePath}}/static/admin.js" defer></script>{{end}}
 {{template "foot" .}}

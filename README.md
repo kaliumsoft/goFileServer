@@ -24,7 +24,7 @@ docker run -d --name kaliumstorage -p 127.0.0.1:8080:8080 \
 
 Open http://localhost:8080. The image runs as UID/GID `65532:65532`; the named volume holds the SQLite database, files, versions, trash and upload staging. Keep that volume when replacing the container. Admin credentials are used only when the database has no users. Remove the bootstrap password from the container environment after creating the first admin.
 
-For deployment, set `KALIUMSTORAGE_BASE_URL` to the public HTTPS URL and put a TLS reverse proxy in front. The server refuses to start with an https base URL unless `trusted_proxies` in the config file lists the proxy's address; without it, every client would share the proxy's address for login and public-link throttling. For PostgreSQL, Redis, OIDC or other settings, mount your config read-only and use `-e KALIUMSTORAGE_CONFIG=/config/config.yaml`. For example, add `--mount type=bind,source=/absolute/path/config.yaml,target=/config/config.yaml,readonly` to `docker run`. Keep `data_dir: /data`; leave the SQLite DSN empty unless selecting PostgreSQL. The config must be readable by UID 65532, and any bind-mounted storage must be writable by that UID. Do not copy secrets into the image.
+For deployment, set `KALIUMSTORAGE_BASE_URL` to the public HTTPS URL and put a TLS reverse proxy in front. The server refuses to start with an https base URL unless `trusted_proxies` in the config file lists the proxy's address; without it, every client would share the proxy's address for login and public-link throttling. For PostgreSQL, Redis, file-based [OpenID Connect](#single-sign-on-with-authentik) or other settings, mount your config read-only and use `-e KALIUMSTORAGE_CONFIG=/config/config.yaml`. For example, add `--mount type=bind,source=/absolute/path/config.yaml,target=/config/config.yaml,readonly` to `docker run`. Keep `data_dir: /data`; leave the SQLite DSN empty unless selecting PostgreSQL. The config must be readable by UID 65532, and any bind-mounted storage must be writable by that UID. Do not copy secrets into the image.
 
 Nextcloud clients are told the server is Nextcloud 35.0.4. To report another version, set `nextcloud_version` in the config file or `KALIUMSTORAGE_NEXTCLOUD_VERSION` (3 or 4 numbers).
 
@@ -39,6 +39,41 @@ To release, run the **Release** workflow from the default branch in GitHub Actio
 Set `activity: false` to stop recording the Activity page. Existing events stay.
 
 Stored files are fsynced before a PUT is answered. Set `fsync: false` in the config to skip that for faster uploads, but a file the client was told was saved can be lost on a crash or power failure.
+
+## Single sign-on with Authentik
+
+This example uses `https://cloud.example.com` for KaliumStorage and `https://auth.example.com` for Authentik. Substitute your public URLs. Keep a local admin session open while you test.
+
+### Register KaliumStorage in Authentik
+
+1. Create an application with the slug `kaliumstorage` and an [OAuth2/OpenID Connect provider](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/). Choose a confidential client and enable the **Authorization Code** grant. KaliumStorage uses PKCE (S256).
+2. Open **Admin → Single sign-on → Add a provider** in KaliumStorage. Enter `authentik` as the **Provider ID** and click **Copy URL**. Register the copied URL in Authentik as a strict redirect URI. For this example it is `https://cloud.example.com/login/oidc/authentik/callback`.
+3. Select a signing key and the `openid`, `profile` and `email` scope mappings. Include claims in the ID token. Copy the issuer URL, client ID and client secret from Authentik.
+
+### Connect KaliumStorage
+
+Return to the provider form. Expand **Scopes, profile and group access** for the optional fields. Enter the values below and click **Save provider**.
+
+| Field | Value |
+| --- | --- |
+| Provider ID | `authentik` |
+| Button name | `Authentik` |
+| Issuer URL | `https://auth.example.com/application/o/kaliumstorage/` including the trailing slash |
+| Client ID | The provider’s client ID, for example `kaliumstorage` |
+| Client secret | Paste the exact secret. When editing, leave this blank to keep the saved secret. |
+| Scopes | Leave blank for `openid profile email` |
+| Groups claim | Enter `groups` to sync memberships when the ID token contains a list of group names |
+
+For group sync, check the Authentik `profile` mapping first. If it already supplies `groups`, the default scopes are sufficient. If a separate mapping supplies the claim, add its scope to the full list, for example `openid profile email groups`. Leave **Admin groups** and **Admin claim** blank unless you intend to grant administrator access.
+
+To configure the provider in YAML instead, replace `oidc: []` with `oidc:` in your copy of [config.example.yaml](config.example.yaml), uncomment the provider block, fill in your values and restart KaliumStorage. Edit file-defined providers in the file. Keep the provider ID stable after the first sign-in. KaliumStorage identifies accounts by provider ID and subject, even when two accounts share an email address.
+
+### Test sign-in
+
+Open a private window, choose **Authentik** on the KaliumStorage sign-in page and sign in. Check the user’s memberships under **Admin → Groups** after sign-in.
+
+- **The identity provider refused the sign-in.** Check the authorization code grant, the exact redirect URI and the user’s access to the application.
+- **Sign-in could not be completed.** Check the KaliumStorage log for `oidc exchange`. For `invalid_client`, verify the client ID and paste the secret again. A trailing space or a shell prompt copied with the secret can cause this error.
 
 ## Upgrade note: the internal storage folder is renamed
 

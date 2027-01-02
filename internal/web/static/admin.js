@@ -1,3 +1,27 @@
+document.querySelectorAll(".oidc-form").forEach(function (form) {
+  const id = form.elements.namedItem("id");
+  const redirect = form.querySelector(".oidc-copy input");
+  const copy = form.querySelector(".oidc-copy button");
+  const template = redirect.value;
+  function updateRedirect() {
+    const valid = id.validity.valid && id.value !== "";
+    redirect.value = valid ? template.replace("<id>", id.value) : template;
+    copy.hidden = !valid || !navigator.clipboard;
+    copy.textContent = "Copy URL";
+  }
+  id.addEventListener("input", updateRedirect);
+  updateRedirect();
+  copy.addEventListener("click", async function () {
+    try {
+      await navigator.clipboard.writeText(redirect.value);
+      copy.textContent = "Copied";
+    } catch {
+      redirect.select();
+      copy.textContent = "Copy manually";
+    }
+  });
+});
+
 // Folder picker for the mount forms: <button data-browse="inputId" data-base="/prefix"> fills that input.
 (function () {
   function el(tag, text, cls) {
