@@ -40,7 +40,7 @@ func versionText() string {
 		v, c, buildDate, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 }
 
-// versionHandler tells our own sync client what really runs here. Nextcloud clients see only ocs.Version.
+// versionHandler tells our own sync client what really runs here. Nextcloud clients see only the advertised Nextcloud version.
 // The caller must require sign-in: strangers must not learn the version.
 func versionHandler(v string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {

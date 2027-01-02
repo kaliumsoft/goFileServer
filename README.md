@@ -24,6 +24,8 @@ Open http://localhost:8080. The image runs as UID/GID `65532:65532`; the named v
 
 For deployment, set `NCCLONE_BASE_URL` to the public HTTPS URL and put a TLS reverse proxy in front. The server refuses to start with an https base URL unless `trusted_proxies` in the config file lists the proxy's address; without it, every client would share the proxy's address for login and public-link throttling. With an https base URL the server also sends `Strict-Transport-Security` for one year: browsers then refuse plain http for that host name, on every port, so do not use the same name for a service without TLS. For PostgreSQL, Redis, OIDC or other settings, mount your config read-only and use `-e NCCLONE_CONFIG=/config/config.yaml`. For example, add `--mount type=bind,source=/absolute/path/config.yaml,target=/config/config.yaml,readonly` to `docker run`. Keep `data_dir: /data`; leave the SQLite DSN empty unless selecting PostgreSQL. The config must be readable by UID 65532, and any bind-mounted storage must be writable by that UID. Do not copy secrets into the image.
 
+Nextcloud clients are told the server is Nextcloud 35.0.4. To report another version, set `nextcloud_version` in the config file or `NCCLONE_NEXTCLOUD_VERSION` (3 or 4 numbers).
+
 Run admin commands with `docker exec ncclone /usr/local/bin/ncclone user list`. Verify a local image with `bash scripts/test-docker.sh ncclone:local` (requires Docker, Bash and curl).
 
 `ncclone -version` prints the version, commit, build time (UTC), Go version and platform. Administrators also see the version, commit and build time at the foot of the web pages.
