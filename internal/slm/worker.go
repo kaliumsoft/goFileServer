@@ -440,25 +440,53 @@ func (w Worker) trashMove(ctx context.Context, job *Job) error {
 	}
 	moveMu.Lock()
 	defer moveMu.Unlock()
-	// Sanity: the object should still be at its original location (not already moved).
-	present, err := exists(ctx, dst, job.ObjectKey)
-	if err != nil {
-		return err
-	}
-	if !present {
-		return nil // already moved by an earlier run
-	}
-	if err := moveObject(ctx, w.Queue.DB, dst, job.ObjectKey, job.Checkpoint, func(tx *db.Tx) error {
+	record := func(tx *db.Tx) error {
 		if err := repoint(ctx, tx, mirrored{generation: job.GenerationID, dst: job.DestinationID, key: job.ObjectKey}, job.Checkpoint); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, "UPDATE slm_copies SET deleted_at=? WHERE generation_id=? AND storage_id=? AND object_key=? AND role='replica'",
 			time.Now().Unix(), job.GenerationID, job.DestinationID, job.Checkpoint)
 		return err
-	}); err != nil {
+	}
+	present, err := exists(ctx, dst, job.ObjectKey)
+	if err != nil {
 		return err
 	}
-	return nil
+	if !present {
+		return w.settleMissing(ctx, dst, job, record)
+	}
+	return moveObject(ctx, w.Queue.DB, dst, job.ObjectKey, job.Checkpoint, record)
+}
+
+// settleMissing records a trash move whose object is not at its old name. A record left as it is makes the
+// follower queue the same move again on every pass.
+func (w Worker) settleMissing(ctx context.Context, dst storage.Backend, job *Job, record func(*db.Tx) error) error {
+	c := mirrored{generation: job.GenerationID, dst: job.DestinationID, key: job.ObjectKey}
+	err := w.Queue.DB.QueryRow(ctx, "SELECT id FROM slm_copies WHERE generation_id=? AND storage_id=? AND object_key=? AND role='replica'",
+		c.generation, c.dst, c.key).Scan(&c.id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // an earlier run moved and recorded it
+	}
+	if err != nil {
+		return err
+	}
+	moved, err := exists(ctx, dst, job.Checkpoint)
+	if err != nil {
+		return err
+	}
+	if moved {
+		return w.Queue.DB.InTx(ctx, record)
+	}
+	// An unmounted disk or a wrong bucket looks as if every object was gone.
+	list, err := dst.List(ctx, "")
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(list, func(i storage.Info) bool { return i.Name != storage.Internal }) {
+		return errors.New("mirror destination is empty: keeping the record of a copy that is not there")
+	}
+	slog.WarnContext(ctx, "mirror copy of a deleted file is gone: its record is dropped", "destination_storage", c.dst, "object", c.key)
+	return w.Queue.DB.InTx(ctx, func(tx *db.Tx) error { return forget(ctx, tx, c) })
 }
 
 // keepLastCopy returns an error, which delays the job, when its replica may be the last good copy of a file.
