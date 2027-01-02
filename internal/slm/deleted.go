@@ -306,7 +306,9 @@ func (w Worker) enqueueTrashMove(ctx context.Context, c mirrored) error {
 	_, err := w.Queue.DB.Exec(ctx, `INSERT INTO slm_jobs
 		(dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run, object_key, policy_id, destination_prefix, checkpoint)
 		VALUES (?, ?, 'trash-move', ?, 0, 'pending', 0, ?, ?, ?, ?)
-		ON CONFLICT (dedupe_key) DO UPDATE SET state='pending', next_run=0, attempts=0, finished_at=0, checkpoint=excluded.checkpoint
+		ON CONFLICT (dedupe_key) DO UPDATE SET state='pending', next_run=0, attempts=0, finished_at=0,
+			generation_id=excluded.generation_id, destination_id=excluded.destination_id, object_key=excluded.object_key,
+			policy_id=excluded.policy_id, destination_prefix=excluded.destination_prefix, checkpoint=excluded.checkpoint
 		WHERE slm_jobs.state IN ('failed', 'done')`,
 		fmt.Sprintf("slm-trash-move-%d", c.id), c.generation, c.dst, c.key, c.policy, prefix, to)
 	return err
@@ -319,7 +321,10 @@ func (w Worker) enqueueTrashPurge(ctx context.Context, c mirrored) error {
 	_, err := w.Queue.DB.Exec(ctx, `INSERT INTO slm_jobs
 		(dedupe_key, generation_id, action, destination_id, policy_revision, state, next_run, object_key, policy_id, destination_prefix)
 		VALUES (?, ?, 'trash-purge', ?, 0, 'pending', 0, ?, ?, ?)
-		ON CONFLICT (dedupe_key) DO NOTHING`,
+		ON CONFLICT (dedupe_key) DO UPDATE SET state='pending', next_run=0, attempts=0, finished_at=0,
+			generation_id=excluded.generation_id, destination_id=excluded.destination_id, object_key=excluded.object_key,
+			policy_id=excluded.policy_id, destination_prefix=excluded.destination_prefix
+		WHERE slm_jobs.state IN ('failed', 'done')`,
 		fmt.Sprintf("slm-trash-purge-%d", c.id), c.generation, c.dst, c.key, c.policy, prefix)
 	return err
 }
@@ -500,6 +505,8 @@ func (w Worker) purgeDeleted(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// purge removes one copy of a deleted file. The job may have waited: a file restored meanwhile keeps its copy,
+// wherever that has moved to since.
 func (w Worker) purge(ctx context.Context, c mirrored) error {
 	dst, err := w.Files.Backend(ctx, c.dst)
 	if err != nil {
@@ -507,9 +514,15 @@ func (w Worker) purge(ctx context.Context, c mirrored) error {
 	}
 	moveMu.Lock()
 	defer moveMu.Unlock()
-	// A follower may have restored the file since the list was read.
-	var due int
-	if err := w.Queue.DB.QueryRow(ctx, "SELECT COUNT(*) FROM slm_copies WHERE id=? AND object_key=? AND deleted_at>0", c.id, c.key).Scan(&due); err != nil || due == 0 {
+	const byID = `SELECT 1 FROM filecache f WHERE f.id=g.source_file_id` + notTrashed
+	const atPath = `SELECT 1 FROM filecache f WHERE f.storage_id=g.source_storage_id AND f.path=g.source_path` + notTrashed
+	err = w.Queue.DB.QueryRow(ctx, `SELECT c.id FROM slm_copies c JOIN slm_generations g ON g.id=c.generation_id
+		WHERE c.storage_id=? AND c.object_key=? AND c.generation_id=? AND NOT EXISTS(`+byID+`)
+		AND (g.source_file_id<>0 OR NOT EXISTS(`+atPath+`))`, c.dst, c.key, c.generation).Scan(&c.id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	if err := dst.Remove(ctx, c.key); err != nil {

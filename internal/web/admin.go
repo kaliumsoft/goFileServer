@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"kaliumstorage/internal/auth"
+	"kaliumstorage/internal/files"
 	"kaliumstorage/internal/slm"
 	"kaliumstorage/internal/users"
 	"kaliumstorage/internal/vfs"
@@ -21,6 +22,8 @@ func (h *Handler) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin", h.adminPage)
 	mux.HandleFunc("POST /admin/users", h.adminDo(h.userCreate))
 	mux.HandleFunc("POST /admin/users/{id}", h.adminDo(h.userUpdate))
+	mux.HandleFunc("POST /admin/users/{id}/merge", h.adminDo(h.mergeOIDC))
+	mux.HandleFunc("POST /admin/users/{id}/unlink", h.adminDo(h.userUnlink))
 	mux.HandleFunc("POST /admin/users/{id}/delete", h.adminDo(h.userDelete))
 	mux.HandleFunc("POST /admin/apppasswords/{id}/revoke", h.adminDo(h.appPasswordRevoke))
 	mux.HandleFunc("POST /admin/groups", h.adminDo(h.groupCreate))
@@ -49,6 +52,7 @@ type oidcRow struct {
 
 type userRow struct {
 	*users.User
+	Linked       []string
 	AppPasswords []users.AppPassword
 	QuotaGB      string
 	Groups       map[int64]bool // all memberships, for the badges
@@ -207,9 +211,14 @@ func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, id *auth.I
 		http.Error(w, "could not load group memberships", http.StatusInternalServerError)
 		return
 	}
+	linked, err := h.Auth.Users.LinkedProviders(ctx, 0)
+	if err != nil {
+		http.Error(w, "could not load sign-ins", http.StatusInternalServerError)
+		return
+	}
 	rows := make([]userRow, 0, len(us))
 	for _, u := range us {
-		row := userRow{User: u, Groups: map[int64]bool{}, LocalGroups: map[int64]bool{}}
+		row := userRow{User: u, Linked: linked[u.ID], Groups: map[int64]bool{}, LocalGroups: map[int64]bool{}}
 		if u.Quota >= 0 {
 			row.QuotaGB = strconv.FormatFloat(float64(u.Quota)/(1<<30), 'f', -1, 64)
 		}
@@ -357,6 +366,45 @@ func (h *Handler) mountDelete(r *http.Request) error {
 		return err
 	}
 	return h.FS.DeleteMount(r.Context(), id)
+}
+
+func (h *Handler) mergeOIDC(r *http.Request) error {
+	ctx := r.Context()
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	src, err := h.Auth.Users.ByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	actor := h.session(r)
+	if actor == nil || !actor.User.IsAdmin || src.Username != r.PostFormValue("confirm") || actor.User.ID == src.ID {
+		return errors.New("confirm the duplicate username and use a different admin account")
+	}
+	dst, err := h.Auth.Users.ByName(ctx, strings.TrimSpace(r.PostFormValue("destination")))
+	if err != nil {
+		return err
+	}
+	folder := "Files from " + src.Username
+	if _, err := h.FS.Stat(ctx, dst, folder); err == nil {
+		return errors.New("the destination folder already exists; rename it first")
+	} else if !errors.Is(err, files.ErrNotExist) {
+		return err
+	}
+	provider := r.PostFormValue("provider")
+	if err := h.Auth.Users.CheckMerge(ctx, src, dst, provider); err != nil {
+		return err
+	}
+	return h.startMerge(actor.User.ID, src, dst, provider)
+}
+
+func (h *Handler) userUnlink(r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	return h.Auth.Users.UnlinkOIDC(r.Context(), id, r.PostFormValue("provider"))
 }
 
 func (h *Handler) userDelete(r *http.Request) error {

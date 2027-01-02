@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"kaliumstorage/internal/config"
+	"kaliumstorage/internal/db"
 )
 
 // OIDCProviders returns the providers an admin saved in the database (the config file ones are separate).
@@ -39,13 +40,25 @@ func (s *Service) SaveOIDCProvider(ctx context.Context, p config.OIDCProvider) e
 	return err
 }
 
+// DeleteOIDCProvider also unlinks the provider from accounts that have a password, so a later provider with the same
+// ID cannot sign in to them. SSO-only accounts keep their link: it is the only way back to their files.
 func (s *Service) DeleteOIDCProvider(ctx context.Context, id string) error {
-	r, err := s.DB.Exec(ctx, `DELETE FROM oidc_providers WHERE id = ?`, id)
-	if err != nil {
+	return s.DB.InTx(ctx, func(tx *db.Tx) error {
+		if err := tx.Lock(ctx, accountLock); err != nil {
+			return err
+		}
+		r, err := tx.Exec(ctx, `DELETE FROM oidc_providers WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		if n, err := r.RowsAffected(); err == nil && n == 0 {
+			return ErrNotFound
+		}
+		const local = ` AND user_id IN (SELECT id FROM users WHERE password_hash <> '')`
+		if _, err := tx.Exec(ctx, `DELETE FROM group_members WHERE source = ?`+local, "oidc:"+id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM identities WHERE provider = ?`+local, id)
 		return err
-	}
-	if n, err := r.RowsAffected(); err == nil && n == 0 {
-		return ErrNotFound
-	}
-	return err
+	})
 }

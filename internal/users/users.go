@@ -42,6 +42,9 @@ type User struct {
 	passwordHash  string
 }
 
+// HasPassword indicates whether a local password can confirm a new login method.
+func (u *User) HasPassword() bool { return u.passwordHash != "" }
+
 type Service struct {
 	DB    *db.DB
 	Files *files.Service

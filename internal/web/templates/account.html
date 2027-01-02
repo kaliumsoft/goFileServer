@@ -33,6 +33,26 @@
     </form>
   </section>
 
+  {{if or .Providers .Linked}}
+  <section class="account-section" aria-label="Linked sign-ins">
+    <h2>Single sign-on</h2>
+    {{range .Linked}}<p><strong>{{.}}</strong> <span class="badge">Linked</span></p>
+    {{if $.User.HasPassword}}
+    <form method="post" action="{{$.BasePath}}/account/oidc/{{.}}/unlink">
+      <div class="field"><label for="unlink-{{.}}">Current KaliumStorage password</label><input id="unlink-{{.}}" name="current" type="password" autocomplete="current-password" required></div>
+      <div class="form-actions"><button class="danger" type="submit">Unlink {{.}}</button></div>
+    </form>
+    {{else}}<p class="muted">This account has no password, so this is its only way to sign in and it cannot be unlinked.</p>{{end}}
+    {{end}}
+    {{if .Providers}}
+    <p class="muted">Confirm your password for {{.User.Username}}, then sign in with the account you want to link. If it already has a KaliumStorage account, ask an administrator to merge them.</p>
+    <form method="post">
+      <div class="field"><label for="link-current">Current KaliumStorage password</label><input id="link-current" name="current" type="password" autocomplete="current-password" required></div>
+      <div class="form-actions">{{range .Providers}}<button type="submit" formaction="{{$.BasePath}}/account/oidc/{{.ID}}">Link {{or .Name .ID}}</button>{{end}}</div>
+    </form>
+    {{end}}
+  </section>
+  {{end}}
   {{else if eq .Tab "password"}}
 <section class="account-section" aria-label="Change password">
     <h2>Change password</h2>

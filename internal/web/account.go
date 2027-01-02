@@ -2,9 +2,11 @@ package web
 
 import (
 	"errors"
+	"kaliumstorage/internal/config"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +21,8 @@ func (h *Handler) registerAccount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /notifications", h.notificationsPage)
 	mux.HandleFunc("GET /notifications/count", h.notificationCount)
 	mux.HandleFunc("POST /account/password", h.accountPassword)
+	mux.HandleFunc("POST /account/oidc/{id}", h.oidcLink)
+	mux.HandleFunc("POST /account/oidc/{id}/unlink", h.oidcUnlink)
 	mux.HandleFunc("POST /account/profile", h.accountProfile)
 	mux.HandleFunc("POST /account/sessions/{id}/revoke", h.sessionRevoke)
 	mux.HandleFunc("POST /account/sessions/revoke-others", h.sessionRevokeOthers)
@@ -54,6 +58,23 @@ func (h *Handler) renderAccount(w http.ResponseWriter, r *http.Request, id *auth
 		data["UsedText"] = sizeText(used)
 		if quota >= 0 {
 			data["QuotaText"], data["QuotaUsed"], data["QuotaMax"] = sizeText(quota), used, quota
+		}
+	}
+	if tab == "profile" {
+		linked, err := h.Auth.Users.LinkedProviders(r.Context(), id.User.ID)
+		if err != nil {
+			http.Error(w, "could not load linked logins", http.StatusServiceUnavailable)
+			return
+		}
+		data["Linked"] = linked[id.User.ID]
+		if id.User.HasPassword() {
+			var available []config.OIDCProvider
+			for _, p := range h.oidcConfigs() {
+				if !slices.Contains(linked[id.User.ID], p.ID) {
+					available = append(available, config.OIDCProvider{ID: p.ID, Name: p.Name})
+				}
+			}
+			data["Providers"] = available
 		}
 	}
 	if tab == "apps" {
@@ -99,25 +120,8 @@ func (h *Handler) renderAccount(w http.ResponseWriter, r *http.Request, id *auth
 // accountPassword changes the signed-in user's own password; the current one must be given again.
 // Other browser sessions and all app passwords are revoked; the current browser session stays signed in.
 func (h *Handler) accountPassword(w http.ResponseWriter, r *http.Request) {
-	id := h.session(r)
-	if id == nil || !h.Auth.SameOrigin(r) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	defer h.Auth.AttemptLock(r)() // one guess at a time per address, as at sign-in
-	if h.Auth.Throttled(r, id.User.Username) {
-		h.renderAccount(w, r, id, "Too many failed attempts. Try again later.", false, http.StatusTooManyRequests)
-		return
-	}
-	_, ok, err := h.Auth.Users.CheckPassword(r.Context(), id.User.Username, r.FormValue("current"))
-	if err != nil {
-		slog.WarnContext(r.Context(), "password change check failed", "err", err)
-		h.renderAccount(w, r, id, "The password could not be checked. Try again.", false, http.StatusServiceUnavailable)
-		return
-	}
-	if !ok {
-		h.Auth.Fail(r, id.User.Username)
-		h.renderAccount(w, r, id, "Current password is wrong, or this account signs in with SSO and has no password.", false, http.StatusBadRequest)
+	id := h.confirmAccountPassword(w, r)
+	if id == nil {
 		return
 	}
 	if r.FormValue("new") != r.FormValue("confirm") {
@@ -136,6 +140,31 @@ func (h *Handler) accountPassword(w http.ResponseWriter, r *http.Request) {
 		}
 		h.renderAccount(w, r, id, "Password changed. Other browsers and desktop clients were signed out.", true, http.StatusOK)
 	}
+}
+
+func (h *Handler) confirmAccountPassword(w http.ResponseWriter, r *http.Request) *auth.Identity {
+	id := h.session(r)
+	if id == nil || !h.Auth.SameOrigin(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return nil
+	}
+	defer h.Auth.AttemptLock(r)() // one guess at a time per address, as at sign-in
+	if h.Auth.Throttled(r, id.User.Username) {
+		h.renderAccount(w, r, id, "Too many failed attempts. Try again later.", false, http.StatusTooManyRequests)
+		return nil
+	}
+	_, ok, err := h.Auth.Users.CheckPassword(r.Context(), id.User.Username, r.FormValue("current"))
+	if err != nil {
+		slog.WarnContext(r.Context(), "account password check failed", "err", err)
+		h.renderAccount(w, r, id, "The password could not be checked. Try again.", false, http.StatusServiceUnavailable)
+		return nil
+	}
+	if !ok {
+		h.Auth.Fail(r, id.User.Username)
+		h.renderAccount(w, r, id, "Current password is wrong, or this account signs in with SSO and has no password.", false, http.StatusBadRequest)
+		return nil
+	}
+	return id
 }
 
 // accountAppPassword makes an app password for the signed-in user and shows it once, in the response itself.

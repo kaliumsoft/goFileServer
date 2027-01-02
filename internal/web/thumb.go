@@ -163,13 +163,14 @@ func (h *Handler) serveThumb(w http.ResponseWriter, r *http.Request, n *vfs.Node
 
 // makeThumb decodes the image, shrinks it and saves the JPEG at cache (best effort) while returning it.
 func (h *Handler) makeThumb(ctx context.Context, sid int64, p, cache string, prior *thumbFail, side int) ([]byte, error) {
+	// Held until return: the source stays in memory while it waits for a decode slot.
+	select {
+	case readSlots <- struct{}{}:
+		defer func() { <-readSlots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	raw, err := func() ([]byte, error) {
-		select {
-		case readSlots <- struct{}{}:
-			defer func() { <-readSlots }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
 		f, err := h.Files.Open(ctx, sid, p)
 		if err != nil {
 			return nil, err

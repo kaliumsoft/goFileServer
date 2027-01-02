@@ -68,6 +68,17 @@ For group sync, check the Authentik `profile` mapping first. If it already suppl
 
 To configure the provider in YAML instead, replace `oidc: []` with `oidc:` in your copy of [config.example.yaml](config.example.yaml), uncomment the provider block, fill in your values and restart KaliumStorage. Edit file-defined providers in the file. Keep the provider ID stable after the first sign-in. KaliumStorage identifies accounts by provider ID and subject, even when two accounts share an email address.
 
+### Link a login to an existing account
+
+If you already have a KaliumStorage account, sign in with its local password first. In **Account → Profile → Single sign-on**, enter that password again, choose **Link Authentik** and sign in to Authentik. Check that the provider shows as **Linked**. You can now use either login with the same username and files. Matching email addresses or usernames alone never link accounts. To remove a login, enter your password and choose **Unlink**; an administrator can also do this under **Admin → Users**. Unlinking does not end sessions: change your password to sign out anyone who used that login.
+
+If you already signed in through Authentik and got a second account, contact an administrator. Only an administrator can merge an SSO-only duplicate into a local account.
+
+1. In **Admin → Users**, open the duplicate. Verify the provider and both usernames with the owner. The SSO login will give access to the destination account.
+2. Choose **Merge**, enter the local username to keep and type the duplicate username to confirm. Ensure the destination has room for the files and no existing `Files from <duplicate>` folder.
+   The merge runs in the background and shows its progress at the top of the page; it can be cancelled. A server restart stops it, so start it again.
+3. Check that the local account can sign in both ways and open **Files from <duplicate>**. The duplicate is disabled and its sessions and app passwords are revoked. The original home stays with the disabled account as a recovery copy. Shares, group memberships, access grants, mounts, trash and version history stay separate. Provider claim mappings still apply at the next SSO sign-in.
+
 ### Test sign-in
 
 Open a private window, choose **Authentik** on the KaliumStorage sign-in page and sign in. Check the user’s memberships under **Admin → Groups** after sign-in.

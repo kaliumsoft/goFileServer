@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -116,13 +117,37 @@ func (h *Handler) oauthConfig(p *oidcProvider, prov *oidc.Provider) *oauth2.Conf
 
 type oidcState struct {
 	Provider, Nonce, Verifier, Next string
+	LinkUser                        int64
+	SessionHash, Issuer, ClientID   string
 }
 
 func (h *Handler) oidcFail(w http.ResponseWriter, msg string, code int) {
 	h.render(w, code, "message.html", map[string]any{"Title": "Sign-in failed", "Text": msg})
 }
 
+func (h *Handler) oidcLink(w http.ResponseWriter, r *http.Request) {
+	if id := h.confirmAccountPassword(w, r); id != nil {
+		h.beginOIDC(w, r, id.User.ID)
+	}
+}
+
+func (h *Handler) oidcUnlink(w http.ResponseWriter, r *http.Request) {
+	id := h.confirmAccountPassword(w, r)
+	if id == nil {
+		return
+	}
+	if err := h.Auth.Users.UnlinkOIDC(r.Context(), id.User.ID, r.PathValue("id")); err != nil {
+		h.renderAccount(w, r, id, "Could not remove this sign-in. Reload the page and try again.", false, http.StatusBadRequest)
+		return
+	}
+	h.renderAccount(w, r, id, "Sign-in removed. To sign out anyone who used it, change your password.", true, http.StatusOK)
+}
+
 func (h *Handler) oidcStart(w http.ResponseWriter, r *http.Request) {
+	h.beginOIDC(w, r, 0)
+}
+
+func (h *Handler) beginOIDC(w http.ResponseWriter, r *http.Request, linkUser int64) {
 	p := h.oidcByID(r.PathValue("id"))
 	if p == nil {
 		http.NotFound(w, r)
@@ -139,14 +164,25 @@ func (h *Handler) oidcStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state, nonce, verifier := auth.RandomToken(), auth.RandomToken(), oauth2.GenerateVerifier()
-	b, _ := json.Marshal(oidcState{p.cfg.ID, nonce, verifier, h.localNext(r.URL.Query().Get("next"))})
+	st := oidcState{Provider: p.cfg.ID, Nonce: nonce, Verifier: verifier, Next: h.localNext(r.URL.Query().Get("next"))}
+	opts := []oauth2.AuthCodeOption{oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)}
+	if linkUser != 0 {
+		st.LinkUser, st.SessionHash = linkUser, auth.SessionHash(r)
+		st.Issuer, st.ClientID = p.cfg.IssuerURL, p.cfg.ClientID
+		opts = append(opts, oauth2.SetAuthURLParam("prompt", "login"))
+	}
+	b, _ := json.Marshal(st)
 	if err := h.KV.Set(r.Context(), "oidc:"+state, string(b), 10*time.Minute); err != nil {
 		http.Error(w, "unavailable", http.StatusInternalServerError)
 		return
 	}
 	// The cookie ties the callback to THIS browser; without it an attacker could log a victim into the attacker's account.
 	http.SetCookie(w, &http.Cookie{Name: oidcCookie, Value: state, Path: "/", MaxAge: 600, HttpOnly: true, Secure: h.Auth.Secure, SameSite: http.SameSiteLaxMode})
-	http.Redirect(w, r, h.oauthConfig(p, prov).AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusFound)
+	status := http.StatusFound
+	if linkUser != 0 {
+		status = http.StatusSeeOther
+	}
+	http.Redirect(w, r, h.oauthConfig(p, prov).AuthCodeURL(state, opts...), status)
 }
 
 func (h *Handler) oidcCallback(w http.ResponseWriter, r *http.Request) {
@@ -190,6 +226,24 @@ func (h *Handler) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	var claims map[string]any
 	if err := idt.Claims(&claims); err != nil {
 		h.oidcFail(w, "Sign-in could not be verified.", http.StatusUnauthorized)
+		return
+	}
+	if st.LinkUser != 0 {
+		id := h.session(r)
+		if id == nil || id.User.ID != st.LinkUser || auth.SessionHash(r) != st.SessionHash || p.cfg.IssuerURL != st.Issuer || p.cfg.ClientID != st.ClientID {
+			h.oidcFail(w, "The session or provider changed. Start linking again from your profile.", http.StatusForbidden)
+			return
+		}
+		err := h.Auth.Users.LinkOIDC(ctx, id.User.ID, st.SessionHash, p.cfg.ID, idt.Subject)
+		if errors.Is(err, users.ErrExists) {
+			h.renderAccount(w, r, id, "This sign-in is already linked. Ask an administrator to merge duplicate accounts.", false, http.StatusConflict)
+			return
+		}
+		if err != nil {
+			h.oidcFail(w, "Could not link this sign-in. Start again from your profile.", http.StatusBadRequest)
+			return
+		}
+		h.renderAccount(w, r, id, "Sign-in linked. You can now use this provider to sign in to your account.", true, http.StatusOK)
 		return
 	}
 	profile, groups, admin := mapClaims(p.cfg, claims)
